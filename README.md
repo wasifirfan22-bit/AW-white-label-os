@@ -1,0 +1,85 @@
+# AW White Label Hub — Phase 1 MVP
+
+White-label AI agents resale platform (Afaq / AI Can Handle model, platform AW Tech ka apna).
+Wasif platform owner hai: sellers ko yearly platform account bechta hai, sellers aage
+businesses (salon, clinic, restaurant, gym...) ko AI calling agents aur website chatbots bechte hain.
+
+## Kaise chalayein (local)
+
+```bash
+cd ~/workspace/aw_seller_platform
+npm install
+npm run dev        # browser mein local link khulega
+npm run build      # production build check
+npm run preview    # build ko local par dekhna
+```
+
+## Kya demo hai, kya asal
+
+| Cheez | Phase 1 ki halat |
+|---|---|
+| Landing page + seller offer + niches | Asal UI, fee owner settings se aati hai |
+| Live Demo Agent (landing) | Kaam karta hai — platform sawalon ke jawab (fee owner settings se), Salon/Clinic/Restaurant/Gym demo modes (demo prices labeled), lead Owner dashboard ki Platform Leads mein save hoti hai |
+| Theme | Wasif ka rule (2026-12-06): saare dashboards simple **black & white** professional — colorful theme nahi; seller branding sirf naam + logo, shade sirf black/grey |
+| Owner dashboard (fee edit, sellers activate/suspend) | Demo login, data localStorage mein |
+| Seller dashboard, clients, agents, pricing, branding | Kaam karta hai, data localStorage mein |
+| Guided builder (chat steps) + form builder | Dono kaam karte hain |
+| Chatbot widget | Knowledge se keyword matching par jawab deta hai — LLM Phase 2 mein |
+| Lead capture (naam + phone) | Kaam karta hai, Leads list mein save hota hai |
+| Test call | Simulation hai, transcript ke saath — asal phone call nahi |
+| Support chat (client ↔ seller) | Kaam karta hai, local demo persistence |
+| API keys fields | Sirf demo storage (localStorage), kahin bheji nahi jatin |
+| Supabase | Schema tayyar hai, app demo mode mein hai jab tak .env na lage |
+
+Demo data par "Demo" tag laga hai. Koi fake price, fake testimonial ya fake "live call" claim nahi hai.
+
+## Fee kahan se badalti hai
+
+**Platform Owner dashboard → Platform Settings** (landing par "Owner Login (Demo)" button).
+Wahan seller yearly fee, founding/discount fee + label, phone price aur domain price edit hota hai.
+Landing page ki price seedha usi setting se aati hai — edit karte hi landing badal jati hai.
+Seed fee PKR 69,900 hai (Afaq ke 99,900 se kam); final fee Wasif apne hisaab se rakhega.
+
+## Wasif ke AI Studio steps (ek dafa)
+
+1. Google AI Studio mein **naya web app** banayein.
+2. Usay GitHub se connect karein — repo ka naam: `aw-white-label-hub`
+   (Muse repo create nahi kar sakta, ye step Wasif ka hai — Barerah 2.0 wala hi tareeqa).
+3. Repo ka naam Muse ko dein — Muse is code ko repo mein push karega.
+4. Wasif AI Studio mein **Pull** karein, phir test checklist chalhayein
+   (`phase1_test_checklist.md` goal files mein hai).
+5. Koi build error aaye to screenshot bhejein — fix repo mein hoga, phir dobara Pull.
+
+## Supabase steps (Phase 2 ki tayyari)
+
+1. Supabase par **naya project** banayein (SehatPoint/Barerah se alag).
+2. SQL Editor mein `supabase/schema.sql` poori run karein (tables + grants + RLS ek saath hain).
+3. Auth mein apna owner user banayein, phir schema ke aakhir wali line se
+   `platform_admins` mein apni UUID insert karein.
+4. `.env.example` ko `.env.local` bana kar project URL + anon key daalein
+   (sirf anon/publishable key — service-role key kabhi app mein nahi).
+5. RLS test hamesha asal signed-in login se karein, SQL Editor se nahi.
+
+## Phase 2 (asal system)
+
+- Asal telephony: number connect, inbound AI call agent live (Twilio/Telnyx class + LLM + voice)
+- Appointment booking action (calendar), call transfer to human, SMS follow-ups
+- Usage metering (minutes/chats per client), call recordings + transcripts portal mein
+- Client subscriptions + payments (pehle manual JazzCash/bank, phir gateway)
+- Custom domain per seller, client self-signup seller ki landing page se
+- Demo-from-website: Afaq-style "website URL dein, 30 second mein auto demo chatbot" — website fetching + LLM chahiye; Phase 1 ka landing demo agent tayyar knowledge + business demo modes se chalta hai, URL auto-build abhi NAHI chalta (landing par ye saaf likha hai)
+- API keys encrypted server-side storage (browser mein kabhi nahi)
+
+## Phase 3 (scale)
+
+- Outbound reminder/confirmation calls (consent wale clients)
+- Review generation, analytics (call outcomes, missed-call recovery)
+- n8n / webhooks UI, CRM integrations
+- Affiliate program (seller dusre seller ko laye to commission)
+- Seller training/playbook content + community
+- Urdu/English multi-language voices, WhatsApp agent channel (hamari edge)
+
+## Afaq gap checklist
+
+Har Afaq feature ka hisaab `afaq_gap_checklist.md` (goal files) mein hai —
+jo cheez Phase 1 mein nahi, wo Phase 2/3 ki list mein likhi hai, gayab nahi.
