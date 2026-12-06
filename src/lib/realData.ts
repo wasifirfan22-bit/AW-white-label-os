@@ -342,6 +342,14 @@ export async function insertPublicLead(args: {
   return { error: error ? error.message : null };
 }
 
+// Test-call bookkeeping: bump the agent's call counter so the dashboard
+// reflects test calls made from the call screen.
+export async function incrementAgentCalls(agentId: string, currentCount: number): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('agents').update({ calls_count: currentCount + 1 }).eq('id', agentId);
+  return { error: error ? error.message : null };
+}
+
 // ---- Client portal (signed-in client) ----
 
 export interface PortalBundle {

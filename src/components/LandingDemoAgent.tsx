@@ -22,6 +22,9 @@ interface Props {
 
 const GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients. Pick a question below or type your own.`;
 
+// Landing demo agent is voice-only: no chat box, just talk to Ava.
+const VOICE_GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. Tap the mic and talk to me — I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients.`;
+
 type Mode = 'platform' | 'salon' | 'clinic' | 'restaurant' | 'gym';
 type LeadStage = 'idle' | 'askName' | 'askPhone';
 
@@ -47,7 +50,7 @@ function platformKnowledge(settings: PlatformSettings): string {
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
     `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: first view a demo, then take a yearly platform account. You receive a branded dashboard, a landing page and a client portal. To arrange your demo, leave your name and number here or message us on WhatsApp.`,
-    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is PKR ${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee PKR ${settings.yearlyFeePkr.toLocaleString()})` : ''} — lower than Afaq's PKR 99,900/year. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is PKR ${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee PKR ${settings.yearlyFeePkr.toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
     `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
     `Q: Whose API keys are used LLM voice cost charges? A: The LLM and voice API keys belong to the seller — usage is billed directly to the seller's own provider account. AW Tech does not provide free keys, so the seller's costs stay fully under their own control.`,
@@ -210,6 +213,8 @@ export default function LandingDemoAgent({
   const startListeningRef = useRef<() => void>(() => {});
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
+  // Voice-only on the landing panel: the greeting invites a tap on the mic.
+  const greetingText = landingPanel ? VOICE_GREETING : GREETING;
 
   const cancelSpeech = useCallback(() => {
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
@@ -343,7 +348,7 @@ export default function LandingDemoAgent({
     if (!visible || messages.length > 0 || typedGreeting) return undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
-      setMessages([{ role: 'agent', text: GREETING, at: new Date().toISOString() }]);
+      setMessages([{ role: 'agent', text: greetingText, at: new Date().toISOString() }]);
       return undefined;
     }
     setTyping(true);
@@ -353,10 +358,10 @@ export default function LandingDemoAgent({
       setTyping(false);
       interval = window.setInterval(() => {
         i += 2;
-        setTypedGreeting(GREETING.slice(0, i));
-        if (i >= GREETING.length) {
+        setTypedGreeting(greetingText.slice(0, i));
+        if (i >= greetingText.length) {
           window.clearInterval(interval);
-          setMessages([{ role: 'agent', text: GREETING, at: new Date().toISOString() }]);
+          setMessages([{ role: 'agent', text: greetingText, at: new Date().toISOString() }]);
           setTypedGreeting('');
         }
       }, 14);
@@ -605,16 +610,18 @@ export default function LandingDemoAgent({
             type="button"
             className={`talk-btn${listening ? ' listening' : ''}`}
             onClick={talkToAva}
+            disabled={!micAvailable}
             aria-pressed={listening}
-            aria-label={listening ? 'Stop listening' : 'Talk to Ava — tap and speak'}
+            aria-label={listening ? 'Stop listening' : micAvailable ? 'Talk to Ava — tap and speak' : 'Talk to Ava needs Chrome or Edge'}
+            title={micAvailable ? 'Talk to Ava — tap and speak' : 'Voice input needs Chrome or Edge'}
           >
             <MicIcon />
             <span>{listening ? 'Listening… tap to stop' : 'Talk to Ava'}</span>
           </button>
           <p className="voice-hint">
             {micAvailable
-              ? 'Tap the mic and ask — or type below.'
-              : 'Voice input needs Chrome or Edge — you can type instead.'}
+              ? 'Tap the mic and ask Ava — voice only.'
+              : 'Voice input needs Chrome or Edge to talk to Ava.'}
           </p>
         </>
       )}
@@ -625,33 +632,37 @@ export default function LandingDemoAgent({
         {typedGreeting && <div className="bubble agent">{typedGreeting}<span className="caret" aria-hidden="true" /></div>}
         {typing && <div className="bubble agent typing">Typing…</div>}
       </div>
-      <div className="chips">
-        {chips.map((c) => (
-          <button key={c} className="chip" onClick={() => send(c)}>{c}</button>
-        ))}
-      </div>
-      <div className="widget-input">
-        <button
-          type="button"
-          className={`mic-btn${listening ? ' listening' : ''}`}
-          onClick={() => (listening ? stopListening() : startListening())}
-          disabled={!micAvailable}
-          aria-pressed={listening}
-          aria-label={listening ? 'Stop listening' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge'}
-          title={listening ? 'Listening… tap to stop' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge — you can type instead'}
-        >
-          <MicIcon />
-        </button>
-        <input
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={listening ? 'Listening… speak now' : leadStage === 'askName' ? 'Enter your name…' : leadStage === 'askPhone' ? 'Enter your WhatsApp number…' : 'Ask a question…'}
-          aria-label="Ask the demo agent a question"
-        />
-        <button type="button" className="send-btn" onClick={() => send()}>Send</button>
-      </div>
+      {!landingPanel && (
+        <>
+          <div className="chips">
+            {chips.map((c) => (
+              <button key={c} className="chip" onClick={() => send(c)}>{c}</button>
+            ))}
+          </div>
+          <div className="widget-input">
+            <button
+              type="button"
+              className={`mic-btn${listening ? ' listening' : ''}`}
+              onClick={() => (listening ? stopListening() : startListening())}
+              disabled={!micAvailable}
+              aria-pressed={listening}
+              aria-label={listening ? 'Stop listening' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge'}
+              title={listening ? 'Listening… tap to stop' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge — you can type instead'}
+            >
+              <MicIcon />
+            </button>
+            <input
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && send()}
+              placeholder={listening ? 'Listening… speak now' : leadStage === 'askName' ? 'Enter your name…' : leadStage === 'askPhone' ? 'Enter your WhatsApp number…' : 'Ask a question…'}
+              aria-label="Ask the demo agent a question"
+            />
+            <button type="button" className="send-btn" onClick={() => send()}>Send</button>
+          </div>
+        </>
+      )}
       <a className="wa-cta" href={`https://wa.me/${SUPPORT_WHATSAPP}`} target="_blank" rel="noreferrer">
         Chat with us directly on WhatsApp
       </a>

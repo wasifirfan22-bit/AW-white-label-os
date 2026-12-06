@@ -22,6 +22,7 @@ import {
   type Session,
 } from './lib/auth';
 import {
+  incrementAgentCalls,
   insertPlatformLead,
   insertPublicLead,
   loadClientPortal,
@@ -113,6 +114,14 @@ function LoadingCard({ text }: { text: string }) {
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadState());
+  // Real mode: the seller Dashboard owns the Supabase workspace (its own
+  // realState, reported up via onRealState). App-level state is EMPTY in
+  // real mode (loadState returns emptyState), so the call/widget screens
+  // must resolve clients/agents from the dashboard-reported state —
+  // otherwise every test call reports "No agent has been created for
+  // this client yet."
+  const [sellerState, setSellerState] = useState<AppState | null>(null);
+  const effState = isRealMode && sellerState ? sellerState : state;
   const [screen, setScreen] = useState<Screen>(() => screenFromHash() ?? { kind: 'landing' });
   const [email, setEmail] = useState(isRealMode ? '' : 'seller@demo.pk');
   const [password, setPassword] = useState('');
@@ -365,8 +374,10 @@ export default function App() {
     };
     setState((s) => ({ ...s, leads: [...s.leads, lead] }));
     // Real mode: persist the lead when the agent came from the database.
+    // (Look the agent up in the effective state — App state is empty in
+    // real mode, so the dashboard-reported state carries the seller id.)
     if (isRealMode && agentId) {
-      const agent = state.agents.find((a) => a.id === agentId);
+      const agent = effState.agents.find((a) => a.id === agentId);
       if (agent?.sellerId) {
         insertPublicLead({
           sellerId: agent.sellerId,
@@ -641,7 +652,7 @@ export default function App() {
       ],
     }));
     if (isRealMode) {
-      const agent = state.agents.find((a) => a.id === agentId);
+      const agent = effState.agents.find((a) => a.id === agentId);
       if (agent?.sellerId) {
         insertPublicLead({
           sellerId: agent.sellerId,
@@ -654,6 +665,9 @@ export default function App() {
           collectedData,
         }).then(({ error }) => {
           if (error) console.error('Lead insert failed:', error);
+        });
+        incrementAgentCalls(agentId, agent.callsCount ?? 0).then(({ error }) => {
+          if (error) console.error('Call count update failed:', error);
         });
       }
     }
@@ -735,8 +749,8 @@ export default function App() {
   }
 
   function findClientAgent(clientId: string) {
-    const client = state.clients.find((c) => c.id === clientId);
-    const agent = state.agents.find((a) => a.clientId === clientId);
+    const client = effState.clients.find((c) => c.id === clientId);
+    const agent = effState.agents.find((a) => a.clientId === clientId);
     return { client, agent };
   }
 
@@ -1086,7 +1100,7 @@ export default function App() {
         <WidgetDemo
           client={client}
           agent={agent}
-          sources={state.knowledgeSources}
+          sources={effState.knowledgeSources}
           accent={accent}
           messages={state.chats[client.id] ?? []}
           onMessages={(msgs) => setChats(client.id, msgs)}
@@ -1099,7 +1113,7 @@ export default function App() {
       <TestCall
         client={client}
         agent={agent}
-        sources={state.knowledgeSources}
+        sources={effState.knowledgeSources}
         accent={accent}
         onClose={() => setScreen({ kind: 'dashboard' })}
         onCallDone={(data) => callDone(client.id, agent.id, data)}
@@ -1132,6 +1146,7 @@ export default function App() {
       onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
       onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}
       onOpenLanding={() => setScreen({ kind: 'landing' })}
+      onRealState={setSellerState}
       onLogout={isRealMode ? handleSignOut : () => setScreen({ kind: 'landing' })}
     />
   );

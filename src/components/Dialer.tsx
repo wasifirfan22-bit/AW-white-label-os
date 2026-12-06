@@ -1,4 +1,4 @@
-// Built-in Dialer (Afaq-style Studio header / Agents list).
+// Built-in Dialer (Studio header / Agents list).
 // Dials the agent's test call simulation for now — clearly labelled as a
 // test call. Live phone calls arrive with Phase 2 telephony.
 

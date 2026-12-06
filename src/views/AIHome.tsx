@@ -27,7 +27,7 @@ interface GuidedProps {
   initialAgentType?: AgentType;
 }
 
-// Afaq-style build flow, in the chat column: industry picker, business name,
+// Guided build flow, in the chat column: industry picker, business name,
 // then the agent form (Agent Name / Website / What should this assistant do?).
 export function GuidedBuilder(p: GuidedProps) {
   const [step, setStep] = useState<'industry' | 'business' | 'form' | 'done'>('industry');

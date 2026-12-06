@@ -329,7 +329,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
   * { transition: none !important; }
 }
 
-/* ---- Cinematic landing: Afaq-style single-viewport hero, B/W only ---- */
+/* ---- Cinematic landing: single-viewport hero, B/W only ---- */
 body:has(.landing-cine) { background: #fff; overflow-x: hidden; }
 body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 
@@ -820,7 +820,7 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   .co-promo-row .pill-btn { width: 100%; }
 }
 
-/* ---- Afaq-style Studio: tabs, Talk panel, Dialer, grouped sidebar ---- */
+/* ---- Studio: tabs, Talk panel, Dialer, grouped sidebar ---- */
 .studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
 .studio-main { min-width: 0; }
 .studio-title { font-size: 24px; letter-spacing: -0.02em; font-weight: 750; }
@@ -876,7 +876,7 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   .studio-side { position: static; }
 }
 
-/* ---- Afaq-exact reconciliation: AI Home, Studio top bar, modals, Agents list ---- */
+/* ---- Reconciliation: AI Home, Studio top bar, modals, Agents list ---- */
 
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 14px 0; }
 
@@ -944,7 +944,7 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 .menu-pop button { text-align: left; background: none; border: none; padding: 9px 12px; font-size: 14px; cursor: pointer; border-radius: 6px; }
 .menu-pop button:hover { background: #f0f0f0; }
 
-/* Talk panel READY + test link green accents (as Afaq shows them) */
+/* Talk panel READY + test link green accents */
 .talk-ready { font-weight: 700; letter-spacing: .08em; font-size: 13px; display: flex; align-items: center; gap: 8px; }
 .ready-dot { width: 10px; height: 10px; border-radius: 50%; background: #16a34a; display: inline-block; }
 .ready-line { color: #15803d; font-weight: 700; display: flex; align-items: center; gap: 8px; justify-content: center; }

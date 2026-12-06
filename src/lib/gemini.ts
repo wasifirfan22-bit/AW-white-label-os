@@ -39,7 +39,12 @@ export async function askGemini(
   businessName: string,
 ): Promise<string | null> {
   const key = geminiKey();
-  if (!key) return null;
+  if (!key) {
+    // Visible in the AI Studio debug panel: distinguishes "no key in this
+    // build" from "key present but the call failed". Never log the key.
+    console.info('[Gemini] no API key configured — keyword answers will be used');
+    return null;
+  }
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 10000);
   try {
@@ -66,14 +71,23 @@ export async function askGemini(
       }),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn('[Gemini] request failed with status', res.status, '— keyword answers will be used');
+      return null;
+    }
     const data = (await res.json()) as GeminiResponse;
     const text = (data.candidates?.[0]?.content?.parts ?? [])
       .map((p) => p.text ?? '')
       .join('')
       .trim();
-    return text || null;
+    if (!text) {
+      console.info('[Gemini] empty answer — keyword answers will be used');
+      return null;
+    }
+    console.info('[Gemini] AI answer received');
+    return text;
   } catch {
+    console.warn('[Gemini] request error — keyword answers will be used');
     return null;
   } finally {
     window.clearTimeout(timeout);

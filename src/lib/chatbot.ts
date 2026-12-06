@@ -129,6 +129,10 @@ export function answerQuestion(
   return `I do not have the answer to that yet. You can call ${businessName}, or leave your name and number for a booking — the team will get back to you shortly.`;
 }
 
+// One-time config note (visible in the AI Studio debug panel) so a test
+// can tell at a glance whether this build has a Gemini key at all.
+let loggedGeminiConfig: boolean | null = null;
+
 export async function answerQuestionAsync(
   question: string,
   knowledge: string,
@@ -139,9 +143,17 @@ export async function answerQuestionAsync(
   // chat always answers.
   try {
     const { askGemini, isGeminiConfigured } = await import('./gemini');
-    if (isGeminiConfigured()) {
+    const configured = isGeminiConfigured();
+    if (loggedGeminiConfig !== configured) {
+      loggedGeminiConfig = configured;
+      console.info(
+        `[Gemini] API key configured: ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
+      );
+    }
+    if (configured) {
       const ai = await askGemini(question, knowledge, businessName);
       if (ai) return ai;
+      console.info('[Gemini] no AI answer — using keyword answers');
     }
   } catch {
     // Fall through to the keyword matcher below.

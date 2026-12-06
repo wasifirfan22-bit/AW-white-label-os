@@ -50,6 +50,9 @@ interface Props {
   onOpenPortal: (clientId: string) => void;
   onOpenLanding: () => void;
   onLogout: () => void;
+  // Real mode: report the Supabase workspace up to App so App-rendered
+  // screens (test call, widget demo) resolve the same clients/agents.
+  onRealState?: (s: AppState) => void;
   dataMode: string;
   sellerName?: string;
   sellerEmail?: string;
@@ -60,8 +63,8 @@ type Tab =
   | 'clients' | 'landing' | 'calendar' | 'leads'
   | 'payments' | 'billing' | 'videos' | 'support' | 'settings';
 
-// Afaq-style grouped sidebar: Dashboard; BUILD / MANAGE / FINANCE / HELP.
-// Leads and Prospects are not left-nav items in Afaq's layout — they stay
+// Grouped sidebar: Dashboard; BUILD / MANAGE / FINANCE / HELP.
+// Leads and Prospects are not left-nav items — they stay
 // reachable from the Advanced Dashboard overview cards and from Studio.
 const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[] }[] = [
   { label: null, items: [{ tab: 'home', label: 'Dashboard' }] },
@@ -160,6 +163,16 @@ export default function Dashboard(p: Props) {
   // data passed in props is never shown or written in real mode.
   const realMode = p.dataMode === 'supabase' && isSupabaseConfigured;
   const [realState, setRealState] = useState<AppState>(() => emptyRealState());
+
+  const onRealStateRef = useRef(p.onRealState);
+  onRealStateRef.current = p.onRealState;
+  // Report the real workspace up to App whenever it changes. App renders
+  // the test-call / widget screens, and in real mode its own state is
+  // empty — without this, Call Now always lands on "No agent has been
+  // created for this client yet."
+  useEffect(() => {
+    if (realMode) onRealStateRef.current?.(realState);
+  }, [realState, realMode]);
   const [realStatus, setRealStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [realError, setRealError] = useState('');
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
