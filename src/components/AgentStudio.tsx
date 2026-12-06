@@ -308,7 +308,7 @@ export default function AgentStudio(p: Props) {
             <input type="password" value={voiceKey} onChange={(e) => setVoiceKey(e.target.value)} placeholder="voice key…" autoComplete="off" />
           </label>
         </div>
-        <p className="muted small">Keys seller ki apni hoti hain, usage ka bill seller ke provider account par aata hai. Demo mein keys sirf is browser mein rehti hain.</p>
+        <p className="muted small">Keys seller ki apni hoti hain — usage ka bill seller ke provider account par aata hai. Demo mein keys sirf is browser mein rehti hain, kahin bheji nahi jatin. Phase 2 mein keys encrypted server storage mein hongi, browser mein nahi.</p>
       </div>
 
       <div className="card wide">

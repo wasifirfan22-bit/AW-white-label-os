@@ -1,4 +1,4 @@
-# AW White Label Hub — Phase 1 + 1.1 MVP
+# AW White Label Hub — Phase 1 + 1.1 + 1.2 MVP
 
 White-label AI agents resale platform (Afaq / AI Can Handle model, platform AW Tech ka apna).
 Wasif platform owner hai: sellers ko yearly platform account bechta hai, sellers aage
@@ -56,9 +56,35 @@ Phase 1 ka sab kuch waisa hi chalta hai: fee single-source-of-truth, black & whi
 landing demo agent, lead capture, support chat. Asal telephony, asal LLM/voice API calls,
 AI lead finder aur URL auto-read Phase 2 mein hain.
 
+## Phase 1.2 (Wasif ke feedback par polish)
+
+Wasif ne kaha interface bhara hua aur zyada text wala hai — Phase 1.2 mein:
+
+| Cheez | Phase 1.2 ki halat |
+|---|---|
+| Landing | Minimal aur agent-forward: chhoti headline, ek line subline, Live Demo Agent hero ke center mein (greeting type hoti hui aati hai, jaise agent bol raha ho), 3 one-line steps, niches compact chips mein, fee line owner settings se. Lambi paragraphs hata di gayein — tafseel demo agent ke jawabo mein hai |
+| Owner login | Public UI se bilkul gayab — sirf unlisted route `#/owner` (neeche "Owner access" dekhein) |
+| Security pass | Schema audit: anon ko sirf `platform_settings` SELECT; 17/17 tables par RLS; helper functions par PUBLIC/anon execute band; code mein koi service-role/secret key nahi; `.env.example` mein sirf URL + anon key. Policy syntax theek ki gayi (CREATE POLICY command list nahi leta): `sellers_admin_write` → insert/update/delete alag policies, `support_client` → select + insert alag, har policy se pehle DROP POLICY IF EXISTS |
+| Dashboards | Dohraya hua helper text kam kiya; koi feature nahi hataya |
+
+## Owner access (sirf Wasif ke liye)
+
+Owner dashboard ka koi button ya link app mein nahi hai. Wasif seedha ye route khole:
+
+```
+#/owner
+```
+
+(masalan `https://<site>/#/owner`). Demo mode mein ye route Wasif ke test ke liye
+khulta hai, lekin UI se discover nahi hota. Asal hifazat route chhupana nahi hai —
+asal hifazat **Supabase Auth + `platform_admins` RLS** hai: sirf wahi user owner
+data dekh/badla sakta hai jiski row `platform_admins` mein ho (`is_platform_admin()`
+pass kare). Is liye: owner password strong rakhein, Supabase Auth mein
+**Confirm email ON** rakhein, aur service-role key kabhi app/chat mein na daalein.
+
 ## Fee kahan se badalti hai
 
-**Platform Owner dashboard → Platform Settings** (landing par "Owner Login (Demo)" button).
+**Platform Owner dashboard → Platform Settings** (owner route `#/owner` se khulta hai).
 Wahan seller yearly fee, founding/discount fee + label, phone price aur domain price edit hota hai.
 Landing page ki price seedha usi setting se aati hai — edit karte hi landing badal jati hai.
 Seed fee PKR 69,900 hai (Afaq ke 99,900 se kam); final fee Wasif apne hisaab se rakhega.

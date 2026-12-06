@@ -23,6 +23,8 @@ type Screen =
   | { kind: 'test'; agentId: string };
 
 function screenFromHash(): Screen | null {
+  // Owner access sirf is unlisted route se hai — UI mein kahin link nahi hai.
+  if (window.location.hash === '#/owner') return { kind: 'owner' };
   const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
   if (!m) return null;
   return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
@@ -311,7 +313,6 @@ export default function App() {
         brandName={state.brand.name}
         settings={state.settings}
         onSellerLogin={() => setScreen({ kind: 'login' })}
-        onOwnerLogin={() => setScreen({ kind: 'owner' })}
         onPlatformLead={addPlatformLead}
       />
     );
@@ -323,7 +324,7 @@ export default function App() {
         state={state}
         onSaveSettings={saveSettings}
         onToggleSeller={toggleSeller}
-        onBack={() => setScreen({ kind: 'landing' })}
+        onBack={goHome}
       />
     );
   }

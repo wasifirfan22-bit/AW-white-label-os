@@ -174,8 +174,7 @@ export default function Dashboard(p: Props) {
                 </p>
                 <p className="muted">
                   {p.state.settings.foundingFeePkr !== null && <>{p.state.settings.foundingLabel} chal raha hai (asal fee PKR {p.state.settings.yearlyFeePkr.toLocaleString()}). </>}
-                  Saal bhar unlimited agents aur clients. LLM + voice usage aapki apni API keys se bill hota hai.
-                  Ye fee platform owner set karta hai — landing page par bhi yahi fee dikhti hai.
+                  Saal bhar unlimited agents aur clients. Usage aapki apni API keys se bill hota hai.
                 </p>
               </div>
               <div className="card wide">
@@ -499,7 +498,7 @@ function FormBuilder(p: Props & { onCreated: (agentId: string) => void }) {
       </label>
       <button className="btn primary" type="submit">Agent banayein (Draft)</button>
       {msg && <p className="ok">{msg}</p>}
-      <p className="muted small">Agent Draft banta hai. Studio mein voice, data fields aur widget set karke Publish karein. API keys bhi Studio mein lagti hain — keys seller ki apni hoti hain.</p>
+      <p className="muted small">Agent Draft banta hai — Studio se set karke Publish karein.</p>
     </form>
   );
 }
@@ -646,7 +645,7 @@ function GuidedBuilder(p: Props & { onCreated: (agentId: string) => void }) {
         <button className="btn primary big" onClick={finish}>Agent banayein</button>
       )}
       {err && <p className="err">{err}</p>}
-      <p className="muted small">Goals industry template se bhar jate hain; Studio mein edit ho sakte hain. API keys bhi Studio mein lagti hain — keys seller ki apni hoti hain.</p>
+      <p className="muted small">Goals template se bhar jate hain — Studio mein edit ho sakte hain.</p>
     </div>
   );
 }
@@ -859,7 +858,7 @@ function CalendarTab(p: Props) {
   return (
     <div className="card wide">
       <h2>Calendar — bookings</h2>
-      <p className="muted">Ye bookings chatbot aur test calls se aayi hain jahan customer ne appointment ya reservation ka time diya. Asal calendar connect Phase 2 mein hoga.</p>
+      <p className="muted">Bookings chatbot aur test calls se aati hain. Asal calendar Phase 2 mein.</p>
       {bookings.length === 0 ? (
         <p className="muted">Abhi koi booking nahi. Widget demo mein booking karke test karein — appointment yahan aayegi.</p>
       ) : (
@@ -991,7 +990,7 @@ function BillingTab(p: Props) {
   return (
     <div className="card wide">
       <h2>Client Billing — monthly total Rs. {total.toLocaleString()}</h2>
-      <p className="muted">Har client ki monthly price seller set karta hai. Price badlein to total khud update ho jata hai. Asal invoices Phase 2 mein banein gi.</p>
+      <p className="muted">Price badlein, total khud update hota hai. Asal invoices Phase 2 mein.</p>
       <ul className="list">
         {p.state.clients.map((c) => {
           const agent = p.state.agents.find((a) => a.clientId === c.id);
@@ -1023,7 +1022,7 @@ function VideosTab() {
   return (
     <div className="card wide">
       <h2>Help Videos</h2>
-      <p className="muted">Ye videos jald aa rahi hain (Phase 2). Tab tak har screen par Roman Urdu guide likhi hai.</p>
+      <p className="muted">Videos Phase 2 mein aa rahi hain.</p>
       <ul className="list">
         {videos.map((v) => (
           <li key={v} className="client-row">
@@ -1045,7 +1044,7 @@ function SupportTab(p: Props) {
   return (
     <div className="card wide">
       <h2>Support inbox</h2>
-      <p className="muted">Clients apne portal se message bhejte hain, jawab yahan se jata hai. Demo mein sab isi browser mein rehta hai.</p>
+      <p className="muted">Client ke portal messages yahan aate hain.</p>
       {byClient.length === 0 && <p className="muted">Abhi koi support message nahi. Kisi client ke portal se message bhej kar test karein.</p>}
       {byClient.map(({ client, msgs }) => (
         <div key={client.id} className="support-thread">

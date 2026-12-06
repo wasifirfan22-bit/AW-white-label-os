@@ -1,4 +1,15 @@
--- AW White Label Hub — Supabase schema (Phase 1 + 1.1)
+-- AW White Label Hub — Supabase schema (Phase 1 + 1.1 + 1.2)
+--
+-- ============ Security checklist (Wasif, har dafa) ============
+--   1. Authentication > Providers > Email: "Confirm email" ON rakhein.
+--   2. Owner (platform admin) ka password strong rakhein — owner route
+--      app mein chhupa hai (#/owner), asal hifazat Supabase Auth +
+--      platform_admins RLS hai: sirf admin rows is_platform_admin() pass karti hain.
+--   3. service_role / secret key kabhi app, browser ya chat mein nahi —
+--      app mein sirf anon/publishable key jati hai.
+--   4. anon role ko sirf platform_settings SELECT milta hai (landing price);
+--      baqi sab tables authenticated + RLS ke peeche hain.
+--   5. RLS test hamesha asal signed-in login se karein, SQL Editor se nahi.
 -- Run order:
 --   1. Supabase dashboard mein naya project banayein (SehatPoint/Barerah se ALAG project).
 --   2. SQL Editor mein ye poori file ek dafa run karein.
@@ -257,6 +268,7 @@ grant select, insert, update, delete on
   public.phone_numbers, public.calls, public.chats, public.leads,
   public.subscriptions, public.invoices, public.usage_events, public.support_messages
 to authenticated;
+revoke execute on function public.is_platform_admin(), public.my_seller_id(), public.my_client_id() from public, anon;
 grant execute on function public.is_platform_admin(), public.my_seller_id(), public.my_client_id() to authenticated;
 
 -- ============ Row Level Security ============
@@ -279,64 +291,93 @@ alter table public.invoices enable row level security;
 alter table public.usage_events enable row level security;
 alter table public.support_messages enable row level security;
 
+-- Har CREATE POLICY se pehle DROP POLICY IF EXISTS hai taake file dobara
+-- run karne par error na aaye. CREATE POLICY ek command list nahi leta
+-- (masalan "for insert, update" ghalat hai) — is liye har command ki
+-- alag policy hai.
+
 -- platform_admins: sirf admin khud ko dekhe/manage kare
+drop policy if exists admin_all on public.platform_admins;
 create policy admin_all on public.platform_admins
   for all to authenticated
   using (public.is_platform_admin())
   with check (public.is_platform_admin());
 
--- platform_settings: sab parh sakte hain (landing), likhna sirf admin
+-- platform_settings: sab parh sakte hain (landing price public hai),
+-- likhna sirf admin. settings_read ka using(true) jaan boojh kar hai:
+-- ye ek hi public-read policy hai, baqi sab band hain.
+drop policy if exists settings_read on public.platform_settings;
 create policy settings_read on public.platform_settings
   for select to anon, authenticated using (true);
+drop policy if exists settings_admin_write on public.platform_settings;
 create policy settings_admin_write on public.platform_settings
   for update to authenticated
   using (public.is_platform_admin())
   with check (public.is_platform_admin());
 
--- sellers: seller apni row, admin sab
+-- sellers: seller apni row parhe, likhna sirf admin
+drop policy if exists sellers_self on public.sellers;
 create policy sellers_self on public.sellers
   for select to authenticated
   using (user_id = auth.uid() or public.is_platform_admin());
-create policy sellers_admin_write on public.sellers
-  for insert, update, delete to authenticated
+drop policy if exists sellers_admin_write on public.sellers;
+drop policy if exists sellers_admin_insert on public.sellers;
+create policy sellers_admin_insert on public.sellers
+  for insert to authenticated
+  with check (public.is_platform_admin());
+drop policy if exists sellers_admin_update on public.sellers;
+create policy sellers_admin_update on public.sellers
+  for update to authenticated
   using (public.is_platform_admin())
   with check (public.is_platform_admin());
+drop policy if exists sellers_admin_delete on public.sellers;
+create policy sellers_admin_delete on public.sellers
+  for delete to authenticated
+  using (public.is_platform_admin());
 
 -- seller_branding: seller apni branding, admin sab
+drop policy if exists branding_own on public.seller_branding;
 create policy branding_own on public.seller_branding
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
 
--- Generic tenant rule helper pattern: seller apni rows, client apni rows, admin sab.
+-- Generic tenant rule: seller apni rows, client apni rows, admin sab.
 -- clients
+drop policy if exists clients_seller on public.clients;
 create policy clients_seller on public.clients
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists clients_self_read on public.clients;
 create policy clients_self_read on public.clients
   for select to authenticated
   using (id = public.my_client_id());
 
 -- agents
+drop policy if exists agents_seller on public.agents;
 create policy agents_seller on public.agents
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists agents_client_read on public.agents;
 create policy agents_client_read on public.agents
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- agent_knowledge
+drop policy if exists knowledge_seller on public.agent_knowledge;
 create policy knowledge_seller on public.agent_knowledge
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists knowledge_client_read on public.agent_knowledge;
 create policy knowledge_client_read on public.agent_knowledge
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- prospects: seller apne prospects, admin sab
+drop policy if exists prospects_seller on public.prospects;
 create policy prospects_seller on public.prospects
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
@@ -344,82 +385,103 @@ create policy prospects_seller on public.prospects
 
 -- knowledge_sources: seller apne agents ke sources, admin sab;
 -- client apne agent ke sources parh sakta hai (portal display ke liye)
+drop policy if exists sources_seller on public.knowledge_sources;
 create policy sources_seller on public.knowledge_sources
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists sources_client_read on public.knowledge_sources;
 create policy sources_client_read on public.knowledge_sources
   for select to authenticated
   using (agent_id in (select id from public.agents where client_id = public.my_client_id()));
 
 -- phone_numbers
+drop policy if exists numbers_seller on public.phone_numbers;
 create policy numbers_seller on public.phone_numbers
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
 
 -- calls
+drop policy if exists calls_seller on public.calls;
 create policy calls_seller on public.calls
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists calls_client_read on public.calls;
 create policy calls_client_read on public.calls
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- chats
+drop policy if exists chats_seller on public.chats;
 create policy chats_seller on public.chats
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists chats_client_read on public.chats;
 create policy chats_client_read on public.chats
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- leads
+drop policy if exists leads_seller on public.leads;
 create policy leads_seller on public.leads
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists leads_client_read on public.leads;
 create policy leads_client_read on public.leads
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- subscriptions
+drop policy if exists subs_seller on public.subscriptions;
 create policy subs_seller on public.subscriptions
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists subs_client_read on public.subscriptions;
 create policy subs_client_read on public.subscriptions
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- invoices
+drop policy if exists invoices_seller on public.invoices;
 create policy invoices_seller on public.invoices
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists invoices_client_read on public.invoices;
 create policy invoices_client_read on public.invoices
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- usage_events
+drop policy if exists usage_seller on public.usage_events;
 create policy usage_seller on public.usage_events
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+drop policy if exists usage_client_read on public.usage_events;
 create policy usage_client_read on public.usage_events
   for select to authenticated
   using (client_id = public.my_client_id());
 
 -- support_messages: client apne bhej/parh sakta hai, seller apne clients ke
+drop policy if exists support_seller on public.support_messages;
 create policy support_seller on public.support_messages
   for all to authenticated
   using (seller_id = public.my_seller_id() or public.is_platform_admin())
   with check (seller_id = public.my_seller_id() or public.is_platform_admin());
-create policy support_client on public.support_messages
-  for select, insert to authenticated
-  using (client_id = public.my_client_id())
+drop policy if exists support_client on public.support_messages;
+drop policy if exists support_client_select on public.support_messages;
+create policy support_client_select on public.support_messages
+  for select to authenticated
+  using (client_id = public.my_client_id());
+drop policy if exists support_client_insert on public.support_messages;
+create policy support_client_insert on public.support_messages
+  for insert to authenticated
   with check (client_id = public.my_client_id() and sender = 'client');
 
 -- ============ Owner bootstrap (manual, ek dafa) ============

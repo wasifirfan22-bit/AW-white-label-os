@@ -8,7 +8,10 @@ interface Props {
   onPlatformLead: (name: string, phone: string, interest: string) => void;
   open: boolean;
   setOpen: (open: boolean) => void;
+  inline?: boolean;
 }
+
+const GREETING = `Assalam-o-Alaikum! Main ${PLATFORM_NAME} ka demo agent hoon. Main aapko batata hoon hamara kaam kya hai — seller kaise bante hain, fee kitni hai, agent kya karta hai. Neeche sawal chunein ya apna sawal likhein.`;
 
 type Mode = 'platform' | 'salon' | 'clinic' | 'restaurant' | 'gym';
 type LeadStage = 'idle' | 'askName' | 'askPhone';
@@ -83,9 +86,10 @@ const LEAD_INTENT = [
   'seller banna', 'shuru karna', 'trial', 'reserve',
 ];
 
-export default function LandingDemoAgent({ settings, onPlatformLead, open, setOpen }: Props) {
+export default function LandingDemoAgent({ settings, onPlatformLead, open, setOpen, inline = false }: Props) {
   const [mode, setMode] = useState<Mode>('platform');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [typedGreeting, setTypedGreeting] = useState('');
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
   const [leadStage, setLeadStage] = useState<LeadStage>('idle');
@@ -96,22 +100,40 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
 
+  // Agent pehle khud bolta hai: typing indicator, phir greeting type hoti hai.
   useEffect(() => {
-    if (open && messages.length === 0) {
-      setMessages([
-        {
-          role: 'agent',
-          text: `Assalam-o-Alaikum! Main ${PLATFORM_NAME} ka demo agent hoon. Main aapko batata hoon hamara kaam kya hai — seller kaise bante hain, fee kitni hai, agent kya karta hai. Neeche sawal chunein ya apna sawal likhein.`,
-          at: new Date().toISOString(),
-        },
-      ]);
+    const visible = inline || open;
+    if (!visible || messages.length > 0 || typedGreeting) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setMessages([{ role: 'agent', text: GREETING, at: new Date().toISOString() }]);
+      return;
     }
+    setTyping(true);
+    let i = 0;
+    let interval: number | undefined;
+    const start = window.setTimeout(() => {
+      setTyping(false);
+      interval = window.setInterval(() => {
+        i += 2;
+        setTypedGreeting(GREETING.slice(0, i));
+        if (i >= GREETING.length) {
+          window.clearInterval(interval);
+          setMessages([{ role: 'agent', text: GREETING, at: new Date().toISOString() }]);
+          setTypedGreeting('');
+        }
+      }, 14);
+    }, 750);
+    return () => {
+      window.clearTimeout(start);
+      if (interval) window.clearInterval(interval);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, inline]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, typing, open]);
+  }, [messages, typing, open, typedGreeting]);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -189,7 +211,7 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
       ? ['Seller kaise banun?', 'Fee kitni hai?', 'Agent kya kya karta hai?', 'Demo chahiye']
       : ['Prices bataein', 'Timings kya hain?', 'Booking karni hai'];
 
-  if (!open) {
+  if (!inline && !open) {
     return (
       <button className="widget-fab" onClick={() => setOpen(true)} aria-label="Live demo agent kholein">
         Live Demo Agent
@@ -198,13 +220,13 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
   }
 
   return (
-    <div className="widget-box" role="dialog" aria-label={`${PLATFORM_NAME} live demo agent`}>
+    <div className={`widget-box ${inline ? 'inline' : ''}`} role="dialog" aria-label={`${PLATFORM_NAME} live demo agent`}>
       <div className="widget-head">
         <div>
           <strong>Live Demo Agent</strong>
           <div className="widget-sub">{PLATFORM_NAME} · Demo — koi signup nahi chahiye</div>
         </div>
-        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Demo agent band karein">✕</button>
+        {!inline && <button className="widget-close" onClick={() => setOpen(false)} aria-label="Demo agent band karein">✕</button>}
       </div>
       <div className="mode-tabs">
         {(Object.keys(MODE_LABELS) as Mode[]).map((m) => (
@@ -217,6 +239,7 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
+        {typedGreeting && <div className="bubble agent">{typedGreeting}<span className="caret" aria-hidden="true" /></div>}
         {typing && <div className="bubble agent typing">likh raha hai…</div>}
       </div>
       <div className="chips">
