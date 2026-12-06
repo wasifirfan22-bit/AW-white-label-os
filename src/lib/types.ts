@@ -46,6 +46,9 @@ export interface Client {
   businessName: string;
   type: BusinessType;
   phone: string;
+  contactName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
   city: string;
   monthlyPrice: number; // PKR, seller sets this
   demo: boolean;
@@ -55,6 +58,7 @@ export interface Client {
 export interface Agent {
   id: string;
   clientId: string;
+  sellerId?: string; // real mode only: owning seller (public.leads insert needs it)
   name: string;
   greeting: string;
   knowledge: string; // one fact per line, or "Q: ... A: ..." lines
@@ -167,12 +171,52 @@ export interface PlatformSettings {
   foundingLabel: string;
   phonePriceUsd: number;
   domainPriceUsd: number;
+  // Checkout payment details (DELTA #3) + support email (DELTA #3b).
+  // null = not set; checkout hides methods with empty details, and the
+  // support email is shown only when set (never defaults to the owner login).
+  bankName: string | null;
+  accountTitle: string | null;
+  iban: string | null;
+  jazzcash: string | null;
+  easypaisa: string | null;
+  supportEmail: string | null;
+}
+
+export type CheckoutMethod = 'bank' | 'jazzcash' | 'easypaisa';
+
+export interface PromoCode {
+  id: string;
+  code: string;
+  percentOff: number; // 1–100
+  active: boolean;
+  createdAt: string;
+  demo: boolean;
+}
+
+export type PaymentRequestStatus = 'pending' | 'verified' | 'rejected';
+
+export interface PaymentRequest {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  promoCode: string | null;
+  discountPercent: number | null; // snapshot of percent at submit time
+  amountPkr: number;
+  method: CheckoutMethod;
+  receiptPath: string | null; // real: storage path; demo: receipt file name
+  status: PaymentRequestStatus;
+  note: string | null; // rejection note
+  whatsappNotifiedAt: string | null; // when owner opened the WhatsApp notify link (opened, not delivered)
+  at: string;
+  demo: boolean;
 }
 
 export interface SellerAccount {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   status: 'active' | 'suspended';
   clientCountDemo: number; // demo seed count; real count comes from clients table in Phase 2
   joinedAt: string;
@@ -193,6 +237,8 @@ export interface AppState {
   settings: PlatformSettings;
   sellers: SellerAccount[];
   platformLeads: PlatformLead[];
+  promoCodes: PromoCode[]; // demo mode only; real mode uses promo_codes table
+  paymentRequests: PaymentRequest[]; // demo mode only; real mode uses payment_requests table
   clients: Client[];
   agents: Agent[];
   knowledgeSources: KnowledgeSource[];

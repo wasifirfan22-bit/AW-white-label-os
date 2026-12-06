@@ -67,19 +67,44 @@ Wasif ne kaha interface bhara hua aur zyada text wala hai — Phase 1.2 mein:
 | Security pass | Schema audit: anon ko sirf `platform_settings` SELECT; 17/17 tables par RLS; helper functions par PUBLIC/anon execute band; code mein koi service-role/secret key nahi; `.env.example` mein sirf URL + anon key. Policy syntax theek ki gayi (CREATE POLICY command list nahi leta): `sellers_admin_write` → insert/update/delete alag policies, `support_client` → select + insert alag, har policy se pehle DROP POLICY IF EXISTS |
 | Dashboards | Dohraya hua helper text kam kiya; koi feature nahi hataya |
 
+## Phase 1.3 (English UI + AI Home + real auth/data + Afaq design + payments)
+
+Wasif ke feedback aur live test ke baad — Phase 1.3 mein:
+
+| Cheez | Phase 1.3 ki halat |
+|---|---|
+| UI language | **Professional English** poori product UI mein (AI Can Handle jaisi). Roman Urdu sirf keyword aliases mein bachta hai (chatbot matching), UI strings mein nahi |
+| Landing | Afaq-style cinematic hero: top bar (logo, Sound toggle, "Sign in", "Get Started" pill), "SELL AI AGENTS." / "under your own brand." headline, glowing orb + Ava greeting ("Hi, I'm Ava."), orb click se working demo chat panel khulta hai, 3 white cards hero ke neeche edge par (centre "Become a Seller" → checkout). Koi footer nahi, koi scroll-clutter nahi; mobile par stack hota hai, clipping nahi |
+| Ambience + voice | Soft ambient pad (WebAudio, in-browser, default OFF) + Sound toggle; Ava English voice mein jawab deti hai (speechSynthesis, English voice); mic button (SpeechRecognition, English) jahan browser support kare |
+| Pricing view | `#/pricing`: sticky white header, centred headline, ek wide split card (fee left, 12-item checklist right), BYOK + phone $5/mo / domain $1/mo infra cards, CTA band + footer |
+| Checkout | `#/checkout`: split-screen 2-step funnel — Step 1 order summary + promo row + name/email/phone (invalid email par Continue band), Step 2 payment methods (Bank/JazzCash/Easypaisa, Copy buttons) + receipt upload + Submit. Confirmation screen: payment verification ke liye receive hua, approval ke baad usi email se sign up/sign in |
+| Seller payment flow | Checkout submit → `payment_requests` (pending). Owner Payment Requests tab: Verify → sellers row banti hai (email + phone), seller usi email se claim karta hai; Reject → rejected + note. Verify/Reject ke baad prominent "Send WhatsApp" button (wa.me prefilled message, "WhatsApp opened [time]" — opened, delivered nahi). Fully automatic sending ke liye WhatsApp Business API + approved template chahiye = Phase 2 |
+| Promo codes | Owner-managed: Generate code, manual entry, discount % (1–100) edit, active toggle, delete, usage count (payment_requests count). Checkout `validate_promo` RPC se validate karta hai; real mode khaali shuru hota hai, demo mode mein sample WELCOME10 = 10% (labeled demo) |
+| Unified Sign in | Ek hi sign-in form sab ke liye ("Sign in" header se ya `#/owner` se). Role routing: platform_admins → Owner Dashboard; active seller → AI Home; suspended seller → blocked screen; client row → Client Portal; koi role nahi → "pending approval" screen. Signed-in header "Sign in" ki jagah "Dashboard" dikhata hai. Sign out owner + seller + portal headers mein hai |
+| AI Home | Seller login ke baad pehli screen: "What do you want to build today?", chat input, 3 chips (Call Agent / Chatbot / Both), "New Chat", quiet "Advanced Dashboard" link, ek chhoti stats line. Chip/typing → guided builder (industry → business name → type → goal + Let AI Suggest → services → hours → first message → Create Agent → Studio). Sidebar primary: Home, AI Agents, Clients, Leads, Prospects; baaki sab "More" mein (collapsed) |
+| Owner dashboard | Tabs line se: Payment Requests (pending badge, default) \| Sellers \| Platform Leads \| Promo Codes \| Settings. Sellers tab: summary line (sellers · active · clients · pending payments), clickable seller rows (clients/agents/leads counts) → seller detail (counts, clients list with business names, agents, recent leads, Suspend/Activate) → client detail (read-only: contact person/email/phone + WhatsApp/mailto, agents, leads, subscription). Contact details sirf admin RLS mein; API keys kabhi owner views mein nahi |
+| Real auth + real data | Env vars hone par koi demo seed data nahi: owner settings/sellers/leads real DB se; seller clients/agents/knowledge/prospects/leads CRUD Supabase RLS se; demo-agent leads real mode mein `platform_leads` mein insert hoti hain; test links real mode mein DB se active agent load karte hain (anon policies, neeche Security dekhein). Demo fallback sirf env missing par, clearly labeled |
+| Schema deltas | `supabase/schema.sql` ke aakhir mein DELTA #1, #2/#2b, #3, #3b, #3c, #3d, #3e — live DB par isi order mein run karein (sab idempotent). DELTA #2 ke direct seller/invoice public inserts DELTA #3 se hata diye gaye hain; free-text `payment_*` columns unused hain |
+
+## Security notes (Phase 1.3)
+
+- Public test links ke liye narrow anon policies hain: `agents_public_test` (anon select sirf `status='active'` agents), knowledge/sources anon select sirf active agents ke liye, `leads_public_insert` (anon insert sirf jab agent active ho aur seller/client match kare). Ye demo test links ke liye zaroori hain; asal live calls Phase 2 mein authenticated hongi.
+- `validate_promo` security-definer RPC hai — promo codes enumerate nahi hote; sirf valid active code ka percent milta hai.
+- `claim_seller_profile()` security-definer RPC: seller pehli login par sirf us row ko claim karta hai jiska email match kare aur `user_id` null ho.
+- `payment-proofs` storage bucket private hai; anon sirf upload kar sakta hai, read sirf admin (signed URL se).
+- Contact details (seller phone, client contacts) sirf seller-scoped + admin RLS ke neeche dikhte hain; koi public/anon policy unhe expose nahi karti.
+
 ## Owner access (sirf Wasif ke liye)
 
-Owner dashboard ka koi button ya link app mein nahi hai. Wasif seedha ye route khole:
-
-```
-#/owner
-```
-
-(masalan `https://<site>/#/owner`). Demo mode mein ye route Wasif ke test ke liye
-khulta hai, lekin UI se discover nahi hota. Asal hifazat route chhupana nahi hai —
-asal hifazat **Supabase Auth + `platform_admins` RLS** hai: sirf wahi user owner
-data dekh/badla sakta hai jiski row `platform_admins` mein ho (`is_platform_admin()`
-pass kare). Is liye: owner password strong rakhein, Supabase Auth mein
+Owner dashboard ka koi button ya link app mein nahi hai — lekin ab owner **normal "Sign in"**
+se bhi owner dashboard khol sakta hai: owner email/password se sign in karein, role routing
+seedha Owner Dashboard par le jati hai. Unlisted route `#/owner` bhi kaam karta hai
+(masalan `https://<site>/#/owner`): no session → sign-in form; admin session → owner
+dashboard; non-admin session → "This account does not have owner access" + Sign out.
+Demo mode mein `#/owner` Wasif ke test ke liye khulta hai, lekin UI se discover nahi hota.
+Asal hifazat route chhupana nahi hai — asal hifazat **Supabase Auth + `platform_admins` RLS**
+hai: sirf wahi user owner data dekh/badla sakta hai jiski row `platform_admins` mein ho
+(`is_platform_admin()` pass kare). Is liye: owner password strong rakhein, Supabase Auth mein
 **Confirm email ON** rakhein, aur service-role key kabhi app/chat mein na daalein.
 
 ## Fee kahan se badalti hai

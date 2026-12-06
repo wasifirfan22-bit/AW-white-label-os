@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { answerQuestion, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
+import { isRealMode } from '../lib/supabase';
 import type { Agent, ChatMessage, KnowledgeSource, WidgetIcon } from '../lib/types';
 
 interface Props {
@@ -94,7 +95,12 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     setFieldIdx(0);
     setCollected({});
     setLeadNote('');
-    agentReply(base, `Ho gaya! Aapki maloomat ${businessName} ko bhej di gayi hain. Team jald aapko call karke confirm karegi. (Demo: lead seller dashboard ki Leads list mein save ho gayi hai.)`);
+    agentReply(
+      base,
+      isRealMode
+        ? `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm.`
+        : `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm. (Demo: the lead has been saved in the Leads list of the seller dashboard.)`,
+    );
   }
 
   function send() {
@@ -128,8 +134,8 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       setCollecting(true);
       setFieldIdx(0);
       setCollected({});
-      setLeadNote(`Widget se lead: "${text}"`);
-      agentReply(withUser, `Zaroor! Booking ke liye kuch maloomat chahiye hongi. ${fieldPrompt(fields[0])}`);
+      setLeadNote(`Lead from widget: "${text}"`);
+      agentReply(withUser, `Certainly! I just need a few details to complete your booking. ${fieldPrompt(fields[0])}`);
       return;
     }
 
@@ -142,9 +148,9 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         className={`widget-fab size-${w.size}`}
         style={{ background: shade }}
         onClick={() => setOpen(true)}
-        aria-label="Chat kholein"
+        aria-label="Open chat"
       >
-        <WidgetIconMark icon={w.icon} /> Chat karein
+        <WidgetIconMark icon={w.icon} /> Chat with us
       </button>
     );
   }
@@ -165,23 +171,23 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
             <div className="widget-sub">{businessName} · Demo widget</div>
           </div>
         </div>
-        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Chat band karein">✕</button>
+        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat">✕</button>
       </div>
       <div className="widget-body" ref={scrollRef}>
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
-        {typing && <div className="bubble agent typing">likh raha hai…</div>}
+        {typing && <div className="bubble agent typing">Typing…</div>}
       </div>
       <div className="widget-input">
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={currentField ? fieldPlaceholder(currentField) : 'Sawal likhein… masalan: haircut price?'}
-          aria-label="Apna sawal likhein"
+          placeholder={currentField ? fieldPlaceholder(currentField) : 'Type your question… e.g. haircut price?'}
+          aria-label="Type your question"
         />
-        <button onClick={send} style={{ background: shade }}>Bhejein</button>
+        <button onClick={send} style={{ background: shade }}>Send</button>
       </div>
     </div>
   );

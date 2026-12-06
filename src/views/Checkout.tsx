@@ -1,0 +1,474 @@
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { isRealMode } from '../lib/supabase';
+import { submitPaymentRequest, validatePromo } from '../lib/realData';
+
+interface DemoSubmitInput {
+  name: string;
+  email: string;
+  phone: string;
+  promoCode: string | null;
+  discountPercent: number | null;
+  amountPkr: number;
+  method: CheckoutMethod;
+  receiptName: string;
+}
+
+interface Props {
+  settings: PlatformSettings;
+  promoCodes: PromoCode[]; // demo mode validation list
+  onSellerSignUp: (email: string) => void;
+  onHome: () => void;
+  onDemoSubmit: (input: DemoSubmitInput) => void;
+}
+
+interface AppliedPromo {
+  code: string;
+  percentOff: number;
+}
+
+const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello Wasif, I need help with my ${PLATFORM_NAME} checkout.`);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const METHOD_LABELS: Record<CheckoutMethod, string> = {
+  bank: 'Bank transfer',
+  jazzcash: 'JazzCash',
+  easypaisa: 'Easypaisa',
+};
+
+function discountedFee(fee: number, percentOff: number): number {
+  return Math.round((fee * (100 - percentOff)) / 100);
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  }
+  return (
+    <div className="co-copy-field">
+      <div className="co-copy-text">
+        <span className="co-copy-label">{label}</span>
+        <strong>{value}</strong>
+      </div>
+      <button type="button" className="pill-btn outline small" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+    </div>
+  );
+}
+
+export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
+  const baseFee = settings.foundingFeePkr ?? settings.yearlyFeePkr;
+  const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
+
+  const availableMethods = useMemo<CheckoutMethod[]>(() => {
+    const list: CheckoutMethod[] = [];
+    if (settings.iban?.trim()) list.push('bank');
+    if (settings.jazzcash?.trim()) list.push('jazzcash');
+    if (settings.easypaisa?.trim()) list.push('easypaisa');
+    return list;
+  }, [settings]);
+
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [touched, setTouched] = useState({ name: false, email: false, phone: false });
+
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromo | null>(null);
+  const [promoError, setPromoError] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+
+  const [method, setMethod] = useState<CheckoutMethod | ''>('');
+  const [receipt, setReceipt] = useState<File | null>(null);
+  const [receiptError, setReceiptError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [submitNotice, setSubmitNotice] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
+  const total = appliedPromo ? discountedFee(baseFee, appliedPromo.percentOff) : baseFee;
+
+  const nameValid = name.trim().length > 0;
+  const emailValid = EMAIL_RE.test(email.trim());
+  const phoneValid = phone.replace(/\D/g, '').length >= 10;
+  const step1Valid = nameValid && emailValid && phoneValid && consent;
+  const step2Valid = Boolean(selectedMethod) && Boolean(receipt) && !submitting;
+
+  function demoValidate(code: string): number | null {
+    const found = promoCodes.find((p) => p.active && p.code.trim().toUpperCase() === code.trim().toUpperCase());
+    return found ? found.percentOff : null;
+  }
+
+  async function liveValidate(code: string): Promise<{ percentOff: number | null; error: string | null }> {
+    if (!isRealMode) return { percentOff: demoValidate(code), error: null };
+    return validatePromo(code);
+  }
+
+  async function applyPromo() {
+    const code = promoInput.trim().toUpperCase();
+    setPromoError('');
+    setSubmitNotice('');
+    if (!code) {
+      setPromoError('This promo code is not valid.');
+      return;
+    }
+    setPromoBusy(true);
+    const { percentOff, error } = await liveValidate(code);
+    setPromoBusy(false);
+    if (error) {
+      setPromoError('We could not check that code just now. Please try again.');
+      return;
+    }
+    if (percentOff === null) {
+      setAppliedPromo(null);
+      setPromoError('This promo code is not valid.');
+      return;
+    }
+    setAppliedPromo({ code, percentOff });
+  }
+
+  function removePromo() {
+    setAppliedPromo(null);
+    setPromoInput('');
+    setPromoError('');
+  }
+
+  function onReceiptChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0] ?? null;
+    setReceiptError('');
+    setSubmitError('');
+    if (!file) {
+      setReceipt(null);
+      return;
+    }
+    const okType = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(jpe?g|png|webp|gif|pdf)$/i.test(file.name);
+    if (!okType) {
+      setReceipt(null);
+      setReceiptError('Please upload an image or PDF receipt.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setReceipt(null);
+      setReceiptError('Receipt file is too large. Please upload a file under 10 MB.');
+      return;
+    }
+    setReceipt(file);
+  }
+
+  async function submit() {
+    if (!selectedMethod || !receipt) return;
+    setSubmitting(true);
+    setSubmitError('');
+    setSubmitNotice('');
+
+    // Re-validate the promo at submit time so owner edits apply immediately.
+    let snapshotPromo = appliedPromo;
+    let snapshotTotal = total;
+    if (appliedPromo) {
+      const { percentOff, error } = await liveValidate(appliedPromo.code);
+      if (error) {
+        setSubmitting(false);
+        setSubmitError('We could not re-check your promo code just now. Please try again.');
+        return;
+      }
+      if (percentOff === null) {
+        setAppliedPromo(null);
+        setSubmitting(false);
+        setSubmitError('This promo code is no longer valid. Your total has been updated — please review and submit again.');
+        return;
+      }
+      if (percentOff !== appliedPromo.percentOff) {
+        const updated = { code: appliedPromo.code, percentOff };
+        setAppliedPromo(updated);
+        setSubmitting(false);
+        setSubmitNotice(`Promo updated: your total is now PKR ${discountedFee(baseFee, percentOff).toLocaleString()}. Please review and submit again.`);
+        return;
+      }
+      snapshotPromo = appliedPromo;
+      snapshotTotal = discountedFee(baseFee, percentOff);
+    }
+
+    if (isRealMode) {
+      const { error } = await submitPaymentRequest({
+        name,
+        email,
+        phone,
+        promoCode: snapshotPromo ? snapshotPromo.code : null,
+        discountPercent: snapshotPromo ? snapshotPromo.percentOff : null,
+        amountPkr: snapshotTotal,
+        method: selectedMethod,
+        file: receipt,
+      });
+      setSubmitting(false);
+      if (error) {
+        setSubmitError(`We could not submit your payment request: ${error} Please try again, or message us on WhatsApp.`);
+        return;
+      }
+    } else {
+      onDemoSubmit({
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim(),
+        promoCode: snapshotPromo ? snapshotPromo.code : null,
+        discountPercent: snapshotPromo ? snapshotPromo.percentOff : null,
+        amountPkr: snapshotTotal,
+        method: selectedMethod,
+        receiptName: receipt.name,
+      });
+      setSubmitting(false);
+    }
+    setStep(3);
+  }
+
+  const helpLine = (
+    <p className="co-help">
+      Need help?{' '}
+      {supportEmail ? (
+        <>
+          <a href={`mailto:${supportEmail}`}>Email us</a>
+          {' · '}
+        </>
+      ) : null}
+      <a href={WA} target="_blank" rel="noreferrer">Message us on WhatsApp</a>
+    </p>
+  );
+
+  return (
+    <div className="checkout-page">
+      <aside className="checkout-brand">
+        <button type="button" className="brand-row brand-btn light" onClick={onHome} aria-label={`${PLATFORM_NAME} home`}>
+          <img src="/logo.svg" alt={`${COMPANY_NAME} logo`} className="logo" />
+          <strong>{PLATFORM_NAME}</strong>
+        </button>
+        <div className="checkout-brand-bottom">
+          <h1>Start selling AI agents today.</h1>
+          <p>Your brand. Your clients. One yearly plan.</p>
+        </div>
+      </aside>
+
+      <main className="checkout-form">
+        {step === 1 && (
+          <>
+            <p className="co-step">Step 1 of 2</p>
+            <h2 className="co-title">Your details</h2>
+
+            <div className="co-summary" aria-label="Order summary">
+              <div className="co-summary-row">
+                <span>Annual Plan Fee</span>
+                {appliedPromo ? (
+                  <span>
+                    <s>PKR {baseFee.toLocaleString()}</s>{' '}
+                    <strong>PKR {total.toLocaleString()}</strong>
+                  </span>
+                ) : (
+                  <strong>PKR {total.toLocaleString()}</strong>
+                )}
+              </div>
+              {appliedPromo && (
+                <div className="co-summary-row co-promo-applied">
+                  <span>Promo applied: {appliedPromo.code} (−{appliedPromo.percentOff}%)</span>
+                  <button type="button" className="co-text-btn" onClick={removePromo}>Remove</button>
+                </div>
+              )}
+              <div className="co-summary-row co-summary-total">
+                <span>Total due today</span>
+                <strong>PKR {total.toLocaleString()}</strong>
+              </div>
+              <p className="muted small">Billed annually. One payment for a full year.</p>
+            </div>
+
+            <div className="co-promo-row">
+              <input
+                value={promoInput}
+                onChange={(e) => { setPromoInput(e.target.value); setPromoError(''); }}
+                placeholder="Promo code"
+                aria-label="Promo code"
+                autoComplete="off"
+              />
+              <button type="button" className="pill-btn outline" onClick={applyPromo} disabled={promoBusy}>
+                {promoBusy ? 'Checking…' : 'Apply'}
+              </button>
+            </div>
+            {appliedPromo && <p className="ok">Promo applied — your total is now PKR {total.toLocaleString()}.</p>}
+            {promoError && <p className="err">{promoError}</p>}
+            {!isRealMode && <p className="muted small">Demo mode: try promo code WELCOME10 (10% off, demo).</p>}
+
+            <label className="co-field">Full name
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, name: true }))}
+                placeholder="Your name"
+                autoComplete="name"
+              />
+            </label>
+            {touched.name && !nameValid && <p className="err">Please enter your name.</p>}
+
+            <label className="co-field">Email
+              <input
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, email: true }))}
+                placeholder="you@example.com"
+                type="email"
+                autoComplete="email"
+              />
+            </label>
+            {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
+            <p className="muted small">Use the email you will sign up with — your seller account is claimed with this same email after approval.</p>
+
+            <label className="co-field">Phone / WhatsApp number
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, phone: true }))}
+                placeholder="03xx-xxxxxxx"
+                type="tel"
+                autoComplete="tel"
+              />
+            </label>
+            {touched.phone && !phoneValid && <p className="err">Please enter a valid phone number (at least 10 digits).</p>}
+
+            <label className="co-consent">
+              <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+              <span>I agree to the seller terms and understand my account is activated after payment verification.</span>
+            </label>
+
+            <button
+              type="button"
+              className="pill-btn black full"
+              disabled={!step1Valid}
+              onClick={() => { setSubmitError(''); setSubmitNotice(''); setStep(2); }}
+            >
+              Continue
+            </button>
+            {!step1Valid && <p className="muted small">Fill in your name, a valid email and phone number, and tick the box to continue.</p>}
+            {helpLine}
+          </>
+        )}
+
+        {step === 2 && (
+          <>
+            <button type="button" className="co-text-btn co-back" onClick={() => setStep(1)}>← Back to Step 1</button>
+            <p className="co-step">Step 2 of 2</p>
+            <h2 className="co-title">Pay PKR {total.toLocaleString()}</h2>
+            <p className="muted">Pay using one method below, then upload your receipt. We verify it and activate your seller account.</p>
+
+            {availableMethods.length === 0 ? (
+              <div className="co-summary">
+                <p><strong>Payment details are not set yet.</strong></p>
+                <p className="muted">Please message us on WhatsApp and we will share payment details with you.</p>
+                <a className="pill-btn black" href={WA} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+              </div>
+            ) : (
+              <>
+                <div className="co-methods" role="radiogroup" aria-label="Payment method">
+                  {availableMethods.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedMethod === m}
+                      className={selectedMethod === m ? 'co-method active' : 'co-method'}
+                      onClick={() => setMethod(m)}
+                    >
+                      {METHOD_LABELS[m]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="co-pay-details">
+                  {selectedMethod === 'bank' && (
+                    <>
+                      {settings.bankName?.trim() && <CopyField label="Bank" value={settings.bankName.trim()} />}
+                      {settings.accountTitle?.trim() && <CopyField label="Account title" value={settings.accountTitle.trim()} />}
+                      {settings.iban?.trim() && <CopyField label="IBAN" value={settings.iban.trim()} />}
+                    </>
+                  )}
+                  {selectedMethod === 'jazzcash' && settings.jazzcash?.trim() && (
+                    <CopyField label="JazzCash number" value={settings.jazzcash.trim()} />
+                  )}
+                  {selectedMethod === 'easypaisa' && settings.easypaisa?.trim() && (
+                    <CopyField label="Easypaisa number" value={settings.easypaisa.trim()} />
+                  )}
+                  <p className="muted small">Send PKR {total.toLocaleString()} to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
+                </div>
+
+                <div className="co-upload">
+                  <p className="co-upload-label">Payment receipt (image or PDF, required)</p>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={onReceiptChange}
+                    aria-label="Upload payment receipt"
+                  />
+                  {receipt && (
+                    <p className="ok">
+                      {receipt.name} ({Math.max(1, Math.round(receipt.size / 1024))} KB){' '}
+                      <button
+                        type="button"
+                        className="co-text-btn"
+                        onClick={() => { setReceipt(null); if (fileRef.current) fileRef.current.value = ''; }}
+                      >
+                        Remove
+                      </button>
+                    </p>
+                  )}
+                  {receiptError && <p className="err">{receiptError}</p>}
+                </div>
+
+                {submitNotice && <p className="ok">{submitNotice}</p>}
+                {submitError && <p className="err">{submitError}</p>}
+                <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
+                  {submitting ? 'Submitting…' : 'Submit payment request'}
+                </button>
+                {!receipt && <p className="muted small">Upload your receipt to submit.</p>}
+              </>
+            )}
+            {helpLine}
+          </>
+        )}
+
+        {step === 3 && (
+          <div className="co-success">
+            <span className="co-success-mark" aria-hidden="true">✓</span>
+            <h2 className="co-title">Payment request received</h2>
+            <p>
+              Your payment is received for verification. We verify it and activate your seller account.
+              Next step: after approval, sign up or sign in with the same email to claim your seller account.
+            </p>
+            <div className="co-summary">
+              <div className="co-summary-row"><span>Email</span><strong>{email.trim().toLowerCase()}</strong></div>
+              <div className="co-summary-row"><span>Amount</span><strong>PKR {total.toLocaleString()}</strong></div>
+              <div className="co-summary-row"><span>Method</span><strong>{selectedMethod ? METHOD_LABELS[selectedMethod] : '—'}</strong></div>
+              {appliedPromo && (
+                <div className="co-summary-row"><span>Promo</span><strong>{appliedPromo.code} (−{appliedPromo.percentOff}%)</strong></div>
+              )}
+            </div>
+            {!isRealMode && (
+              <p className="muted small">Demo mode: this request is saved only in this browser and no real payment was sent.</p>
+            )}
+            <button type="button" className="pill-btn black full" onClick={() => onSellerSignUp(email.trim().toLowerCase())}>Sign up with this email</button>
+            <button type="button" className="pill-btn outline full" onClick={onHome}>Back to home</button>
+            {helpLine}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

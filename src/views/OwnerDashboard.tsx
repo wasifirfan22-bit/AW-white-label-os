@@ -1,16 +1,75 @@
-import { useState } from 'react';
-import type { AppState, PlatformSettings } from '../lib/types';
+import { useEffect, useState } from 'react';
+import type { AppState, PaymentRequest, PlatformSettings, PromoCode } from '../lib/types';
 import { PLATFORM_NAME } from '../lib/config';
+import type { PlatformLeadRow } from '../lib/supabase';
+import {
+  addPromoCode,
+  addSeller,
+  deletePromoCode,
+  getReceiptSignedUrl,
+  loadOwnerOversight,
+  loadPaymentRequests,
+  loadPlatformLeads,
+  loadPlatformSettings,
+  loadPromoCodes,
+  loadPromoUsageCounts,
+  markWhatsAppNotified,
+  rejectPaymentRequest,
+  savePlatformSettings,
+  setPromoActive,
+  setSellerStatus,
+  sortPaymentRequests,
+  updatePromoPercent,
+  verifyPaymentRequest,
+  type OwnerOversight,
+  type OversightSeller,
+} from '../lib/realData';
 
 interface Props {
   state: AppState;
+  realMode?: boolean;
   onSaveSettings: (s: PlatformSettings) => void;
   onToggleSeller: (sellerId: string) => void;
+  onSavePromoCodes: (codes: PromoCode[]) => void;
+  onVerifyPaymentRequest: (id: string) => void;
+  onRejectPaymentRequest: (id: string, note: string) => void;
+  onMarkWhatsAppNotified: (id: string) => void;
   onBack: () => void;
+  onSignOut?: () => void;
 }
 
-export default function OwnerDashboard({ state, onSaveSettings, onToggleSeller, onBack }: Props) {
-  const accent = state.brand.accent;
+const METHOD_LABELS: Record<PaymentRequest['method'], string> = {
+  bank: 'Bank transfer',
+  jazzcash: 'JazzCash',
+  easypaisa: 'Easypaisa',
+};
+
+function generatePromoCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 6; i += 1) {
+    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `AW-${suffix}`;
+}
+
+function blankToNull(v: string): string | null {
+  const t = v.trim();
+  return t ? t : null;
+}
+
+export default function OwnerDashboard({
+  state,
+  realMode,
+  onSaveSettings,
+  onToggleSeller,
+  onSavePromoCodes,
+  onVerifyPaymentRequest,
+  onRejectPaymentRequest,
+  onMarkWhatsAppNotified,
+  onBack,
+  onSignOut,
+}: Props) {
   const [fee, setFee] = useState(String(state.settings.yearlyFeePkr));
   const [foundingFee, setFoundingFee] = useState(
     state.settings.foundingFeePkr === null ? '' : String(state.settings.foundingFeePkr),
@@ -18,20 +77,437 @@ export default function OwnerDashboard({ state, onSaveSettings, onToggleSeller, 
   const [foundingLabel, setFoundingLabel] = useState(state.settings.foundingLabel);
   const [phonePrice, setPhonePrice] = useState(String(state.settings.phonePriceUsd));
   const [domainPrice, setDomainPrice] = useState(String(state.settings.domainPriceUsd));
+  const [bankName, setBankName] = useState(state.settings.bankName ?? '');
+  const [accountTitle, setAccountTitle] = useState(state.settings.accountTitle ?? '');
+  const [iban, setIban] = useState(state.settings.iban ?? '');
+  const [jazzcashNum, setJazzcashNum] = useState(state.settings.jazzcash ?? '');
+  const [easypaisaNum, setEasypaisaNum] = useState(state.settings.easypaisa ?? '');
+  const [supportEmail, setSupportEmail] = useState(state.settings.supportEmail ?? '');
   const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  function save() {
-    onSaveSettings({
+  // Real-mode data (loaded from Supabase; demo mode uses App state instead).
+  const [oversight, setOversight] = useState<OwnerOversight | null>(null);
+  const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [realLeads, setRealLeads] = useState<PlatformLeadRow[]>([]);
+  const [realPromos, setRealPromos] = useState<PromoCode[]>([]);
+  const [promoUsage, setPromoUsage] = useState<Record<string, number>>({});
+  const [realRequests, setRealRequests] = useState<PaymentRequest[]>([]);
+  const [loading, setLoading] = useState(Boolean(realMode));
+  const [newSellerName, setNewSellerName] = useState('');
+  const [newSellerEmail, setNewSellerEmail] = useState('');
+  const [sellerMsg, setSellerMsg] = useState('');
+
+  // Promo manager form state.
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoPercentInput, setPromoPercentInput] = useState('10');
+  const [promoMsg, setPromoMsg] = useState('');
+  const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
+  const [requestMsg, setRequestMsg] = useState('');
+  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'settings'>('requests');
+
+  const promos = realMode ? realPromos : state.promoCodes;
+  const requests = realMode ? realRequests : sortPaymentRequests(state.paymentRequests);
+  const pendingCount = requests.filter((r) => r.status === 'pending').length;
+
+  function usageFor(code: string): number {
+    const key = code.trim().toUpperCase();
+    if (realMode) return promoUsage[key] ?? 0;
+    return state.paymentRequests.filter((r) => r.promoCode?.trim().toUpperCase() === key).length;
+  }
+
+  async function loadReal() {
+    setLoading(true);
+    const [settings, oversightRes, leadsRes, promosRes, usageRes, requestsRes] = await Promise.all([
+      loadPlatformSettings(),
+      loadOwnerOversight(),
+      loadPlatformLeads(),
+      loadPromoCodes(),
+      loadPromoUsageCounts(),
+      loadPaymentRequests(),
+    ]);
+    if (settings) {
+      setFee(String(settings.yearlyFeePkr));
+      setFoundingFee(settings.foundingFeePkr === null ? '' : String(settings.foundingFeePkr));
+      setFoundingLabel(settings.foundingLabel);
+      setPhonePrice(String(settings.phonePriceUsd));
+      setDomainPrice(String(settings.domainPriceUsd));
+      setBankName(settings.bankName ?? '');
+      setAccountTitle(settings.accountTitle ?? '');
+      setIban(settings.iban ?? '');
+      setJazzcashNum(settings.jazzcash ?? '');
+      setEasypaisaNum(settings.easypaisa ?? '');
+      setSupportEmail(settings.supportEmail ?? '');
+      onSaveSettings(settings);
+    }
+    setOversight(oversightRes.oversight);
+    setRealLeads(leadsRes.leads);
+    setRealPromos(promosRes.codes);
+    setPromoUsage(usageRes.counts);
+    setRealRequests(requestsRes.requests);
+    const firstError = oversightRes.error || leadsRes.error || promosRes.error || requestsRes.error;
+    if (firstError) setError(`Could not load owner data: ${firstError}`);
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    if (realMode) loadReal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [realMode]);
+
+  async function save() {
+    const settings: PlatformSettings = {
       yearlyFeePkr: Math.max(0, Number(fee) || 0),
       foundingFeePkr: foundingFee.trim() === '' ? null : Math.max(0, Number(foundingFee) || 0),
       foundingLabel: foundingLabel.trim() || 'Founding seller offer',
       phonePriceUsd: Math.max(0, Number(phonePrice) || 0),
       domainPriceUsd: Math.max(0, Number(domainPrice) || 0),
-    });
-    setMsg('Settings save ho gayi. Landing page par nayi fee abhi se dikhegi — landing khol kar check karein.');
+      bankName: blankToNull(bankName),
+      accountTitle: blankToNull(accountTitle),
+      iban: blankToNull(iban),
+      jazzcash: blankToNull(jazzcashNum),
+      easypaisa: blankToNull(easypaisaNum),
+      supportEmail: blankToNull(supportEmail),
+    };
+    setError('');
+    if (realMode) {
+      setBusy(true);
+      const { error: saveError } = await savePlatformSettings(settings);
+      setBusy(false);
+      if (saveError) {
+        setError(`Settings could not be saved: ${saveError}`);
+        return;
+      }
+    }
+    onSaveSettings(settings);
+    setMsg('Settings saved. The pricing and checkout pages now show these values — open them to verify.');
   }
 
+  async function toggleRealSeller(s: OversightSeller) {
+    const next: 'active' | 'suspended' = s.status === 'active' ? 'suspended' : 'active';
+    const { error: toggleError } = await setSellerStatus(s.id, next);
+    if (toggleError) {
+      setError(`Seller status could not be updated: ${toggleError}`);
+      return;
+    }
+    setOversight((prev) => {
+      if (!prev) return prev;
+      const sellers = prev.sellers.map((x) => (x.id === s.id ? { ...x, status: next } : x));
+      return { ...prev, sellers, totals: { ...prev.totals, activeSellers: sellers.filter((x) => x.status === 'active').length } };
+    });
+  }
+
+  function toggleSellerById(s: OversightSeller) {
+    if (realMode) {
+      toggleRealSeller(s);
+    } else {
+      onToggleSeller(s.id);
+    }
+  }
+
+  async function submitSeller() {
+    setSellerMsg('');
+    setError('');
+    if (!newSellerName.trim() || !newSellerEmail.trim()) {
+      setSellerMsg('Please enter the seller name and email.');
+      return;
+    }
+    setBusy(true);
+    const { error: addError } = await addSeller(newSellerName, newSellerEmail);
+    setBusy(false);
+    if (addError) {
+      setError(`Seller could not be added: ${addError}`);
+      return;
+    }
+    setNewSellerName('');
+    setNewSellerEmail('');
+    setSellerMsg('Seller added. They can now create an account with this email and their dashboard will open on first sign-in.');
+    loadReal();
+  }
+
+  // ---- Promo codes ----
+
+  async function submitPromo() {
+    setPromoMsg('');
+    setError('');
+    const code = promoCodeInput.trim().toUpperCase();
+    const percent = Number(promoPercentInput);
+    if (!code) {
+      setPromoMsg('Please enter a promo code, or use Generate code.');
+      return;
+    }
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+      setPromoMsg('Discount percent must be a whole number between 1 and 100.');
+      return;
+    }
+    if (promos.some((p) => p.code.trim().toUpperCase() === code)) {
+      setPromoMsg('A promo code with this code already exists.');
+      return;
+    }
+    if (realMode) {
+      setBusy(true);
+      const { error: addError } = await addPromoCode(code, percent);
+      setBusy(false);
+      if (addError) {
+        setError(`Promo code could not be added: ${addError}`);
+        return;
+      }
+      setPromoCodeInput('');
+      setPromoMsg(`Promo code ${code} added (${percent}% off). It works on checkout immediately.`);
+      loadReal();
+      return;
+    }
+    onSavePromoCodes([
+      {
+        id: `promo-${Date.now().toString(36)}`,
+        code,
+        percentOff: percent,
+        active: true,
+        createdAt: new Date().toISOString().slice(0, 10),
+        demo: false,
+      },
+      ...state.promoCodes,
+    ]);
+    setPromoCodeInput('');
+    setPromoMsg(`Promo code ${code} added (${percent}% off, demo). It works on checkout immediately.`);
+  }
+
+  async function togglePromo(p: PromoCode) {
+    setPromoMsg('');
+    if (realMode) {
+      const { error: toggleError } = await setPromoActive(p.id, !p.active);
+      if (toggleError) {
+        setError(`Promo code could not be updated: ${toggleError}`);
+        return;
+      }
+      setRealPromos((prev) => prev.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)));
+      return;
+    }
+    onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)));
+  }
+
+  async function savePromoPercent(p: PromoCode) {
+    const percent = Number(percentEdits[p.id] ?? p.percentOff);
+    setPromoMsg('');
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+      setPromoMsg('Discount percent must be a whole number between 1 and 100.');
+      return;
+    }
+    if (realMode) {
+      const { error: updateError } = await updatePromoPercent(p.id, percent);
+      if (updateError) {
+        setError(`Promo percent could not be updated: ${updateError}`);
+        return;
+      }
+      setRealPromos((prev) => prev.map((x) => (x.id === p.id ? { ...x, percentOff: percent } : x)));
+    } else {
+      onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, percentOff: percent } : x)));
+    }
+    setPercentEdits((prev) => {
+      const next = { ...prev };
+      delete next[p.id];
+      return next;
+    });
+    setPromoMsg(`${p.code} is now ${percent}% off. Checkout uses the new percent immediately.`);
+  }
+
+  async function removePromo(p: PromoCode) {
+    setPromoMsg('');
+    if (realMode) {
+      const { error: deleteError } = await deletePromoCode(p.id);
+      if (deleteError) {
+        setError(`Promo code could not be deleted: ${deleteError}`);
+        return;
+      }
+      setRealPromos((prev) => prev.filter((x) => x.id !== p.id));
+      return;
+    }
+    onSavePromoCodes(state.promoCodes.filter((x) => x.id !== p.id));
+  }
+
+  // ---- Payment requests ----
+
+  async function viewReceipt(r: PaymentRequest) {
+    setRequestMsg('');
+    if (!realMode) {
+      setRequestMsg(`Demo receipt file: ${r.receiptPath ?? '—'} (demo mode stores the file name only).`);
+      return;
+    }
+    if (!r.receiptPath) {
+      setRequestMsg('No receipt file is attached to this request.');
+      return;
+    }
+    const { url, error: urlError } = await getReceiptSignedUrl(r.receiptPath);
+    if (urlError || !url) {
+      setError(`Receipt could not be opened: ${urlError ?? 'unknown error'}`);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function verifyRequest(r: PaymentRequest) {
+    setRequestMsg('');
+    setError('');
+    if (realMode) {
+      setBusy(true);
+      const { error: verifyError } = await verifyPaymentRequest(r);
+      setBusy(false);
+      if (verifyError) {
+        setError(`Payment request could not be verified: ${verifyError}`);
+        return;
+      }
+      setRealRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'verified' as const } : x)));
+      setRequestMsg(`Verified. Seller account for ${r.email} is active — now tap Send WhatsApp on their request to notify them.`);
+      loadReal();
+      return;
+    }
+    onVerifyPaymentRequest(r.id);
+    setRequestMsg(`Verified (demo). Seller ${r.email} is now active — now tap Send WhatsApp on their request to notify them.`);
+  }
+
+  async function rejectRequest(r: PaymentRequest) {
+    const note = window.prompt('Reason for rejection (optional):', '');
+    if (note === null) return;
+    setRequestMsg('');
+    setError('');
+    if (realMode) {
+      setBusy(true);
+      const { error: rejectError } = await rejectPaymentRequest(r.id, note);
+      setBusy(false);
+      if (rejectError) {
+        setError(`Payment request could not be rejected: ${rejectError}`);
+        return;
+      }
+      setRequestMsg(`Request from ${r.email} rejected.`);
+      loadReal();
+      return;
+    }
+    onRejectPaymentRequest(r.id, note);
+    setRequestMsg(`Request from ${r.email} rejected (demo).`);
+  }
+
+  // ---- Seller oversight bundle (real: Supabase; demo: demo store) ----
+  function waLink(phone: string, text?: string): string {
+    const digits = phone.replace(/\D/g, '');
+    const intl = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
+    return text ? `https://wa.me/${intl}?text=${encodeURIComponent(text)}` : `https://wa.me/${intl}`;
+  }
+
+  // One-tap WhatsApp notify (wa.me prefilled message). The owner still presses
+  // send inside WhatsApp, so tracking is labelled "opened", not delivered.
+  // Fully automatic sending needs the WhatsApp Business (Meta Cloud) API with
+  // an approved template — Phase 2.
+  async function notifyWhatsApp(r: PaymentRequest) {
+    const text = r.status === 'verified'
+      ? `Assalam-o-Alaikum ${r.name}, your AW White Label Hub seller account is verified. Sign in with ${r.email} to open your dashboard: ${window.location.origin}. Welcome to AW Tech Solutions.`
+      : `Assalam-o-Alaikum ${r.name}, we could not verify your payment for AW White Label Hub. Please check your receipt and contact us on WhatsApp so we can help. — AW Tech Solutions`;
+    window.open(waLink(r.phone, text), '_blank', 'noopener,noreferrer');
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (realMode) {
+      setRealRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, whatsappNotifiedAt: stamp } : x)));
+      const { error: markError } = await markWhatsAppNotified(r.id);
+      if (markError) setError(`WhatsApp opened, but tracking could not be saved: ${markError}`);
+    } else {
+      onMarkWhatsAppNotified(r.id);
+    }
+    setRequestMsg(`WhatsApp opened for ${r.name} at ${stamp.slice(11)}. Press send in WhatsApp to deliver the message.`);
+  }
+
+  function buildDemoOversight(): OwnerOversight {
+    const workspaceSellerId = state.sellers[0]?.id ?? '';
+    const demoClients = state.clients.map((c) => ({
+      id: c.id,
+      sellerId: workspaceSellerId,
+      businessName: c.businessName,
+      industry: state.agents.find((a) => a.clientId === c.id)?.industry ?? c.type,
+      status: 'active',
+      createdAt: c.createdAt,
+      agentsCount: state.agents.filter((a) => a.clientId === c.id).length,
+      leadsCount: state.leads.filter((l) => l.clientId === c.id).length,
+      contactName: c.contactName ?? null,
+      contactEmail: c.contactEmail ?? null,
+      contactPhone: c.contactPhone ?? c.phone,
+    }));
+    const demoAgents = state.agents.map((a) => ({
+      id: a.id,
+      sellerId: workspaceSellerId,
+      clientId: a.clientId,
+      name: a.name,
+      agentType: a.agentType,
+      status: a.status,
+      industry: a.industry,
+      createdAt: state.clients.find((c) => c.id === a.clientId)?.createdAt ?? '—',
+    }));
+    const demoLeads = [...state.leads]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .map((l) => ({
+        id: l.id,
+        sellerId: workspaceSellerId,
+        clientId: l.clientId,
+        name: l.name,
+        phone: l.phone,
+        email: l.collectedData?.email ?? null,
+        createdAt: l.at,
+      }));
+    const sellers: OversightSeller[] = [...state.sellers]
+      .sort((a, b) => (a.status !== b.status ? (a.status === 'active' ? -1 : 1) : b.joinedAt.localeCompare(a.joinedAt)))
+      .map((s) => {
+        const isWorkspace = s.id === workspaceSellerId;
+        const reqPhone = [...state.paymentRequests]
+          .filter((r) => r.email.trim().toLowerCase() === s.email.trim().toLowerCase())
+          .sort((a, b) => b.at.localeCompare(a.at))[0]?.phone;
+        const activityDates = isWorkspace
+          ? [...state.clients.map((c) => c.createdAt), ...state.leads.map((l) => l.at.slice(0, 10))]
+          : [];
+        return {
+          id: s.id,
+          name: s.name,
+          email: s.email,
+          phone: s.phone ?? reqPhone ?? null,
+          status: s.status,
+          userId: null,
+          joinedAt: s.joinedAt,
+          clientsCount: isWorkspace ? state.clients.length : s.clientCountDemo,
+          agentsCount: isWorkspace ? state.agents.length : 0,
+          leadsCount: isWorkspace ? state.leads.length : 0,
+          activeAgents: isWorkspace ? state.agents.filter((a) => a.status === 'active').length : 0,
+          draftAgents: isWorkspace ? state.agents.filter((a) => a.status === 'draft').length : 0,
+          demosCreated: isWorkspace ? state.prospects.filter((pr) => pr.testAgentId).length : 0,
+          calls: isWorkspace ? state.agents.reduce((sum, a) => sum + a.callsCount, 0) : 0,
+          chats: isWorkspace ? state.agents.reduce((sum, a) => sum + a.chatsCount, 0) : 0,
+          lastActivity: activityDates.length ? activityDates.sort()[activityDates.length - 1] ?? null : null,
+        };
+      });
+    return {
+      sellers,
+      clients: demoClients,
+      agents: demoAgents,
+      leads: demoLeads,
+      subscriptions: [],
+      hasSubscriptions: false,
+      totals: {
+        sellers: state.sellers.length,
+        activeSellers: state.sellers.filter((s) => s.status === 'active').length,
+        clients: state.clients.length,
+        pendingPayments: state.paymentRequests.filter((r) => r.status === 'pending').length,
+      },
+    };
+  }
+
+  const oversightData: OwnerOversight = realMode
+    ? oversight ?? { sellers: [], clients: [], agents: [], leads: [], subscriptions: [], hasSubscriptions: false, totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0 } }
+    : buildDemoOversight();
+  const selectedSeller = oversightData.sellers.find((s) => s.id === selectedSellerId) ?? null;
+  const selectedClient = oversightData.clients.find((c) => c.id === selectedClientId) ?? null;
+
   const effectiveFee = state.settings.foundingFeePkr ?? state.settings.yearlyFeePkr;
+  const methodsSet = [
+    state.settings.iban ? 'Bank' : null,
+    state.settings.jazzcash ? 'JazzCash' : null,
+    state.settings.easypaisa ? 'Easypaisa' : null,
+  ].filter(Boolean);
 
   return (
     <div className="dash">
@@ -39,26 +515,40 @@ export default function OwnerDashboard({ state, onSaveSettings, onToggleSeller, 
         <div className="brand-row">
           <img src="/logo.svg" alt="logo" className="logo" />
           <div>
-            <strong>Platform Owner — Wasif</strong>
-            <div className="small light">{PLATFORM_NAME} · Owner dashboard (demo) · fee aur sellers yahan se control hote hain</div>
+            <strong>Owner Dashboard</strong>
+            <div className="small light">{PLATFORM_NAME} · Platform Owner — Wasif</div>
           </div>
         </div>
-        <button className="btn light-btn" onClick={onBack}>Landing par wapas</button>
+        <div className="row-actions">
+          <button className="btn light-btn" onClick={onBack}>Back to landing page</button>
+          <button className="btn light-btn" onClick={onSignOut ? onSignOut : () => { window.location.hash = ''; }}>Sign out</button>
+        </div>
       </header>
 
+      {error && <p className="err">{error}</p>}
+
+      <nav className="owner-tabs" role="tablist" aria-label="Owner dashboard sections">
+        <button type="button" role="tab" aria-selected={activeTab === 'requests'} className={activeTab === 'requests' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('requests')}>
+          Payment Requests{pendingCount > 0 && <span className="owner-tab-badge">{pendingCount}</span>}
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'sellers'} className={activeTab === 'sellers' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('sellers')}>Sellers</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'leads'} className={activeTab === 'leads' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('leads')}>Platform Leads</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'promos'} className={activeTab === 'promos' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('promos')}>Promo Codes</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'settings'} className={activeTab === 'settings' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('settings')}>Settings</button>
+      </nav>
+
+      {activeTab === 'settings' && (
       <div className="card wide">
-        <h2>Platform Settings — seller fee</h2>
-        <p className="fee-note">
-          Wasif: ye fee tum apne hisaab se badal sakte ho — Afaq 99,900 le raha hai, hamari fee us se kam rakhi hai.
-        </p>
+        <h2>Platform Settings</h2>
+        <p className="muted">Set the yearly fee sellers pay. The landing, pricing and checkout pages always show the values set here.</p>
         <div className="form-grid">
-          <label>Seller yearly fee (PKR)
+          <label>Yearly platform fee (PKR)
             <input type="number" min="0" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
-          <label>Founding / discount fee (PKR, khaali = koi discount nahi)
-            <input type="number" min="0" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="Masalan 49900" />
+          <label>Founding / discount fee (PKR, leave blank for no discount)
+            <input type="number" min="0" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 49900" />
           </label>
-          <label>Founding offer ka label
+          <label>Founding offer label
             <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} />
           </label>
           <label>Phone number price ($/month)
@@ -68,32 +558,153 @@ export default function OwnerDashboard({ state, onSaveSettings, onToggleSeller, 
             <input type="number" min="0" step="0.5" value={domainPrice} onChange={(e) => setDomainPrice(e.target.value)} />
           </label>
         </div>
+
+        <h3>Checkout payment details</h3>
+        <p className="muted">Shown to sellers on checkout Step 2. A method with empty details is hidden on checkout. Bank transfer needs an IBAN to appear.</p>
+        <div className="form-grid">
+          <label>Bank name
+            <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Meezan Bank" />
+          </label>
+          <label>Account title
+            <input value={accountTitle} onChange={(e) => setAccountTitle(e.target.value)} placeholder="e.g. AW Tech Solutions" />
+          </label>
+          <label>IBAN
+            <input value={iban} onChange={(e) => setIban(e.target.value)} placeholder="PK00 XXXX 0000 0000 0000 0000" />
+          </label>
+          <label>JazzCash number
+            <input value={jazzcashNum} onChange={(e) => setJazzcashNum(e.target.value)} placeholder="03xx-xxxxxxx" />
+          </label>
+          <label>Easypaisa number
+            <input value={easypaisaNum} onChange={(e) => setEasypaisaNum(e.target.value)} placeholder="03xx-xxxxxxx" />
+          </label>
+          <label>Support email (optional)
+            <input value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} type="email" placeholder="Leave blank to hide" />
+          </label>
+        </div>
+        <p className="muted small">Support email is shown in the pricing footer and on checkout only when set. It never defaults to your login email.</p>
+
         <p className="muted">
-          Landing par abhi ye dikh raha hai: <strong>PKR {effectiveFee.toLocaleString()}/year</strong>
-          {state.settings.foundingFeePkr !== null && <> ({state.settings.foundingLabel}, asal fee PKR {state.settings.yearlyFeePkr.toLocaleString()})</>}
+          Currently live: <strong>PKR {effectiveFee.toLocaleString()}/year</strong>
+          {state.settings.foundingFeePkr !== null && <> ({state.settings.foundingLabel}, standard fee PKR {state.settings.yearlyFeePkr.toLocaleString()})</>}
           {' '}· Phone ${state.settings.phonePriceUsd}/month · Domain ${state.settings.domainPriceUsd}/month
+          {' '}· Checkout methods: {methodsSet.length ? methodsSet.join(', ') : 'none set yet'}
         </p>
-        <button className="btn primary" onClick={save}>Settings save karein</button>
+        <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
         {msg && <p className="ok">{msg}</p>}
-        <p className="muted small">Demo mein settings isi browser mein save hoti hain. Supabase lagne par yehi settings platform_settings table se aayengi — landing hamesha wahi fee dikhayegi jo yahan set hai.</p>
+        <p className="muted small">
+          {realMode
+            ? 'Settings are saved to the platform_settings table. Pricing and checkout read the same row.'
+            : 'In the demo, settings are saved in this browser. Once Supabase is connected, they will load from the platform_settings table.'}
+        </p>
       </div>
 
+      )}
+
+      {activeTab === 'promos' && (
       <div className="card wide">
-        <h2>Platform Leads ({state.platformLeads.length})</h2>
-        <p className="muted">Ye leads landing page ke Live Demo Agent se aati hain — visitor naam aur WhatsApp number deta hai. Demo lead par "Demo" tag hai.</p>
-        {state.platformLeads.length === 0 ? (
-          <p className="muted">Abhi koi platform lead nahi. Landing par demo agent se naam+number dein to yahan nazar aayegi.</p>
+        <h2>Promo Codes</h2>
+        <p className="muted">Discount codes sellers can apply on checkout. Changes apply immediately — checkout checks the live list every time a code is applied and again at submit.</p>
+        <div className="form-grid">
+          <label>Promo code
+            <input
+              value={promoCodeInput}
+              onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+              placeholder="e.g. AW-XXXXXX"
+              autoComplete="off"
+            />
+          </label>
+          <label>Discount percent (1–100)
+            <input type="number" min="1" max="100" step="1" value={promoPercentInput} onChange={(e) => setPromoPercentInput(e.target.value)} />
+          </label>
+        </div>
+        <div className="cta-row">
+          <button className="btn" onClick={() => setPromoCodeInput(generatePromoCode())}>Generate code</button>
+          <button className="btn primary" onClick={submitPromo} disabled={busy}>{busy ? 'Please wait…' : 'Add promo code'}</button>
+        </div>
+        {promoMsg && <p className="ok">{promoMsg}</p>}
+        {realMode && loading ? (
+          <p className="muted">Loading promo codes…</p>
+        ) : promos.length === 0 ? (
+          <p className="muted">No promo codes yet. Generate or type a code above to create your first one.</p>
+        ) : (
+          <ul className="list">
+            {promos.map((p) => {
+              const editValue = percentEdits[p.id] ?? String(p.percentOff);
+              const percentChanged = editValue.trim() !== String(p.percentOff);
+              return (
+                <li key={p.id} className="client-row">
+                  <div className="client-main">
+                    <strong>{p.code}</strong> {p.demo && <span className="tag">Demo</span>}{' '}
+                    <span className="tag">{p.active ? 'Active' : 'Inactive'}</span>
+                    <div className="muted small">Times used: {usageFor(p.code)} · Created {p.createdAt}</div>
+                    <div className="promo-edit-row">
+                      <label className="promo-percent-label">Discount %
+                        <input
+                          type="number"
+                          min="1"
+                          max="100"
+                          step="1"
+                          value={editValue}
+                          onChange={(e) => setPercentEdits((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                          aria-label={`Discount percent for ${p.code}`}
+                        />
+                      </label>
+                      <button className="btn small primary" onClick={() => savePromoPercent(p)} disabled={!percentChanged}>Save %</button>
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <button className="btn small" onClick={() => togglePromo(p)}>{p.active ? 'Deactivate' : 'Activate'}</button>
+                    <button className="btn small" onClick={() => removePromo(p)}>Delete</button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      )}
+
+      {activeTab === 'leads' && (
+      <div className="card wide">
+        <h2>Platform Leads ({realMode ? realLeads.length : state.platformLeads.length})</h2>
+        <p className="muted">Visitors who left their name and WhatsApp number with the landing page demo agent.</p>
+        {realMode ? (
+          loading ? (
+            <p className="muted">Loading leads…</p>
+          ) : realLeads.length === 0 ? (
+            <p className="muted">No platform leads yet. When a visitor leaves their name and number with the landing page demo agent, the lead will appear here.</p>
+          ) : (
+            <ul className="list">
+              {realLeads.map((l) => (
+                <li key={l.id} className="client-row">
+                  <div className="client-main">
+                    <strong>{l.name}</strong>
+                    <div className="muted small">{l.phone}{l.note?.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) ? ` · ${l.note.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}` : ''} · {l.created_at.slice(0, 16).replace('T', ' ')}</div>
+                    {l.note && <div className="small">{l.note}</div>}
+                  </div>
+                  <div className="row-actions">
+                    <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                    {l.note?.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) && <a className="btn small" href={`mailto:${l.note.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}`}>Email</a>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : state.platformLeads.length === 0 ? (
+          <p className="muted">No platform leads yet. Submit a name and number through the demo agent on the landing page and the lead will appear here.</p>
         ) : (
           <ul className="list">
             {state.platformLeads.map((l) => (
               <li key={l.id} className="client-row">
                 <div className="client-main">
                   <strong>{l.name}</strong> {l.demo && <span className="tag">Demo</span>}
-                  <div className="muted small">{l.phone} · {l.at}</div>
+                  <div className="muted small">{l.phone}{l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) ? ` · ${l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}` : ''} · {l.at}</div>
                   <div className="small">{l.interest}</div>
                 </div>
                 <div className="row-actions">
-                  <a className="btn small primary" href={`https://wa.me/${l.phone.replace(/^0/, '92').replace(/\D/g, '')}`} target="_blank" rel="noreferrer">WhatsApp karein</a>
+                  <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                  {l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) && <a className="btn small" href={`mailto:${l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}`}>Email</a>}
                 </div>
               </li>
             ))}
@@ -101,24 +712,283 @@ export default function OwnerDashboard({ state, onSaveSettings, onToggleSeller, 
         )}
       </div>
 
+      )}
+
+      {activeTab === 'sellers' && (
       <div className="card wide">
-        <h2>Sellers ({state.sellers.length})</h2>
-        <ul className="list">
-          {state.sellers.map((s) => (
-            <li key={s.id} className="client-row">
-              <div className="client-main">
-                <strong>{s.name}</strong> {s.demo && <span className="tag">Demo</span>}{' '}
-                <span className="tag">{s.status === 'active' ? 'Active' : 'Suspended'}</span>
-                <div className="muted">{s.email} · joined {s.joinedAt} · clients: {s.clientCountDemo} (demo count)</div>
+        <h2>Sellers</h2>
+        <p className="owner-summary-line">
+          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments
+        </p>
+
+        {selectedClient && selectedSeller ? (
+          <div>
+            <button className="btn small" onClick={() => setSelectedClientId(null)}>← Back to seller</button>
+            <h3 className="owner-detail-title">{selectedClient.businessName}</h3>
+            <p className="muted">
+              {selectedClient.industry} · Status: {selectedClient.status} · Joined {selectedClient.createdAt} · Seller: {selectedSeller.name}
+            </p>
+            <p className="muted small">Read-only owner view. Client data is managed by the seller.</p>
+
+            <h3>Contact</h3>
+            {selectedClient.contactName || selectedClient.contactEmail || selectedClient.contactPhone ? (
+              <div className="owner-contact">
+                {selectedClient.contactName && <p><strong>{selectedClient.contactName}</strong></p>}
+                {selectedClient.contactPhone && <p className="muted">{selectedClient.contactPhone}</p>}
+                {selectedClient.contactEmail && <p className="muted">{selectedClient.contactEmail}</p>}
+                <div className="cta-row">
+                  {selectedClient.contactPhone && <a className="btn small primary" href={waLink(selectedClient.contactPhone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+                  {selectedClient.contactEmail && <a className="btn small" href={`mailto:${selectedClient.contactEmail}`}>Email</a>}
+                </div>
               </div>
-              <button className="btn small" onClick={() => onToggleSeller(s.id)}>
-                {s.status === 'active' ? 'Suspend karein' : 'Activate karein'}
+            ) : (
+              <p className="muted">No contact details recorded.</p>
+            )}
+
+            <h3>Subscription</h3>
+            {(() => {
+              const subs = oversightData.subscriptions.filter((s) => s.clientId === selectedClient.id);
+              if (!subs.length) return <p className="muted">No subscription recorded.</p>;
+              const latest = subs[0];
+              return (
+                <p>
+                  Status: <strong>{latest.status}</strong> · PKR {latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                </p>
+              );
+            })()}
+
+            <h3>Agents ({oversightData.agents.filter((a) => a.clientId === selectedClient.id).length})</h3>
+            {oversightData.agents.filter((a) => a.clientId === selectedClient.id).length === 0 ? (
+              <p className="muted">No agents for this client yet.</p>
+            ) : (
+              <ul className="list">
+                {oversightData.agents.filter((a) => a.clientId === selectedClient.id).map((a) => (
+                  <li key={a.id} className="client-row">
+                    <div className="client-main">
+                      <strong>{a.name}</strong> <span className="tag">{a.status}</span>
+                      <div className="muted small">{a.agentType} · {a.industry}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <h3>Recent leads</h3>
+            {oversightData.leads.filter((l) => l.clientId === selectedClient.id).length === 0 ? (
+              <p className="muted">No leads captured for this client yet.</p>
+            ) : (
+              <ul className="list">
+                {oversightData.leads.filter((l) => l.clientId === selectedClient.id).slice(0, 10).map((l) => (
+                  <li key={l.id} className="client-row">
+                    <div className="client-main">
+                      <strong>{l.name}</strong>
+                      <div className="muted small">{l.phone}{l.email ? ` · ${l.email}` : ''} · {l.createdAt}</div>
+                    </div>
+                    <div className="row-actions">
+                      <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                      {l.email && <a className="btn small" href={`mailto:${l.email}`}>Email</a>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : selectedSeller ? (
+          <div>
+            <button className="btn small" onClick={() => { setSelectedSellerId(null); setSelectedClientId(null); }}>← Back to sellers</button>
+            <h3 className="owner-detail-title">{selectedSeller.name}</h3>
+            <p className="muted">
+              {selectedSeller.email}
+              {selectedSeller.phone ? ` · ${selectedSeller.phone}` : ''}
+              {' '}· Status: {selectedSeller.status === 'active' ? 'Active' : 'Suspended'} · Joined {selectedSeller.joinedAt}
+              {selectedSeller.lastActivity ? ` · Last activity ${selectedSeller.lastActivity}` : ''}
+              {realMode && !selectedSeller.userId ? ' · Not signed up yet' : ''}
+            </p>
+            <div className="cta-row">
+              {selectedSeller.phone && <a className="btn small primary" href={waLink(selectedSeller.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+              <a className="btn small" href={`mailto:${selectedSeller.email}`}>Email</a>
+              <button className="btn small" onClick={() => toggleSellerById(selectedSeller)}>
+                {selectedSeller.status === 'active' ? 'Suspend seller' : 'Activate seller'}
               </button>
-            </li>
-          ))}
-        </ul>
-        <p className="muted small">Suspend karne se seller ka account band ho jata hai (Phase 2 mein asal login par asar hoga; demo mein status yahan save hota hai).</p>
+            </div>
+
+            <div className="owner-count-row">
+              <div className="owner-count-card"><span>Clients</span><strong>{selectedSeller.clientsCount}</strong></div>
+              {oversightData.hasSubscriptions && (
+                <div className="owner-count-card">
+                  <span>Active clients</span>
+                  <strong>{new Set(oversightData.subscriptions.filter((s) => s.status === 'active' && oversightData.clients.some((c) => c.sellerId === selectedSeller.id && c.id === s.clientId)).map((s) => s.clientId)).size}</strong>
+                </div>
+              )}
+              <div className="owner-count-card"><span>Agents</span><strong>{selectedSeller.agentsCount}</strong><small>{selectedSeller.activeAgents} active · {selectedSeller.draftAgents} draft</small></div>
+              <div className="owner-count-card"><span>Demos created</span><strong>{selectedSeller.demosCreated}</strong></div>
+              <div className="owner-count-card"><span>Leads captured</span><strong>{selectedSeller.leadsCount}</strong></div>
+              <div className="owner-count-card"><span>Calls / Chats</span><strong>{selectedSeller.calls} / {selectedSeller.chats}</strong><small>Real telephony feeds these in Phase 2</small></div>
+            </div>
+            {!oversightData.hasSubscriptions && <p className="muted small">No subscriptions recorded yet, so active-client counts are not shown.</p>}
+
+            <h3>Clients ({oversightData.clients.filter((c) => c.sellerId === selectedSeller.id).length})</h3>
+            {oversightData.clients.filter((c) => c.sellerId === selectedSeller.id).length === 0 ? (
+              <p className="muted">No clients for this seller yet{!realMode ? ' in the demo workspace' : ''}.</p>
+            ) : (
+              <ul className="list">
+                {oversightData.clients.filter((c) => c.sellerId === selectedSeller.id).map((c) => (
+                  <li key={c.id} className="client-row">
+                    <div className="client-main">
+                      <button type="button" className="owner-name-link" onClick={() => setSelectedClientId(c.id)}>{c.businessName}</button>{' '}
+                      <span className="tag">{c.status}</span>
+                      <div className="muted small">{c.industry} · Joined {c.createdAt} · {c.agentsCount} agents · {c.leadsCount} leads</div>
+                    </div>
+                    <button className="btn small" onClick={() => setSelectedClientId(c.id)}>View</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <h3>Agents ({oversightData.agents.filter((a) => a.sellerId === selectedSeller.id).length})</h3>
+            {oversightData.agents.filter((a) => a.sellerId === selectedSeller.id).length === 0 ? (
+              <p className="muted">No agents for this seller yet.</p>
+            ) : (
+              <ul className="list">
+                {oversightData.agents.filter((a) => a.sellerId === selectedSeller.id).map((a) => (
+                  <li key={a.id} className="client-row">
+                    <div className="client-main">
+                      <strong>{a.name}</strong> <span className="tag">{a.status}</span>
+                      <div className="muted small">{a.agentType} · {a.industry} · {oversightData.clients.find((c) => c.id === a.clientId)?.businessName ?? 'Client'}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <h3>Recent leads</h3>
+            {oversightData.leads.filter((l) => l.sellerId === selectedSeller.id).length === 0 ? (
+              <p className="muted">No leads captured for this seller yet.</p>
+            ) : (
+              <ul className="list">
+                {oversightData.leads.filter((l) => l.sellerId === selectedSeller.id).slice(0, 10).map((l) => (
+                  <li key={l.id} className="client-row">
+                    <div className="client-main">
+                      <strong>{l.name}</strong>
+                      <div className="muted small">{l.phone}{l.email ? ` · ${l.email}` : ''} · {l.createdAt}</div>
+                    </div>
+                    <div className="row-actions">
+                      <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                      {l.email && <a className="btn small" href={`mailto:${l.email}`}>Email</a>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="muted small">Owner oversight is read-only here. The only owner action is Suspend / Activate above. Seller API keys are never shown in owner views.</p>
+          </div>
+        ) : (
+          <>
+            {realMode && (
+              <>
+                <p className="muted">Add a seller by name and email. They create their own account with that email, and the dashboard opens on first sign-in.</p>
+                <div className="form-grid">
+                  <label>Seller name
+                    <input value={newSellerName} onChange={(e) => setNewSellerName(e.target.value)} placeholder="e.g. Lahore Digital Agency" />
+                  </label>
+                  <label>Seller email
+                    <input value={newSellerEmail} onChange={(e) => setNewSellerEmail(e.target.value)} type="email" placeholder="seller@example.com" />
+                  </label>
+                </div>
+                <button className="btn primary" onClick={submitSeller} disabled={busy}>{busy ? 'Please wait…' : 'Add seller'}</button>
+                {sellerMsg && <p className="ok">{sellerMsg}</p>}
+              </>
+            )}
+            {realMode && loading ? (
+              <p className="muted">Loading sellers…</p>
+            ) : oversightData.sellers.length === 0 ? (
+              <p className="muted">No sellers yet.{realMode ? ' Add the first seller above, or verify a payment request.' : ''}</p>
+            ) : (
+              <ul className="list">
+                {oversightData.sellers.map((s) => (
+                  <li key={s.id} className="client-row">
+                    <div className="client-main">
+                      <button type="button" className="owner-name-link" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>{s.name}</button>{' '}
+                      {!realMode && state.sellers.find((x) => x.id === s.id)?.demo && <span className="tag">Demo</span>}{' '}
+                      <span className="tag">{s.status === 'active' ? 'Active' : 'Suspended'}</span>
+                      {realMode && !s.userId && <span className="tag">Not signed up yet</span>}
+                      <div className="muted">{s.email}{s.phone ? ` · ${s.phone}` : ''} · joined {s.joinedAt}</div>
+                      <div className="muted small">{s.clientsCount} clients · {s.agentsCount} agents · {s.leadsCount} leads</div>
+                    </div>
+                    <div className="row-actions">
+                      <button className="btn small" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>View</button>
+                      <button className="btn small" onClick={() => toggleSellerById(s)}>
+                        {s.status === 'active' ? 'Suspend' : 'Activate'}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="muted small">
+              {realMode
+                ? 'Suspending a seller blocks their dashboard sign-in until they are activated again. Click a seller name for full oversight detail.'
+                : 'Demo mode: counts come from the demo store in this browser. Click a seller name for detail.'}
+            </p>
+          </>
+        )}
       </div>
+      )}
+
+      {activeTab === 'requests' && (
+      <div className="card wide">
+        <h2>Payment Requests ({pendingCount} pending)</h2>
+        <p className="muted">Checkout payments waiting for verification. Verify creates the seller account; the seller then signs up or signs in with the same email to claim it.</p>
+        {requestMsg && <p className="ok">{requestMsg}</p>}
+        {realMode && loading ? (
+          <p className="muted">Loading payment requests…</p>
+        ) : requests.length === 0 ? (
+          <p className="muted">No payment requests yet. When a seller completes checkout, their request will appear here for verification.</p>
+        ) : (
+          <ul className="list">
+            {requests.map((r) => (
+              <li key={r.id} className="client-row">
+                <div className="client-main">
+                  <strong>{r.name}</strong> {r.demo && <span className="tag">Demo</span>}{' '}
+                  <span className="tag">{r.status === 'pending' ? 'Pending' : r.status === 'verified' ? 'Verified' : 'Rejected'}</span>
+                  <div className="muted small">
+                    {r.email} · {r.phone} · {r.at}
+                  </div>
+                  <div className="small">
+                    PKR {r.amountPkr.toLocaleString()} · {METHOD_LABELS[r.method]}
+                    {r.promoCode ? ` · Promo ${r.promoCode}${r.discountPercent !== null ? ` (−${r.discountPercent}%)` : ''}` : ''}
+                  </div>
+                  {r.status === 'rejected' && r.note && <div className="small">Rejection note: {r.note}</div>}
+                  {r.whatsappNotifiedAt && <div className="small">WhatsApp opened {r.whatsappNotifiedAt}</div>}
+                </div>
+                <div className="row-actions">
+                  <button className="btn small" onClick={() => viewReceipt(r)}>View receipt</button>
+                  {r.status === 'pending' && (
+                    <>
+                      <button className="btn small primary" onClick={() => verifyRequest(r)} disabled={busy}>Verify</button>
+                      <button className="btn small" onClick={() => rejectRequest(r)} disabled={busy}>Reject</button>
+                    </>
+                  )}
+                  {r.status === 'pending' ? (
+                    <a className="btn small" href={waLink(r.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                  ) : (
+                    <button className={r.whatsappNotifiedAt ? 'btn small' : 'btn small primary'} onClick={() => notifyWhatsApp(r)}>
+                      {r.whatsappNotifiedAt ? 'Open WhatsApp again' : 'Send WhatsApp'}
+                    </button>
+                  )}
+                  <a className="btn small" href={`mailto:${r.email}`}>Email</a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="muted small">
+          {realMode
+            ? 'Receipts open through a private signed link. Verifying creates an active seller for that email (skipped if the seller already exists).'
+            : 'Demo mode: requests are saved in this browser and receipts are stored as file names only.'}
+        </p>
+      </div>
+      )}
     </div>
   );
 }

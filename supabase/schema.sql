@@ -487,3 +487,242 @@ create policy support_client_insert on public.support_messages
 -- ============ Owner bootstrap (manual, ek dafa) ============
 -- Pehle Auth mein Wasif ka user banayein, phir UUID daal kar ye chalayein:
 -- insert into public.platform_admins (user_id) values ('<WASIF-USER-UUID>');
+
+-- ============ DELTA 2026-12-06 (Phase 1.3-B: real auth + real data) ============
+-- Idempotent: safe to run on the live DB and safe to re-run.
+-- Muse runs this section on the live project; the rest of the file is already live.
+
+-- 1) Platform leads: landing demo-agent lead capture (public insert, admin read)
+create table if not exists public.platform_leads (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  phone text not null,
+  note text,
+  source text not null default 'landing_demo',
+  created_at timestamptz not null default now()
+);
+alter table public.platform_leads enable row level security;
+revoke all on public.platform_leads from anon, authenticated;
+grant insert on public.platform_leads to anon;
+grant select, insert, update, delete on public.platform_leads to authenticated;
+drop policy if exists platform_leads_public_insert on public.platform_leads;
+create policy platform_leads_public_insert on public.platform_leads
+  for insert to anon
+  with check (true);
+drop policy if exists platform_leads_admin on public.platform_leads;
+create policy platform_leads_admin on public.platform_leads
+  for all to authenticated
+  using (public.is_platform_admin())
+  with check (public.is_platform_admin());
+
+-- 2) Seller claim: owner adds seller by email (user_id null); on first login the
+--    seller claims the row. Security definer so the claim works before any
+--    seller-scoped policy can match.
+create or replace function public.claim_seller_profile()
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_seller_id uuid;
+  v_email text;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select id into v_seller_id from public.sellers where user_id = auth.uid() limit 1;
+  if v_seller_id is not null then
+    return v_seller_id;
+  end if;
+  v_email := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if v_email = '' then
+    return null;
+  end if;
+  update public.sellers
+     set user_id = auth.uid()
+   where lower(email) = v_email and user_id is null
+   returning id into v_seller_id;
+  return v_seller_id;
+end;
+$$;
+revoke execute on function public.claim_seller_profile() from public, anon;
+grant execute on function public.claim_seller_profile() to authenticated;
+
+-- 3) Public test links: anonymous visitors may read ACTIVE agents and their
+--    knowledge so a shared test link works without login. Draft/paused agents
+--    stay invisible. Sellers publish only what they intend to demo.
+drop policy if exists agents_public_test on public.agents;
+create policy agents_public_test on public.agents
+  for select to anon
+  using (status = 'active');
+grant select on public.agents to anon;
+drop policy if exists knowledge_public_test on public.agent_knowledge;
+create policy knowledge_public_test on public.agent_knowledge
+  for select to anon
+  using (agent_id in (select id from public.agents where status = 'active'));
+grant select on public.agent_knowledge to anon;
+drop policy if exists sources_public_test on public.knowledge_sources;
+create policy sources_public_test on public.knowledge_sources
+  for select to anon
+  using (enabled = true and agent_id in (select id from public.agents where status = 'active'));
+grant select on public.knowledge_sources to anon;
+
+-- 4) Public test/widget leads: anonymous insert into leads only for an ACTIVE
+--    agent, and seller_id/client_id must match that agent's owner rows.
+drop policy if exists leads_public_insert on public.leads;
+create policy leads_public_insert on public.leads
+  for insert to anon
+  with check (
+    exists (
+      select 1 from public.agents a
+      where a.id = agent_id
+        and a.status = 'active'
+        and a.seller_id = seller_id
+        and a.client_id = client_id
+    )
+  );
+grant insert on public.leads to anon;
+
+-- ============ DELTA 2026-12-06 #2 (Phase 1.3-D: pricing + checkout) ============
+-- Idempotent. Muse runs this section on the live DB after DELTA #1.
+
+-- 1) Checkout settings: promo + manual payment details (owner-editable).
+--    platform_settings is already anon-readable (settings_read), which the
+--    public checkout needs to display payment instructions.
+alter table public.platform_settings add column if not exists promo_code text;
+alter table public.platform_settings add column if not exists promo_fee_pkr int;
+alter table public.platform_settings add column if not exists payment_bank text;
+alter table public.platform_settings add column if not exists payment_jazzcash text;
+alter table public.platform_settings add column if not exists payment_easypaisa text;
+
+-- 2) Public seller application via checkout: anonymous insert of a PENDING
+--    seller (status 'suspended' until the owner verifies payment and
+--    activates). user_id must stay null; claim happens at first login.
+drop policy if exists sellers_public_apply on public.sellers;
+create policy sellers_public_apply on public.sellers
+  for insert to anon
+  with check (status = 'suspended' and user_id is null);
+grant insert on public.sellers to anon;
+
+-- 3) Public checkout invoice: anonymous insert of a PENDING invoice only.
+drop policy if exists invoices_public_apply on public.invoices;
+create policy invoices_public_apply on public.invoices
+  for insert to anon
+  with check (status = 'pending');
+grant insert on public.invoices to anon;
+
+-- 4) Receipt uploads: private bucket; anonymous upload, admin read.
+insert into storage.buckets (id, name, public)
+values ('payment-proofs', 'payment-proofs', false)
+on conflict (id) do nothing;
+drop policy if exists payment_proofs_public_insert on storage.objects;
+create policy payment_proofs_public_insert on storage.objects
+  for insert to anon
+  with check (bucket_id = 'payment-proofs');
+drop policy if exists payment_proofs_admin_read on storage.objects;
+create policy payment_proofs_admin_read on storage.objects
+  for select to authenticated
+  using (bucket_id = 'payment-proofs' and public.is_platform_admin());
+
+-- DELTA #2b: allow Easypaisa as an invoice method (checkout).
+alter table public.invoices drop constraint if exists invoices_method_check;
+alter table public.invoices add constraint invoices_method_check
+  check (method in ('jazzcash', 'easypaisa', 'bank', 'cash', 'card'));
+
+-- ============ DELTA 2026-12-06 #3 (Phase 1.3-C: payment flow) ============
+-- Supersedes DELTA #2's direct seller/invoice public insert: checkout now
+-- creates a payment_request; the owner verifies and only then a seller row
+-- is created. Idempotent. Muse runs this after DELTA #1/#2.
+
+-- 1) Owner payment details (structured fields; DELTA #2 free-text payment_*
+--    columns are superseded by these and left unused).
+alter table public.platform_settings add column if not exists bank_name text;
+alter table public.platform_settings add column if not exists account_title text;
+alter table public.platform_settings add column if not exists iban text;
+alter table public.platform_settings add column if not exists jazzcash text;
+alter table public.platform_settings add column if not exists easypaisa text;
+
+-- 2) Promo codes: admin-managed; validated via RPC so codes are not enumerable.
+create table if not exists public.promo_codes (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  percent_off int not null check (percent_off between 1 and 90),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+alter table public.promo_codes enable row level security;
+revoke all on public.promo_codes from anon, authenticated;
+grant select, insert, update, delete on public.promo_codes to authenticated;
+drop policy if exists promo_codes_admin on public.promo_codes;
+create policy promo_codes_admin on public.promo_codes
+  for all to authenticated
+  using (public.is_platform_admin())
+  with check (public.is_platform_admin());
+
+create or replace function public.validate_promo(p_code text)
+returns int
+language sql stable security definer set search_path = public
+as $$
+  select percent_off from public.promo_codes
+   where upper(code) = upper(trim(p_code)) and active = true
+   limit 1;
+$$;
+revoke execute on function public.validate_promo(text) from public;
+grant execute on function public.validate_promo(text) to anon, authenticated;
+
+-- 3) Payment requests from checkout.
+create table if not exists public.payment_requests (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  email text not null,
+  phone text not null,
+  promo_code text,
+  amount_pkr int not null,
+  receipt_path text,
+  status text not null default 'pending' check (status in ('pending', 'verified', 'rejected')),
+  note text,
+  created_at timestamptz not null default now()
+);
+alter table public.payment_requests enable row level security;
+revoke all on public.payment_requests from anon, authenticated;
+grant insert on public.payment_requests to anon;
+grant select, insert, update, delete on public.payment_requests to authenticated;
+drop policy if exists payment_requests_public_insert on public.payment_requests;
+create policy payment_requests_public_insert on public.payment_requests
+  for insert to anon
+  with check (status = 'pending');
+drop policy if exists payment_requests_admin on public.payment_requests;
+create policy payment_requests_admin on public.payment_requests
+  for all to authenticated
+  using (public.is_platform_admin())
+  with check (public.is_platform_admin());
+
+-- 4) Remove DELTA #2 public seller/invoice inserts (superseded by requests).
+drop policy if exists sellers_public_apply on public.sellers;
+revoke insert on public.sellers from anon;
+drop policy if exists invoices_public_apply on public.invoices;
+revoke insert on public.invoices from anon;
+-- (storage bucket 'payment-proofs' + policies are in DELTA #2.)
+
+-- DELTA #3b: owner-editable support email (blank by default; never defaults
+-- to the owner login email). Shown in footer Contact + checkout help line
+-- only when set.
+alter table public.platform_settings add column if not exists support_email text;
+
+-- DELTA #3c: promo snapshot on payment requests + percent range 1-100.
+alter table public.payment_requests add column if not exists discount_percent int;
+alter table public.promo_codes drop constraint if exists promo_codes_percent_off_check;
+alter table public.promo_codes add constraint promo_codes_percent_off_check
+  check (percent_off between 1 and 100);
+
+-- DELTA #3d: contact details (seller phone from payment request; client contacts).
+alter table public.sellers add column if not exists phone text;
+alter table public.clients add column if not exists contact_name text;
+alter table public.clients add column if not exists contact_email text;
+alter table public.clients add column if not exists contact_phone text;
+-- RLS unchanged: sellers/clients rows remain seller-scoped + admin-all, so
+-- contact details are visible only to the owning seller and the platform
+-- admin. No anon policy exposes them.
+
+-- DELTA #3e: WhatsApp notify tracking (one-tap wa.me flow; automatic sending
+-- needs WhatsApp Business/Meta Cloud API + approved template = Phase 2).
+alter table public.payment_requests add column if not exists whatsapp_notified_at timestamptz;

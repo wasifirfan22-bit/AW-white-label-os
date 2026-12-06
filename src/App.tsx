@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import Landing from './views/Landing';
 import Dashboard, { newAgentFields } from './views/Dashboard';
 import WidgetDemo from './views/WidgetDemo';
@@ -6,14 +6,38 @@ import TestCall from './views/TestCall';
 import TestLinkPage from './views/TestLinkPage';
 import ClientPortal from './views/ClientPortal';
 import OwnerDashboard from './views/OwnerDashboard';
-import { loadState, saveState, uid } from './lib/store';
-import { dataMode } from './lib/supabase';
+import Pricing from './views/Pricing';
+import Checkout from './views/Checkout';
+import { emptyState, loadState, saveState, uid } from './lib/store';
+import { dataMode, isRealMode, type ClientRow } from './lib/supabase';
+import {
+  getSession,
+  isPlatformAdmin,
+  onAuthChange,
+  resolveClient,
+  resolveSeller,
+  signIn,
+  signOut,
+  signUp,
+  type Session,
+} from './lib/auth';
+import {
+  insertPlatformLead,
+  insertPublicLead,
+  loadClientPortal,
+  loadPlatformSettings,
+  sendClientSupport,
+  setAgentActive,
+  type PortalBundle,
+} from './lib/realData';
 import { PLATFORM_NAME } from './lib/config';
 import { industryTemplate, suggestGoal } from './lib/industries';
-import type { Agent, AgentStatus, AppState, BusinessType, ChatMessage, Client, KnowledgeSource, Lead, PaymentRecord, PlatformSettings, Prospect, SupportMessage } from './lib/types';
+import type { Agent, AgentStatus, AppState, BusinessType, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage } from './lib/types';
 
 type Screen =
   | { kind: 'landing' }
+  | { kind: 'pricing' }
+  | { kind: 'checkout' }
   | { kind: 'owner' }
   | { kind: 'login' }
   | { kind: 'dashboard' }
@@ -23,18 +47,89 @@ type Screen =
   | { kind: 'test'; agentId: string };
 
 function screenFromHash(): Screen | null {
-  // Owner access sirf is unlisted route se hai — UI mein kahin link nahi hai.
+  // Owner access is only via this unlisted route — it is not linked anywhere in the UI.
   if (window.location.hash === '#/owner') return { kind: 'owner' };
+  if (window.location.hash === '#/pricing') return { kind: 'pricing' };
+  if (window.location.hash === '#/checkout') return { kind: 'checkout' };
   const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
   if (!m) return null;
   return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
 }
 
+function friendlyAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes('invalid login credentials')) return 'Incorrect email or password.';
+  if (m.includes('email not confirmed')) return 'Please confirm your email first — check your inbox for the confirmation link, then sign in.';
+  if (m.includes('already registered') || m.includes('already exists')) return 'An account with this email already exists. Please sign in instead.';
+  if (m.includes('password should be')) return 'Password is too short. Please use at least 6 characters.';
+  return message;
+}
+
+interface AuthFormProps {
+  title: string;
+  subtitle: string;
+  submitLabel: string;
+  busy: boolean;
+  error: string;
+  notice: string;
+  email: string;
+  password: string;
+  onEmail: (v: string) => void;
+  onPassword: (v: string) => void;
+  onSubmit: () => void;
+  children?: ReactNode;
+}
+
+function AuthForm(p: AuthFormProps) {
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    p.onSubmit();
+  }
+  return (
+    <div className="login-wrap">
+      <form className="card login" onSubmit={submit}>
+        <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+        <h1>{PLATFORM_NAME}</h1>
+        <p className="muted" style={{ textAlign: 'center', margin: 0 }}>{p.title}</p>
+        <p className="muted">{p.subtitle}</p>
+        <label>Email<input value={p.email} onChange={(e) => p.onEmail(e.target.value)} type="email" required autoComplete="email" /></label>
+        <label>Password<input value={p.password} onChange={(e) => p.onPassword(e.target.value)} type="password" required autoComplete="current-password" /></label>
+        {p.error && <p className="err">{p.error}</p>}
+        {p.notice && <p className="ok">{p.notice}</p>}
+        <button className="btn primary" type="submit" disabled={p.busy}>{p.busy ? 'Please wait…' : p.submitLabel}</button>
+        {p.children}
+      </form>
+    </div>
+  );
+}
+
+function LoadingCard({ text }: { text: string }) {
+  return (
+    <div className="card wide">
+      <p className="muted">{text}</p>
+    </div>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadState());
   const [screen, setScreen] = useState<Screen>(() => screenFromHash() ?? { kind: 'landing' });
-  const [email, setEmail] = useState('seller@demo.pk');
+  const [email, setEmail] = useState(isRealMode ? '' : 'seller@demo.pk');
   const [password, setPassword] = useState('');
+
+  // Real-mode auth state. session === undefined means "still checking".
+  const [session, setSession] = useState<Session | null | undefined>(isRealMode ? undefined : null);
+  const [loginMode, setLoginMode] = useState<'signin' | 'signup'>('signin');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+  const [adminGate, setAdminGate] = useState<'unknown' | 'admin' | 'denied'>('unknown');
+  const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'pending'>('unknown');
+  const [clientGate, setClientGate] = useState<'unknown' | 'client' | 'none'>('unknown');
+  const [clientRow, setClientRow] = useState<ClientRow | null>(null);
+  const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
+  const [portalBundle, setPortalBundle] = useState<PortalBundle | null>(null);
+  const [toggleError, setToggleError] = useState('');
 
   useEffect(() => saveState(state), [state]);
   useEffect(() => {
@@ -50,6 +145,106 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // Real mode: track the Supabase session and load the public platform fee.
+  useEffect(() => {
+    if (!isRealMode) return;
+    getSession().then(setSession);
+    const unsub = onAuthChange(setSession);
+    loadPlatformSettings().then((s) => {
+      if (s) setState((prev) => ({ ...prev, settings: s }));
+    });
+    return unsub;
+  }, []);
+
+  // Real mode: resolve admin + seller + client gates whenever the session changes.
+  // Role order: platform admin → seller (claim first) → client → no role.
+  useEffect(() => {
+    if (!isRealMode) return;
+    if (!session) {
+      setAdminGate('unknown');
+      setSellerGate('unknown');
+      setClientGate('unknown');
+      setClientRow(null);
+      setPortalGate('unknown');
+      setPortalBundle(null);
+      return;
+    }
+    let cancelled = false;
+    setAdminGate('unknown');
+    setSellerGate('unknown');
+    setClientGate('unknown');
+    setClientRow(null);
+    isPlatformAdmin().then((ok) => {
+      if (!cancelled) setAdminGate(ok ? 'admin' : 'denied');
+    });
+    resolveSeller().then((row) => {
+      if (!cancelled) setSellerGate(row ? row.status : 'pending');
+    });
+    resolveClient().then((row) => {
+      if (cancelled) return;
+      setClientRow(row);
+      setClientGate(row ? 'client' : 'none');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  // Unified role: resolved only when every gate is known (avoids wrong-route flicker).
+  type Role = 'unknown' | 'admin' | 'seller' | 'suspended' | 'client' | 'none';
+  const role: Role =
+    !isRealMode || !session
+      ? 'unknown'
+      : adminGate === 'unknown' || sellerGate === 'unknown' || clientGate === 'unknown'
+        ? 'unknown'
+        : adminGate === 'admin'
+          ? 'admin'
+          : sellerGate === 'active'
+            ? 'seller'
+            : sellerGate === 'suspended'
+              ? 'suspended'
+              : clientGate === 'client'
+                ? 'client'
+                : 'none';
+
+  // Real mode: after sign-in on the login screen, route by role.
+  useEffect(() => {
+    if (!isRealMode || screen.kind !== 'login' || !session || role === 'unknown') return;
+    if (role === 'admin') {
+      window.location.hash = '#/owner';
+      setScreen({ kind: 'owner' });
+    } else if (role === 'seller') {
+      setScreen({ kind: 'dashboard' });
+    } else if (role === 'client' && clientRow) {
+      window.location.hash = `#/portal/${clientRow.id}`;
+      setScreen({ kind: 'portal', clientId: clientRow.id });
+    }
+    // suspended / none stay on the login screen (blocked / pending-approval views).
+  }, [screen.kind, session, role, clientRow]);
+
+  // Real mode: load the signed-in client's portal data.
+  useEffect(() => {
+    if (!isRealMode || screen.kind !== 'portal' || !session) return;
+    if (clientGate === 'unknown') {
+      setPortalGate('unknown');
+      return;
+    }
+    if (!clientRow) {
+      setPortalGate('none');
+      return;
+    }
+    let cancelled = false;
+    setPortalGate('unknown');
+    loadClientPortal(clientRow).then((bundle) => {
+      if (cancelled) return;
+      setPortalBundle(bundle);
+      setPortalGate('ready');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen.kind, session, clientGate, clientRow]);
+
   const accent = state.brand.accent;
 
   function goHome() {
@@ -57,10 +252,100 @@ export default function App() {
     setScreen({ kind: 'landing' });
   }
 
+  function goPricing() {
+    window.location.hash = '#/pricing';
+    setScreen({ kind: 'pricing' });
+  }
+
+  function goCheckout() {
+    window.location.hash = '#/checkout';
+    setScreen({ kind: 'checkout' });
+  }
+
+  function goLogin(mode: 'signin' | 'signup' = 'signin', prefillEmail?: string) {
+    if (window.location.hash) window.history.pushState(null, '', window.location.pathname);
+    if (prefillEmail) setEmail(prefillEmail);
+    setLoginMode(mode);
+    setAuthError('');
+    setScreen({ kind: 'login' });
+  }
+
+  function goOwner() {
+    window.location.hash = '#/owner';
+    setScreen({ kind: 'owner' });
+  }
+
+  function goPortal() {
+    if (!clientRow) return;
+    window.location.hash = `#/portal/${clientRow.id}`;
+    setScreen({ kind: 'portal', clientId: clientRow.id });
+  }
+
+  // "Dashboard" entry point (landing/pricing header when signed in): route by role.
+  function goDashboardByRole() {
+    if (!isRealMode) {
+      setScreen({ kind: 'dashboard' });
+      return;
+    }
+    if (!session || role === 'unknown') {
+      goLogin('signin');
+      return;
+    }
+    if (role === 'admin') goOwner();
+    else if (role === 'seller') setScreen({ kind: 'dashboard' });
+    else if (role === 'client') goPortal();
+    else goLogin('signin'); // suspended / none: blocked or pending-approval view
+  }
+
+  async function handleSignOut() {
+    await signOut();
+    setSession(null);
+    setAuthError('');
+    setAuthNotice('');
+    goHome();
+  }
+
+  async function handleSignIn() {
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthNotice('');
+    const { error } = await signIn(email, password);
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(friendlyAuthError(error));
+      return;
+    }
+    const s = await getSession();
+    setSession(s);
+  }
+
+  async function handleSignUp() {
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthNotice('');
+    const { error, needsConfirmation } = await signUp(email, password);
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(friendlyAuthError(error));
+      return;
+    }
+    if (needsConfirmation) {
+      setLoginMode('signin');
+      setAuthNotice('Account created. Please confirm your email, then sign in with the same email. Once your payment is verified, your seller dashboard opens automatically.');
+      return;
+    }
+    const s = await getSession();
+    setSession(s);
+  }
+
   function addClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>): string {
     const client: Client = { ...c, id: uid(), demo: false, createdAt: new Date().toISOString().slice(0, 10) };
     setState((s) => ({ ...s, clients: [...s.clients, client] }));
     return client.id;
+  }
+
+  function updateClient(clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) {
+    setState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, ...patch } : c)) }));
   }
 
   function addLead(clientId: string, agentId: string | undefined, name: string, phone: string, note: string, collectedData?: Record<string, string>) {
@@ -76,6 +361,24 @@ export default function App() {
       demo: false,
     };
     setState((s) => ({ ...s, leads: [...s.leads, lead] }));
+    // Real mode: persist the lead when the agent came from the database.
+    if (isRealMode && agentId) {
+      const agent = state.agents.find((a) => a.id === agentId);
+      if (agent?.sellerId) {
+        insertPublicLead({
+          sellerId: agent.sellerId,
+          clientId,
+          agentId,
+          name,
+          phone,
+          note,
+          source: 'chat_widget',
+          collectedData: collectedData ?? {},
+        }).then(({ error }) => {
+          if (error) console.error('Lead insert failed:', error);
+        });
+      }
+    }
   }
 
   function supportSend(clientId: string, text: string) {
@@ -93,6 +396,11 @@ export default function App() {
   }
 
   function addPlatformLead(name: string, phone: string, interest: string) {
+    if (isRealMode) {
+      insertPlatformLead(name, phone, interest).then(({ error }) => {
+        if (error) console.error('Platform lead insert failed:', error);
+      });
+    }
     setState((s) => ({
       ...s,
       platformLeads: [
@@ -114,6 +422,88 @@ export default function App() {
       ...s,
       sellers: s.sellers.map((x) =>
         x.id === sellerId ? { ...x, status: x.status === 'active' ? 'suspended' : 'active' } : x,
+      ),
+    }));
+  }
+
+  // ---- Demo-mode checkout equivalents (real mode uses Supabase tables) ----
+
+  function savePromoCodes(codes: PromoCode[]) {
+    setState((s) => ({ ...s, promoCodes: codes }));
+  }
+
+  function addPaymentRequest(input: {
+    name: string;
+    email: string;
+    phone: string;
+    promoCode: string | null;
+    discountPercent: number | null;
+    amountPkr: number;
+    method: CheckoutMethod;
+    receiptName: string;
+  }) {
+    const request: PaymentRequest = {
+      id: uid(),
+      name: input.name,
+      email: input.email,
+      phone: input.phone,
+      promoCode: input.promoCode,
+      discountPercent: input.discountPercent,
+      amountPkr: input.amountPkr,
+      method: input.method,
+      receiptPath: input.receiptName,
+      status: 'pending',
+      note: null,
+      whatsappNotifiedAt: null,
+      at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      demo: false,
+    };
+    setState((s) => ({ ...s, paymentRequests: [request, ...s.paymentRequests] }));
+  }
+
+  function verifyDemoPaymentRequest(id: string) {
+    setState((s) => {
+      const req = s.paymentRequests.find((r) => r.id === id);
+      if (!req) return s;
+      const exists = s.sellers.some((x) => x.email.trim().toLowerCase() === req.email.trim().toLowerCase());
+      return {
+        ...s,
+        paymentRequests: s.paymentRequests.map((r) => (r.id === id ? { ...r, status: 'verified' as const } : r)),
+        sellers: exists
+          ? s.sellers.map((x) =>
+              x.email.trim().toLowerCase() === req.email.trim().toLowerCase() && !x.phone ? { ...x, phone: req.phone } : x,
+            )
+          : [
+              {
+                id: uid(),
+                name: req.name,
+                email: req.email,
+                phone: req.phone,
+                status: 'active' as const,
+                clientCountDemo: 0,
+                joinedAt: new Date().toISOString().slice(0, 10),
+                demo: false,
+              },
+              ...s.sellers,
+            ],
+      };
+    });
+  }
+
+  function markDemoWhatsAppNotified(id: string) {
+    setState((s) => ({
+      ...s,
+      paymentRequests: s.paymentRequests.map((r) =>
+        r.id === id ? { ...r, whatsappNotifiedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') } : r,
+      ),
+    }));
+  }
+
+  function rejectDemoPaymentRequest(id: string, note: string) {
+    setState((s) => ({
+      ...s,
+      paymentRequests: s.paymentRequests.map((r) =>
+        r.id === id ? { ...r, status: 'rejected' as const, note: note.trim() || null } : r,
       ),
     }));
   }
@@ -174,6 +564,45 @@ export default function App() {
     }));
   }
 
+  // Real-mode portal: toggle persists to the database when RLS allows it
+  // (a seller viewing the portal can; a client cannot — show an honest note).
+  async function portalToggleAgent(agentId: string) {
+    if (!isRealMode || !portalBundle?.agent) {
+      toggleAgent(agentId);
+      return;
+    }
+    const agent = portalBundle.agent;
+    const nextActive = !agent.active;
+    const { error } = await setAgentActive(agentId, nextActive);
+    if (error) {
+      setToggleError('Your seller manages the agent status. Please message them in Support below to change it.');
+      return;
+    }
+    setToggleError('');
+    setPortalBundle({
+      ...portalBundle,
+      agent: { ...agent, active: nextActive, status: nextActive ? 'active' : 'paused' },
+    });
+  }
+
+  async function portalSupportSend(clientId: string, text: string): Promise<boolean> {
+    if (!isRealMode || !portalBundle) {
+      supportSend(clientId, text);
+      return true;
+    }
+    const { error } = await sendClientSupport(portalBundle.clientRow, text);
+    if (error) return false;
+    const msg: SupportMessage = {
+      id: uid(),
+      clientId,
+      from: 'client',
+      text,
+      at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    setPortalBundle({ ...portalBundle, support: [...portalBundle.support, msg] });
+    return true;
+  }
+
   function callDone(clientId: string, agentId: string, collectedData: Record<string, string>) {
     const name = collectedData.name || 'Test Call Visitor';
     const phone = collectedData.phone || '—';
@@ -187,7 +616,7 @@ export default function App() {
           id: uid(),
           clientId,
           caller: `${phone} (Test call)`,
-          summary: `Test call simulation: booking data collect hua — ${summary}`,
+          summary: `Test call simulation: booking details collected — ${summary}`,
           durationSec: 0,
           at: new Date().toLocaleString('en-GB'),
           demo: false,
@@ -201,13 +630,30 @@ export default function App() {
           agentId,
           name,
           phone,
-          note: `Test call se lead: ${summary}`,
+          note: `Lead from test call: ${summary}`,
           collectedData,
           at: new Date().toLocaleString('en-GB'),
           demo: false,
         },
       ],
     }));
+    if (isRealMode) {
+      const agent = state.agents.find((a) => a.id === agentId);
+      if (agent?.sellerId) {
+        insertPublicLead({
+          sellerId: agent.sellerId,
+          clientId,
+          agentId,
+          name,
+          phone,
+          note: `Lead from test call: ${summary}`,
+          source: 'test_call',
+          collectedData,
+        }).then(({ error }) => {
+          if (error) console.error('Lead insert failed:', error);
+        });
+      }
+    }
   }
 
   function addProspect(p: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) {
@@ -251,7 +697,7 @@ export default function App() {
           agentType: 'both',
           voiceGoal: suggestGoal(prospect.industry, prospect.businessName, 'voice'),
           chatbotGoal: suggestGoal(prospect.industry, prospect.businessName, 'chat'),
-          firstMessage: `Assalam-o-Alaikum! ${prospect.businessName} mein khush amdeed. Main aapki booking aur sawalon mein madad kar sakta hoon.`,
+          firstMessage: `Hello! Welcome to ${prospect.businessName}. I can help you with bookings and answer your questions.`,
           knowledge: t.knowledge.join('\n'),
         }),
         id: uid(),
@@ -291,11 +737,212 @@ export default function App() {
     return { client, agent };
   }
 
+  // ---- Real-mode gate screens ----
+
+  // ONE sign-in form for everyone (seller, owner, client). After auth,
+  // role resolution routes each account to its own dashboard.
+  function renderAuthForm() {
+    if (loginMode === 'signup') {
+      return (
+        <AuthForm
+          title="Create account"
+          subtitle="Create your account with the same email you used at checkout. Once your payment is verified, sign in with this email and your dashboard opens automatically."
+          submitLabel="Create account"
+          busy={authBusy}
+          error={authError}
+          notice={authNotice}
+          email={email}
+          password={password}
+          onEmail={setEmail}
+          onPassword={setPassword}
+          onSubmit={handleSignUp}
+        >
+          <button className="btn ghost" type="button" onClick={() => { setLoginMode('signin'); setAuthError(''); }}>Already have an account? Sign in</button>
+          <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
+        </AuthForm>
+      );
+    }
+    return (
+      <AuthForm
+        title="Sign in"
+        subtitle="Sign in with your account. We will take you to the right dashboard."
+        submitLabel="Sign in"
+        busy={authBusy}
+        error={authError}
+        notice={authNotice}
+        email={email}
+        password={password}
+        onEmail={setEmail}
+        onPassword={setPassword}
+        onSubmit={handleSignIn}
+      >
+        <button className="btn ghost" type="button" onClick={() => { setLoginMode('signup'); setAuthError(''); setAuthNotice(''); }}>New here? Create an account</button>
+        <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
+      </AuthForm>
+    );
+  }
+
+  function renderAccountGate() {
+    if (session === undefined) return <LoadingCard text="Loading…" />;
+    if (session) {
+      if (role === 'unknown') return <LoadingCard text="Checking your account…" />;
+      if (role === 'admin') {
+        return (
+          <div className="card wide">
+            <h2>Signed in as platform owner</h2>
+            <p className="muted">You are signed in with the platform owner account.</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={goOwner}>Open owner dashboard</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+              <button className="btn ghost" onClick={goHome}>Back to home</button>
+            </div>
+          </div>
+        );
+      }
+      if (role === 'seller') {
+        return (
+          <div className="card wide">
+            <h2>Welcome back</h2>
+            <p className="muted">Opening your seller dashboard…</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={() => setScreen({ kind: 'dashboard' })}>Open dashboard</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+            </div>
+          </div>
+        );
+      }
+      if (role === 'client') {
+        return (
+          <div className="card wide">
+            <h2>Welcome back</h2>
+            <p className="muted">Opening your client portal…</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={goPortal}>Open client portal</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+            </div>
+          </div>
+        );
+      }
+      if (role === 'suspended') {
+        return (
+          <div className="card wide">
+            <h2>Account suspended</h2>
+            <p>Your account is suspended. Contact AW Tech Solutions.</p>
+            <div className="cta-row">
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+              <button className="btn ghost" onClick={goHome}>Back to home</button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <div className="card wide">
+          <h2>Account pending approval</h2>
+          <p className="muted">
+            Your account is created, but it is not approved as a seller or client yet.
+            If you have already paid at checkout, we verify your payment and activate your
+            account — then sign in again with the same email and your dashboard will open.
+            New sellers can get started below.
+          </p>
+          <div className="cta-row">
+            <button className="btn primary" onClick={goCheckout}>Get Started</button>
+            <button className="btn" onClick={handleSignOut}>Sign out</button>
+            <button className="btn ghost" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
+    return renderAuthForm();
+  }
+
+  function renderOwnerGate() {
+    if (session === undefined) return <LoadingCard text="Loading…" />;
+    if (!session) return renderAuthForm();
+    if (role === 'unknown') return <LoadingCard text="Checking your account…" />;
+    if (role !== 'admin') {
+      return (
+        <div className="card wide">
+          <h2>Owner access</h2>
+          <p className="muted">This account does not have owner access.</p>
+          <div className="cta-row">
+            {(role === 'seller' || role === 'client') && (
+              <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
+            )}
+            <button className="btn" onClick={handleSignOut}>Sign out / switch account</button>
+            <button className="btn ghost" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <OwnerDashboard
+        state={state}
+        realMode
+        onSaveSettings={saveSettings}
+        onToggleSeller={toggleSeller}
+        onSavePromoCodes={savePromoCodes}
+        onVerifyPaymentRequest={verifyDemoPaymentRequest}
+        onRejectPaymentRequest={rejectDemoPaymentRequest}
+        onMarkWhatsAppNotified={markDemoWhatsAppNotified}
+        onBack={goHome}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  function renderPortalGate() {
+    if (session === undefined) return <LoadingCard text="Loading…" />;
+    if (!session) return renderAuthForm();
+    if (portalGate === 'unknown') return <LoadingCard text="Loading your portal…" />;
+    if (portalGate === 'none' || !portalBundle) {
+      return (
+        <div className="card wide">
+          <h2>Ask your provider for access</h2>
+          <p className="muted">
+            This account is not linked to a business portal yet. Please ask your provider — the agency
+            that set up your AI agent — to link this email to your business.
+          </p>
+          <div className="cta-row">
+            {(role === 'seller' || role === 'admin') && (
+              <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
+            )}
+            <button className="btn" onClick={handleSignOut}>Sign out</button>
+            <button className="btn ghost" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
+    const portalState: AppState = {
+      ...emptyState(),
+      clients: [portalBundle.client],
+      agents: portalBundle.agent ? [portalBundle.agent] : [],
+      leads: portalBundle.leads,
+      support: portalBundle.support,
+    };
+    return (
+      <ClientPortal
+        client={portalBundle.client}
+        agent={portalBundle.agent}
+        state={portalState}
+        accent={accent}
+        onBack={goHome}
+        onToggleAgent={portalToggleAgent}
+        onSupportSend={portalSupportSend}
+        toggleError={toggleError}
+        backLabel="← Home"
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  // ---- Screen rendering ----
+
   if (screen.kind === 'test') {
     const agent = state.agents.find((a) => a.id === screen.agentId);
     const client = agent ? state.clients.find((c) => c.id === agent.clientId) : undefined;
     return (
       <TestLinkPage
+        agentId={screen.agentId}
         agent={agent}
         client={client}
         sources={state.knowledgeSources}
@@ -312,24 +959,59 @@ export default function App() {
         accent={accent}
         brandName={state.brand.name}
         settings={state.settings}
-        onSellerLogin={() => setScreen({ kind: 'login' })}
+        onSellerLogin={() => goLogin('signin')}
         onPlatformLead={addPlatformLead}
+        onGetStarted={goCheckout}
+        onPricing={goPricing}
+        signedIn={isRealMode ? Boolean(session) : false}
+        onDashboard={goDashboardByRole}
+      />
+    );
+  }
+
+  if (screen.kind === 'pricing') {
+    return (
+      <Pricing
+        settings={state.settings}
+        onSignIn={() => goLogin('signin')}
+        onGetStarted={goCheckout}
+        onHome={goHome}
+        signedIn={isRealMode ? Boolean(session) : false}
+        onDashboard={goDashboardByRole}
+      />
+    );
+  }
+
+  if (screen.kind === 'checkout') {
+    return (
+      <Checkout
+        settings={state.settings}
+        promoCodes={state.promoCodes}
+        onSellerSignUp={(checkoutEmail) => goLogin('signup', checkoutEmail)}
+        onHome={goHome}
+        onDemoSubmit={addPaymentRequest}
       />
     );
   }
 
   if (screen.kind === 'owner') {
+    if (isRealMode) return renderOwnerGate();
     return (
       <OwnerDashboard
         state={state}
         onSaveSettings={saveSettings}
         onToggleSeller={toggleSeller}
+        onSavePromoCodes={savePromoCodes}
+        onVerifyPaymentRequest={verifyDemoPaymentRequest}
+        onRejectPaymentRequest={rejectDemoPaymentRequest}
+        onMarkWhatsAppNotified={markDemoWhatsAppNotified}
         onBack={goHome}
       />
     );
   }
 
   if (screen.kind === 'login') {
+    if (isRealMode) return renderAccountGate();
     return (
       <div className="login-wrap">
         <form
@@ -342,14 +1024,48 @@ export default function App() {
           <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
           <h1>{PLATFORM_NAME}</h1>
           <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Seller Login</p>
-          <p className="muted">Ye demo login hai — koi asal account nahi banta, data isi browser mein rehta hai. Asal login Phase 2 mein Supabase Auth se hoga.</p>
+          <p className="muted">This is a demo login — no real account is created, and your data stays in this browser. Real sign-in with Supabase Auth arrives in Phase 2.</p>
           <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required /></label>
-          <label>Password<input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Demo mein koi bhi password chalega" /></label>
-          <button className="btn primary" type="submit">Dashboard kholein</button>
-          <button className="btn ghost" type="button" onClick={() => setScreen({ kind: 'landing' })}>← Landing par wapas</button>
+          <label>Password<input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Any password works in the demo" /></label>
+          <button className="btn primary" type="submit">Open dashboard</button>
+          <button className="btn ghost" type="button" onClick={() => setScreen({ kind: 'landing' })}>← Back to landing page</button>
         </form>
       </div>
     );
+  }
+
+  if (screen.kind === 'portal') {
+    if (isRealMode) return renderPortalGate();
+    const { client, agent } = findClientAgent(screen.clientId);
+    if (!client) {
+      return (
+        <div className="card wide">
+          <p>Client portal not found. In demo mode the portal lives in the seller's browser — please open the link in that same browser.</p>
+          <button className="btn" onClick={goHome}>Go to home</button>
+        </div>
+      );
+    }
+    return (
+      <ClientPortal
+        client={client}
+        agent={agent}
+        state={state}
+        accent={accent}
+        onBack={() => setScreen({ kind: 'dashboard' })}
+        onToggleAgent={toggleAgent}
+        onSupportSend={async (clientId, text) => {
+          supportSend(clientId, text);
+          return true;
+        }}
+        onSignOut={goHome}
+      />
+    );
+  }
+
+  // Seller-only screens: dashboard, widget demo, test call.
+  if (isRealMode) {
+    if (session === undefined) return <LoadingCard text="Loading…" />;
+    if (!session || role !== 'seller') return renderAccountGate();
   }
 
   if (screen.kind === 'widget' || screen.kind === 'call') {
@@ -357,8 +1073,8 @@ export default function App() {
     if (!client || !agent) {
       return (
         <div className="card wide">
-          <p>Is client ka agent nahi bana. Pehle AI Agents mein agent banayein.</p>
-          <button className="btn" onClick={() => setScreen({ kind: 'dashboard' })}>Dashboard par wapas</button>
+          <p>No agent has been created for this client yet. Create one under AI Agents first.</p>
+          <button className="btn" onClick={() => setScreen({ kind: 'dashboard' })}>Back to dashboard</button>
         </div>
       );
     }
@@ -388,34 +1104,12 @@ export default function App() {
     );
   }
 
-  if (screen.kind === 'portal') {
-    const { client, agent } = findClientAgent(screen.clientId);
-    if (!client) {
-      return (
-        <div className="card wide">
-          <p>Client portal nahi mila. Demo mode mein portal seller ke browser mein hota hai — link usi browser mein kholein.</p>
-          <button className="btn" onClick={goHome}>Home par jayein</button>
-        </div>
-      );
-    }
-    return (
-      <ClientPortal
-        client={client}
-        agent={agent}
-        state={state}
-        accent={accent}
-        onBack={() => setScreen({ kind: 'dashboard' })}
-        onToggleAgent={toggleAgent}
-        onSupportSend={supportSend}
-      />
-    );
-  }
-
   return (
     <Dashboard
       state={state}
       dataMode={dataMode}
       onAddClient={addClient}
+      onUpdateClient={updateClient}
       onSaveAgent={saveAgent}
       onSaveAgentFull={saveAgentFull}
       onSetAgentStatus={setAgentStatus}
@@ -433,7 +1127,7 @@ export default function App() {
       onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
       onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}
       onOpenLanding={() => setScreen({ kind: 'landing' })}
-      onLogout={() => setScreen({ kind: 'landing' })}
+      onLogout={isRealMode ? handleSignOut : () => setScreen({ kind: 'landing' })}
     />
   );
 }

@@ -58,13 +58,13 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     const fields = enabledFields(agent);
     push('agent', agent.firstMessage || agent.greeting, 600);
     let d = 2600;
-    push('caller', 'Assalam-o-Alaikum, mujhe price maloom karna tha.', d);
+    push('caller', 'Hello, I would like to know your prices.', d);
     d += 2200;
-    push('agent', answerQuestion('price kya hai', knowledge, client.businessName), d);
+    push('agent', answerQuestion('What is the price?', knowledge, client.businessName), d);
     d += 2600;
-    push('caller', 'Theek hai, mujhe booking karni hai.', d);
+    push('caller', 'Great, I would like to make a booking.', d);
     d += 2200;
-    push('agent', 'Zaroor! Booking ke liye kuch maloomat chahiye hongi.', d);
+    push('agent', 'Certainly! I just need a few details to complete your booking.', d);
     d += 2200;
     const collected: Record<string, string> = {};
     for (const f of fields) {
@@ -74,7 +74,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       collected[f.key] = demoCallerValue(f);
       d += 2200;
     }
-    push('agent', 'Shukriya! Aapki booking note kar li hai. Team jald confirm karegi. Allah Hafiz.', d);
+    push('agent', 'Thank you! Your booking has been noted. Our team will confirm shortly. Goodbye.', d);
     const finishAt = d + 800;
     const t = window.setTimeout(() => {
       if (!doneRef.current) {
@@ -96,23 +96,23 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
 
   return (
     <div className="call-screen">
-      <p className="sim-banner">Simulation hai — asal phone call Phase 2 mein telephony connect hone par chalegi.</p>
+      <p className="sim-banner">This is a simulation — real phone calls will work once telephony is connected in Phase 2.</p>
       <div className="call-avatar" style={{ background: accent }}>{client.businessName.slice(0, 1)}</div>
       <h2>{client.businessName}</h2>
       <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
       <p className="call-status">
         {stage === 'ringing' && 'Incoming test call…'}
-        {stage === 'live' && `Call chal rahi hai · ${mm}:${ss}`}
-        {stage === 'ended' && `Call khatam · ${mm}:${ss}`}
+        {stage === 'live' && `Call in progress · ${mm}:${ss}`}
+        {stage === 'ended' && `Call ended · ${mm}:${ss}`}
       </p>
 
       <label className="voice-toggle">
         <input type="checkbox" checked={voiceOn} onChange={(e) => setVoiceOn(e.target.checked)} />
-        Browser awaaz on karein (optional)
+        Enable browser voice (optional)
       </label>
 
       <div className="transcript">
-        {turns.length === 0 && <p className="muted">Call answer karein, transcript yahan aayegi. Agent booking ke liye enabled data fields poochega.</p>}
+        {turns.length === 0 && <p className="muted">Answer the call and the transcript will appear here. The agent will ask for the enabled booking data fields.</p>}
         {turns.map((t, i) => (
           <div key={i} className={`bubble ${t.who === 'agent' ? 'agent' : 'user'}`}>
             <strong>{t.who === 'agent' ? agent.name : 'Caller'}:</strong> {t.text}
@@ -122,12 +122,12 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
 
       <div className="cta-row center">
         {stage === 'ringing' && (
-          <button className="btn primary big" onClick={answer}>Answer karein</button>
+          <button className="btn primary big" onClick={answer}>Answer call</button>
         )}
         {stage === 'live' && (
-          <button className="btn big" onClick={end}>Call khatam karein</button>
+          <button className="btn big" onClick={end}>End call</button>
         )}
-        <button className="btn" onClick={onClose}>{closeLabel ?? 'Wapas dashboard'}</button>
+        <button className="btn" onClick={onClose}>{closeLabel ?? 'Back to dashboard'}</button>
       </div>
     </div>
   );

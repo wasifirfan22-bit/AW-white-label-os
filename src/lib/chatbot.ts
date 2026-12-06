@@ -5,18 +5,57 @@
 import type { Agent, DataField, KnowledgeSource } from './types';
 
 const STOP = new Set([
-  'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'you', 'your',
-  'i', 'me', 'my', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'can', 'please',
+  'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
+  'you', 'your', 'yours', 'i', 'me', 'my', 'to', 'of', 'in', 'on', 'at', 'for',
+  'and', 'or', 'can', 'could', 'would', 'should', 'will', 'please', 'when',
+  'which', 'who', 'whom', 'there', 'here', 'about', 'tell', 'give', 'get',
+  'want', 'need', 'know', 'like', 'just', 'also', 'any', 'some', 'this',
+  'that', 'with', 'from', 'have', 'has', 'had', 'been', 'were', 'was', 'am',
+  'it', 'its', 'be', 'if', 'so', 'than', 'then', 'into', 'over', 'under',
+  // Roman Urdu stop-word aliases (extra matching only; UI text stays English)
   'kya', 'hai', 'hain', 'ka', 'ki', 'ke', 'mein', 'mujhe', 'aap', 'aapka',
   'aapki', 'chahiye', 'batao', 'bataein',
 ]);
 
 const BOOKING_WORDS = [
   'book', 'booking', 'appointment', 'reserve', 'reservation', 'order',
-  'slot', 'time', 'schedule', 'book karna', 'appointment chahiye',
+  'slot', 'schedule', 'table', 'visit', 'enroll', 'enrol',
+  // Roman Urdu aliases (extra matching only; UI text stays English)
+  'book karna', 'appointment chahiye',
 ];
 
-const PRICE_WORDS = ['price', 'cost', 'charges', 'rate', 'fee', 'kitna', 'kitne', 'paisa', 'rupees', 'rs'];
+const PRICE_WORDS = [
+  'price', 'prices', 'cost', 'costs', 'charges', 'charge', 'rate', 'rates',
+  'fee', 'fees', 'pricing', 'amount', 'rupees', 'rs', 'pkr',
+  // Roman Urdu aliases (extra matching only; UI text stays English)
+  'kitna', 'kitne', 'paisa',
+];
+
+// English topic synonyms: a visitor may ask about "hours" while the
+// knowledge says "timings", or ask to "sign up" while it says "become a
+// seller". Expanding the question tokens keeps those matches working.
+const TOPIC_SYNONYMS: string[][] = [
+  ['fee', 'fees', 'price', 'prices', 'cost', 'costs', 'charges', 'charge', 'rate', 'rates', 'pricing', 'amount'],
+  ['timing', 'timings', 'hours', 'hour', 'open', 'opening', 'closing', 'closes', 'schedule', 'time'],
+  ['service', 'services', 'treatment', 'treatments', 'menu', 'offer', 'offers', 'offering', 'package', 'packages', 'facilities'],
+  ['location', 'address', 'located', 'where', 'directions', 'area', 'branch', 'map'],
+  ['demo', 'trial', 'test', 'sample', 'preview', 'tour'],
+  ['signup', 'sign', 'register', 'registration', 'join', 'become', 'seller', 'account', 'start', 'started', 'onboard', 'admission'],
+  ['book', 'booking', 'appointment', 'reserve', 'reservation', 'slot', 'schedule', 'order', 'visit'],
+  ['contact', 'call', 'phone', 'number', 'whatsapp', 'reach'],
+  ['delivery', 'deliver', 'shipping', 'ship'],
+  ['payment', 'pay', 'paid', 'cash', 'online'],
+];
+
+function expandTokens(base: Set<string>): Set<string> {
+  const expanded = new Set(base);
+  for (const group of TOPIC_SYNONYMS) {
+    if (group.some((w) => base.has(w))) {
+      for (const w of group) expanded.add(w);
+    }
+  }
+  return expanded;
+}
 
 function tokens(text: string): string[] {
   return text
@@ -65,10 +104,10 @@ export function answerQuestion(
 
   // Booking intent first — it is the money action for these businesses.
   if (BOOKING_WORDS.some((w) => q.includes(w))) {
-    return `Zaroor! ${businessName} par booking ke liye apna naam, phone number aur pasandeeda time bata dein — main abhi note kar leta hoon. (Demo: asal booking Phase 2 mein calendar se connect hogi.)`;
+    return `Of course! To book with ${businessName}, please share your name, phone number and preferred time — I will note it right away. (Demo: real bookings will connect to the calendar in Phase 2.)`;
   }
 
-  const qTokens = new Set(tokens(question));
+  const qTokens = expandTokens(new Set(tokens(question)));
   let best: KnowledgeEntry | null = null;
   let bestScore = 0;
   for (const entry of entries) {
@@ -87,53 +126,53 @@ export function answerQuestion(
 
   if (best && bestScore >= 1) return best.answer;
 
-  return `Is sawal ka jawab mere paas abhi nahi hai. Aap ${businessName} ko call kar sakte hain, ya booking ke liye apna naam aur number chhod dein — team jald rabta karegi.`;
+  return `I do not have the answer to that yet. You can call ${businessName}, or leave your name and number for a booking — the team will get back to you shortly.`;
 }
 
 // ---- Data-collection schema helpers (Phase 1.1) ----
 
 const FIELD_PROMPTS: Record<string, string> = {
-  name: 'Pehle apna naam bata dein.',
-  email: 'Apna email address bata dein.',
-  address: 'Apna address bata dein.',
-  company: 'Apni company / business ka naam bata dein.',
-  order: 'Apna order bata dein — kya mangwana hai?',
-  appointment: 'Appointment ke liye pasandeeda date aur time bata dein. Masalan: kal 4 baje.',
-  reservation: 'Reservation ke liye date aur time bata dein. Masalan: Friday 8 baje.',
-  phone: 'Apna phone number bata dein taake team confirm kar sake.',
-  partySize: 'Kitne log honge? (party size)',
-  service: 'Kaunsi service chahiye?',
-  notes: 'Koi khaas note ya special request hai to bata dein.',
+  name: 'Please share your name.',
+  email: 'Please share your email address.',
+  address: 'Please share your address.',
+  company: 'Please share your company / business name.',
+  order: 'Please share your order — what would you like to order?',
+  appointment: 'Please share your preferred date and time for the appointment. For example: tomorrow at 4 pm.',
+  reservation: 'Please share the date and time for your reservation. For example: Friday at 8 pm.',
+  phone: 'Please share your phone number so the team can confirm.',
+  partySize: 'How many guests will there be? (party size)',
+  service: 'Which service would you like?',
+  notes: 'Please share any special note or request.',
 };
 
 export function fieldPrompt(field: DataField): string {
-  return FIELD_PROMPTS[field.key] ?? `${field.label} bata dein.`;
+  return FIELD_PROMPTS[field.key] ?? `Please share: ${field.label}.`;
 }
 
 export function fieldPlaceholder(field: DataField): string {
   switch (field.key) {
-    case 'name': return 'Apna naam likhein…';
-    case 'phone': return 'Apna phone number likhein…';
-    case 'email': return 'Apna email likhein…';
-    case 'appointment': return 'Masalan: kal 4 baje…';
-    case 'reservation': return 'Masalan: Friday 8 baje…';
-    case 'partySize': return 'Masalan: 4 log…';
-    default: return `${field.label} likhein…`;
+    case 'name': return 'Enter your name…';
+    case 'phone': return 'Enter your phone number…';
+    case 'email': return 'Enter your email…';
+    case 'appointment': return 'For example: tomorrow at 4 pm…';
+    case 'reservation': return 'For example: Friday at 8 pm…';
+    case 'partySize': return 'For example: 4 guests…';
+    default: return `Enter ${field.label}…`;
   }
 }
 
 // Returns an error message when the answer does not look valid, else null.
 export function validateField(field: DataField, value: string): string | null {
   const v = value.trim();
-  if (!v) return 'Ye maloomat lazmi hai, dobara likhein.';
+  if (!v) return 'This information is required. Please enter it again.';
   if (field.key === 'phone' && v.replace(/\D/g, '').length < 7) {
-    return 'Ye number theek nahi lag raha. Apna mobile number dobara likhein, masalan 0300-1234567.';
+    return 'That number does not look right. Please enter your mobile number again, for example 0300-1234567.';
   }
   if (field.key === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
-    return 'Ye email theek nahi lag raha. Dobara likhein, masalan name@example.com.';
+    return 'That email does not look right. Please enter it again, for example name@example.com.';
   }
   if (field.key === 'partySize' && !/\d/.test(v)) {
-    return 'Mehmanon ki tadaad number mein bata dein, masalan 4.';
+    return 'Please enter the number of guests as a number, for example 4.';
   }
   return null;
 }
@@ -158,18 +197,18 @@ export function enabledFields(agent: Agent): DataField[] {
 // Sample caller answers used by the test-call simulation.
 export function demoCallerAnswer(field: DataField): string {
   switch (field.key) {
-    case 'name': return 'Mera naam Ahmed hai.';
-    case 'phone': return 'Mera number 0300-1234567 hai.';
+    case 'name': return 'My name is Ahmed.';
+    case 'phone': return 'My number is 0300-1234567.';
     case 'email': return 'ahmed@example.com';
     case 'address': return 'House 12, Gulshan Block 5, Karachi.';
     case 'company': return 'Ahmed Traders.';
-    case 'order': return 'Ek chicken karahi aur 4 naan.';
-    case 'appointment': return 'Kal 4 baje theek rahega.';
-    case 'reservation': return 'Friday raat 8 baje.';
-    case 'partySize': return '4 log honge.';
-    case 'service': return 'Haircut aur facial chahiye.';
-    case 'notes': return 'Window wali table pasand hai.';
-    default: return 'Theek hai, note kar dein.';
+    case 'order': return 'One chicken karahi and 4 naan.';
+    case 'appointment': return 'Tomorrow at 4 pm works for me.';
+    case 'reservation': return 'Friday at 8 pm.';
+    case 'partySize': return 'There will be 4 guests.';
+    case 'service': return 'I would like a haircut and a facial.';
+    case 'notes': return 'I prefer a window table.';
+    default: return 'Okay, please note that down.';
   }
 }
 
@@ -181,11 +220,11 @@ export function demoCallerValue(field: DataField): string {
     case 'address': return 'House 12, Gulshan Block 5, Karachi';
     case 'company': return 'Ahmed Traders';
     case 'order': return '1x Chicken Karahi, 4x Naan';
-    case 'appointment': return 'Kal 4 baje';
-    case 'reservation': return 'Friday 8 baje';
+    case 'appointment': return 'Tomorrow at 4 pm';
+    case 'reservation': return 'Friday 8 pm';
     case 'partySize': return '4';
     case 'service': return 'Haircut + Facial';
-    case 'notes': return 'Window wali table';
-    default: return 'Test call se note';
+    case 'notes': return 'Window table';
+    default: return 'Noted from test call';
   }
 }

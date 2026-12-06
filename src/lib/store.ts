@@ -2,6 +2,7 @@ import type { Agent, AppState } from './types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from './types';
 import { PLATFORM_NAME } from './config';
 import { generateSystemPrompt, industryTemplate } from './industries';
+import { isRealMode } from './supabase';
 
 const KEY = 'awsp_state_v1';
 
@@ -86,13 +87,49 @@ const seed: AppState = {
     foundingLabel: 'Founding seller offer',
     phonePriceUsd: 5,
     domainPriceUsd: 1,
+    // Demo payment details (clearly labelled demo; owner edits them in the
+    // owner dashboard). Support email stays blank by default.
+    bankName: 'Demo Bank (Demo)',
+    accountTitle: 'AW Tech Solutions (Demo)',
+    iban: 'PK00 DEMO 0000 0000 0000 0000 (Demo)',
+    jazzcash: '0300-0000000 (Demo)',
+    easypaisa: '0345-0000000 (Demo)',
+    supportEmail: null,
   },
+  promoCodes: [
+    {
+      id: 'demo-promo-welcome10',
+      code: 'WELCOME10',
+      percentOff: 10,
+      active: true,
+      createdAt: '2026-12-06',
+      demo: true,
+    },
+  ],
+  paymentRequests: [
+    {
+      id: 'demo-payreq-1',
+      name: 'Demo Applicant (Demo)',
+      email: 'demo.applicant@demo.pk',
+      phone: '0300-1234567',
+      promoCode: 'WELCOME10',
+      discountPercent: 10,
+      amountPkr: 62910,
+      method: 'jazzcash',
+      receiptPath: 'demo-receipt.jpg',
+      status: 'pending',
+      note: null,
+      whatsappNotifiedAt: null,
+      at: '2026-12-06 12:30',
+      demo: true,
+    },
+  ],
   platformLeads: [
     {
       id: 'demo-plead-1',
       name: 'Demo Visitor',
       phone: '0300-5556667',
-      interest: 'Landing demo agent se lead: seller banna hai (Demo)',
+      interest: 'Lead from the landing demo agent: interested in becoming a seller (Demo)',
       at: '2026-12-06 12:00',
       demo: true,
     },
@@ -102,6 +139,7 @@ const seed: AppState = {
       id: 'demo-seller-1',
       name: 'Lahore Digital Agency (Demo)',
       email: 'seller1@demo.pk',
+      phone: '0300-1112223 (Demo)',
       status: 'active',
       clientCountDemo: 4,
       joinedAt: '2026-12-01',
@@ -111,6 +149,7 @@ const seed: AppState = {
       id: 'demo-seller-2',
       name: 'Karachi Freelancer (Demo)',
       email: 'seller2@demo.pk',
+      phone: '0321-4445556 (Demo)',
       status: 'active',
       clientCountDemo: 2,
       joinedAt: '2026-12-03',
@@ -123,6 +162,9 @@ const seed: AppState = {
       businessName: 'Glow Studio Salon (Demo)',
       type: 'salon',
       phone: '0300-0000001',
+      contactName: 'Glow Studio Owner (Demo)',
+      contactEmail: 'glow@demo.pk',
+      contactPhone: '0300-0000001',
       city: 'Karachi',
       monthlyPrice: 15000,
       demo: true,
@@ -133,6 +175,9 @@ const seed: AppState = {
       businessName: 'Care Dental Clinic (Demo)',
       type: 'clinic',
       phone: '0300-0000002',
+      contactName: 'Care Dental Manager (Demo)',
+      contactEmail: 'care@demo.pk',
+      contactPhone: '0300-0000002',
       city: 'Lahore',
       monthlyPrice: 20000,
       demo: true,
@@ -143,6 +188,9 @@ const seed: AppState = {
       businessName: 'Spice Route Restaurant (Demo)',
       type: 'restaurant',
       phone: '0300-0000003',
+      contactName: 'Spice Route Owner (Demo)',
+      contactEmail: 'spice@demo.pk',
+      contactPhone: '0300-0000003',
       city: 'Karachi',
       monthlyPrice: 12000,
       demo: true,
@@ -156,13 +204,13 @@ const seed: AppState = {
         clientId: 'demo-salon',
         name: 'Glow Assistant',
         industry: 'Fitness & Wellness',
-        greeting: 'Assalam-o-Alaikum! Glow Studio Salon mein khush amdeed. Main aapki booking aur sawalon mein madad kar sakti hoon.',
+        greeting: 'Hello! Welcome to Glow Studio Salon. I can help you with bookings and answer your questions.',
         knowledge: [
-          'Q: Haircut price kya hai? A: Haircut Rs. 800 se shuru hai, styling ke saath Rs. 1,200.',
-          'Q: Bridal package? A: Bridal package Rs. 25,000 se shuru hai, trial makeup included hai.',
-          'Q: Timings kya hain? A: Hum roz subah 11 baje se raat 9 baje tak khule hain, Sunday 12 baje se 8 baje tak.',
-          'Q: Location kahan hai? A: Hum Gulshan-e-Iqbal, Karachi mein hain, main road par asaan parking hai.',
-          'Q: Facial price? A: HydraFacial Rs. 4,500 hai, cleanup Rs. 1,500.',
+          'Q: What is the haircut price? A: Haircuts start at Rs. 800, or Rs. 1,200 with styling.',
+          'Q: Bridal package? A: Bridal packages start at Rs. 25,000 and include a trial makeup session.',
+          'Q: What are your opening hours? A: We are open daily from 11 AM to 9 PM, and on Sundays from 12 PM to 8 PM.',
+          'Q: Where are you located? A: We are in Gulshan-e-Iqbal, Karachi, on the main road with easy parking.',
+          'Q: Facial price? A: HydraFacial is Rs. 4,500 and a cleanup is Rs. 1,500.',
         ].join('\n'),
       },
       'Glow Studio Salon (Demo)',
@@ -173,12 +221,12 @@ const seed: AppState = {
         clientId: 'demo-clinic',
         name: 'Care Assistant',
         industry: 'Healthcare & Medical',
-        greeting: 'Assalam-o-Alaikum! Care Dental Clinic mein khush amdeed. Appointment ya fees ke baare mein pooch sakte hain.',
+        greeting: 'Hello! Welcome to Care Dental Clinic. Feel free to ask about appointments or fees.',
         knowledge: [
-          'Q: Consultation fee kya hai? A: Consultation fee Rs. 1,000 hai, pehli visit par X-ray alag se Rs. 500.',
-          'Q: Timings? A: Clinic Monday se Saturday subah 10 se raat 10 tak khula hai.',
-          'Q: Root canal price? A: Root canal Rs. 12,000 se shuru hai, daant ki halat par depend karta hai.',
-          'Q: Location? A: Hum DHA Phase 5, Lahore mein hain.',
+          'Q: What is the consultation fee? A: The consultation fee is Rs. 1,000; an X-ray on your first visit is Rs. 500.',
+          'Q: Opening hours? A: The clinic is open Monday to Saturday, 10 AM to 10 PM.',
+          'Q: Root canal price? A: Root canal treatment starts at Rs. 12,000, depending on the condition of the tooth.',
+          'Q: Location? A: We are located in DHA Phase 5, Lahore.',
         ].join('\n'),
         voiceName: 'Echo',
       },
@@ -191,7 +239,7 @@ const seed: AppState = {
       agentId: 'demo-agent-salon',
       kind: 'text',
       title: 'Bridal season offer (Demo)',
-      content: 'Q: Bridal season offer kya hai? A: Is month bridal booking par trial makeup bilkul free hai aur party makeup par 20% off hai.',
+      content: 'Q: What is the bridal season offer? A: This month, bridal bookings include a free trial makeup session, and party makeup is 20% off.',
       url: '',
       enabled: true,
       demo: true,
@@ -229,8 +277,8 @@ const seed: AppState = {
       agentId: 'demo-agent-salon',
       name: 'Ayesha (Demo)',
       phone: '0300-9998887',
-      note: 'Widget demo se lead: bridal booking poochi thi.',
-      collectedData: { name: 'Ayesha (Demo)', phone: '0300-9998887', service: 'Bridal package', appointment: 'Kal 4 baje' },
+      note: 'Lead from the widget demo: asked about a bridal booking.',
+      collectedData: { name: 'Ayesha (Demo)', phone: '0300-9998887', service: 'Bridal package', appointment: 'Tomorrow at 4 PM' },
       at: '2026-12-05 18:25',
       demo: true,
     },
@@ -240,7 +288,7 @@ const seed: AppState = {
       id: 'demo-support-1',
       clientId: 'demo-salon',
       from: 'client',
-      text: 'Demo support message: kya agent Sunday ki timings bhi bata sakta hai?',
+      text: 'Demo support message: can the agent also share Sunday opening hours?',
       at: '2026-12-05 19:10',
     },
   ],
@@ -249,7 +297,7 @@ const seed: AppState = {
       id: 'demo-call-1',
       clientId: 'demo-salon',
       caller: '0300-1112223 (Demo)',
-      summary: 'Demo call: caller ne bridal package poocha, agent ne price aur trial ki maloomat di.',
+      summary: 'Demo call: the caller asked about the bridal package; the agent shared the price and trial details.',
       durationSec: 84,
       at: '2026-12-05 18:20',
       demo: true,
@@ -258,7 +306,7 @@ const seed: AppState = {
       id: 'demo-call-2',
       clientId: 'demo-clinic',
       caller: '0321-4445556 (Demo)',
-      summary: 'Demo call: caller ne consultation fee poochi, agent ne fee aur timings bataye.',
+      summary: 'Demo call: the caller asked about the consultation fee; the agent shared the fee and opening hours.',
       durationSec: 61,
       at: '2026-12-05 19:05',
       demo: true,
@@ -266,7 +314,43 @@ const seed: AppState = {
   ],
 };
 
+// Real mode starts empty: no demo sellers, leads, clients, or agents.
+// Live data comes from Supabase (settings, owner lists, portal, test links).
+export function emptyState(): AppState {
+  return {
+    brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
+    settings: {
+      yearlyFeePkr: 69900,
+      foundingFeePkr: null,
+      foundingLabel: 'Founding seller offer',
+      phonePriceUsd: 5,
+      domainPriceUsd: 1,
+      bankName: null,
+      accountTitle: null,
+      iban: null,
+      jazzcash: null,
+      easypaisa: null,
+      supportEmail: null,
+    },
+    promoCodes: [],
+    paymentRequests: [],
+    platformLeads: [],
+    sellers: [],
+    clients: [],
+    agents: [],
+    knowledgeSources: [],
+    prospects: [],
+    payments: [],
+    chats: {},
+    leads: [],
+    support: [],
+    calls: [],
+  };
+}
+
 export function loadState(): AppState {
+  // Demo seed data is used ONLY when Supabase env vars are missing.
+  if (isRealMode) return emptyState();
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return structuredClone(seed);
@@ -278,7 +362,9 @@ export function loadState(): AppState {
       ...structuredClone(seed),
       ...parsed,
       brand: { ...structuredClone(seed.brand), ...(parsed.brand ?? {}), accent: '#111111' },
-      settings: parsed.settings ?? structuredClone(seed.settings),
+      settings: { ...structuredClone(seed.settings), ...(parsed.settings ?? {}) },
+      promoCodes: parsed.promoCodes ?? structuredClone(seed.promoCodes),
+      paymentRequests: parsed.paymentRequests ?? structuredClone(seed.paymentRequests),
       sellers: parsed.sellers ?? structuredClone(seed.sellers),
       platformLeads: parsed.platformLeads ?? structuredClone(seed.platformLeads),
       agents: parsed.agents.map((a) =>
@@ -298,6 +384,8 @@ export function loadState(): AppState {
 }
 
 export function saveState(state: AppState): void {
+  // Real mode never persists local/demo state to the browser store.
+  if (isRealMode) return;
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {

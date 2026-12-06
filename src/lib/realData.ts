@@ -1,0 +1,835 @@
+import {
+  supabase,
+  type AgentKnowledgeRow,
+  type AgentRow,
+  type ClientRow,
+  type KnowledgeSourceRow,
+  type LeadRow,
+  type PaymentRequestRow,
+  type PlatformLeadRow,
+  type PlatformSettingsRow,
+  type PromoCodeRow,
+  type SellerRow,
+  type SupportMessageRow,
+} from './supabase';
+import {
+  DEFAULT_DATA_FIELDS,
+  DEFAULT_WIDGET,
+  type Agent,
+  type BusinessType,
+  type CheckoutMethod,
+  type Client,
+  type DataField,
+  type KnowledgeSource,
+  type Lead,
+  type PaymentRequest,
+  type PlatformSettings,
+  type PromoCode,
+  type SupportMessage,
+  type WidgetSettings,
+} from './types';
+
+// ---- Row → app-type mappers ----
+
+function parseDataFields(raw: unknown): DataField[] {
+  if (!Array.isArray(raw)) return structuredClone(DEFAULT_DATA_FIELDS);
+  const fields: DataField[] = [];
+  for (const item of raw) {
+    if (item && typeof item === 'object') {
+      const f = item as Record<string, unknown>;
+      if (typeof f.key === 'string' && typeof f.label === 'string') {
+        fields.push({ key: f.key, label: f.label, enabled: f.enabled === true, custom: f.custom === true });
+      }
+    }
+  }
+  return fields.length ? fields : structuredClone(DEFAULT_DATA_FIELDS);
+}
+
+function parseWidget(raw: unknown): WidgetSettings {
+  const base = structuredClone(DEFAULT_WIDGET);
+  if (!raw || typeof raw !== 'object') return base;
+  const w = raw as Record<string, unknown>;
+  return {
+    size: w.size === 'compact' || w.size === 'large' ? w.size : base.size,
+    icon: w.icon === 'dots' || w.icon === 'stack' || w.icon === 'phone' ? w.icon : base.icon,
+    avatarUrl: typeof w.avatarUrl === 'string' ? w.avatarUrl : base.avatarUrl,
+    shade: typeof w.shade === 'string' && w.shade ? w.shade : base.shade,
+  };
+}
+
+export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    sellerId: row.seller_id,
+    name: row.name,
+    greeting: row.greeting,
+    knowledge,
+    voice: row.voice,
+    llmKey: '',
+    voiceKey: '',
+    active: row.active,
+    demo: false,
+    industry: row.industry,
+    agentType: row.agent_type,
+    status: row.status,
+    voiceGoal: row.voice_goal,
+    chatbotGoal: row.chatbot_goal,
+    firstMessage: row.first_message || row.greeting,
+    systemPrompt: row.system_prompt,
+    personalityDefault: row.personality_default,
+    timezone: row.timezone,
+    language: row.language,
+    llmModel: row.llm_model,
+    responsiveness: row.responsiveness,
+    voiceProvider: row.voice_provider,
+    voiceName: row.voice_name,
+    dataFields: parseDataFields(row.data_fields),
+    widget: parseWidget(row.widget_settings),
+    callsCount: row.calls_count,
+    chatsCount: row.chats_count,
+  };
+}
+
+export function mapClientRow(row: ClientRow): Client {
+  const type: BusinessType =
+    row.business_type === 'salon' || row.business_type === 'clinic' || row.business_type === 'restaurant' || row.business_type === 'gym'
+      ? row.business_type
+      : 'other';
+  return {
+    id: row.id,
+    businessName: row.business_name,
+    type,
+    phone: row.phone,
+    contactName: row.contact_name ?? undefined,
+    contactEmail: row.contact_email ?? undefined,
+    contactPhone: row.contact_phone ?? undefined,
+    city: row.city ?? '—',
+    monthlyPrice: row.monthly_price_pkr,
+    demo: false,
+    createdAt: row.created_at.slice(0, 10),
+  };
+}
+
+export function mapLeadRow(row: LeadRow): Lead {
+  const collected: Record<string, string> = {};
+  if (row.collected_data && typeof row.collected_data === 'object') {
+    for (const [k, v] of Object.entries(row.collected_data)) collected[k] = String(v);
+  }
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    agentId: row.agent_id ?? undefined,
+    name: row.name,
+    phone: row.phone,
+    note: row.note ?? '',
+    collectedData: Object.keys(collected).length ? collected : undefined,
+    at: row.created_at.slice(0, 16).replace('T', ' '),
+    demo: false,
+  };
+}
+
+export function mapSupportRow(row: SupportMessageRow): SupportMessage {
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    from: row.sender,
+    text: row.body,
+    at: row.created_at.slice(0, 16).replace('T', ' '),
+  };
+}
+
+function mapSettingsRow(row: PlatformSettingsRow): PlatformSettings {
+  return {
+    yearlyFeePkr: Number(row.yearly_fee_pkr) || 0,
+    foundingFeePkr: row.founding_fee_pkr === null ? null : Number(row.founding_fee_pkr),
+    foundingLabel: row.founding_label,
+    phonePriceUsd: Number(row.phone_price_usd) || 0,
+    domainPriceUsd: Number(row.domain_price_usd) || 0,
+    bankName: row.bank_name ?? null,
+    accountTitle: row.account_title ?? null,
+    iban: row.iban ?? null,
+    jazzcash: row.jazzcash ?? null,
+    easypaisa: row.easypaisa ?? null,
+    supportEmail: row.support_email ?? null,
+  };
+}
+
+// ---- Platform settings (public read, admin write) ----
+
+export async function loadPlatformSettings(): Promise<PlatformSettings | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('platform_settings')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return mapSettingsRow(data as PlatformSettingsRow);
+}
+
+export async function savePlatformSettings(s: PlatformSettings): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase
+    .from('platform_settings')
+    .update({
+      yearly_fee_pkr: s.yearlyFeePkr,
+      founding_fee_pkr: s.foundingFeePkr,
+      founding_label: s.foundingLabel,
+      phone_price_usd: s.phonePriceUsd,
+      domain_price_usd: s.domainPriceUsd,
+      bank_name: s.bankName,
+      account_title: s.accountTitle,
+      iban: s.iban,
+      jazzcash: s.jazzcash,
+      easypaisa: s.easypaisa,
+      support_email: s.supportEmail,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', 1);
+  return { error: error ? error.message : null };
+}
+
+// ---- Owner: sellers + platform leads ----
+
+export interface SellerWithCount extends SellerRow {
+  clientCount: number;
+}
+
+export async function loadSellersWithCounts(): Promise<{ sellers: SellerWithCount[]; error: string | null }> {
+  if (!supabase) return { sellers: [], error: 'Real mode is not configured.' };
+  const { data: sellers, error } = await supabase
+    .from('sellers')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .returns<SellerRow[]>();
+  if (error) return { sellers: [], error: error.message };
+  const { data: clients } = await supabase.from('clients').select('seller_id').returns<{ seller_id: string }[]>();
+  const counts = new Map<string, number>();
+  for (const c of clients ?? []) counts.set(c.seller_id, (counts.get(c.seller_id) ?? 0) + 1);
+  return {
+    sellers: (sellers ?? []).map((s) => ({ ...s, clientCount: counts.get(s.id) ?? 0 })),
+    error: null,
+  };
+}
+
+export async function addSeller(name: string, email: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('sellers').insert({ name: name.trim(), email: email.trim(), status: 'active' });
+  return { error: error ? error.message : null };
+}
+
+export async function setSellerStatus(id: string, status: 'active' | 'suspended'): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('sellers').update({ status }).eq('id', id);
+  return { error: error ? error.message : null };
+}
+
+export async function loadPlatformLeads(): Promise<{ leads: PlatformLeadRow[]; error: string | null }> {
+  if (!supabase) return { leads: [], error: 'Real mode is not configured.' };
+  const { data, error } = await supabase
+    .from('platform_leads')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .returns<PlatformLeadRow[]>();
+  if (error) return { leads: [], error: error.message };
+  return { leads: data ?? [], error: null };
+}
+
+export async function insertPlatformLead(name: string, phone: string, note: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('platform_leads').insert({ name, phone, note, source: 'landing_demo' });
+  return { error: error ? error.message : null };
+}
+
+// ---- Public test links (anon) ----
+
+export interface PublicAgentBundle {
+  agent: Agent;
+  client: Client;
+  sources: KnowledgeSource[];
+  sellerId: string;
+}
+
+function deriveBusinessName(row: AgentRow): string {
+  // Anonymous visitors cannot read the clients table, so the business name
+  // is taken from the agent's welcome message when it names the business.
+  const text = row.first_message || row.greeting || '';
+  const m = text.match(/Welcome to ([^.!]+)[.!]/i);
+  return m ? m[1].trim() : row.name;
+}
+
+export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundle | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('agents')
+    .select('*')
+    .eq('id', agentId)
+    .maybeSingle();
+  const row = data as AgentRow | null;
+  if (error || !row) return null;
+
+  const { data: knowledgeRows } = await supabase
+    .from('agent_knowledge')
+    .select('id, agent_id, question, answer')
+    .eq('agent_id', agentId)
+    .returns<AgentKnowledgeRow[]>();
+  const knowledge = (knowledgeRows ?? []).map((k) => `Q: ${k.question} A: ${k.answer}`).join('\n');
+
+  const { data: sourceRows } = await supabase
+    .from('knowledge_sources')
+    .select('*')
+    .eq('agent_id', agentId)
+    .eq('enabled', true)
+    .returns<KnowledgeSourceRow[]>();
+  const sources: KnowledgeSource[] = (sourceRows ?? []).map((s) => ({
+    id: s.id,
+    agentId: s.agent_id,
+    kind: s.kind,
+    title: s.title,
+    content: s.content,
+    url: s.url ?? '',
+    enabled: s.enabled,
+    demo: false,
+  }));
+
+  const client: Client = {
+    id: row.client_id,
+    businessName: deriveBusinessName(row),
+    type: 'other',
+    phone: '—',
+    city: '—',
+    monthlyPrice: 0,
+    demo: false,
+    createdAt: row.created_at.slice(0, 10),
+  };
+
+  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id };
+}
+
+export async function insertPublicLead(args: {
+  sellerId: string;
+  clientId: string;
+  agentId: string;
+  name: string;
+  phone: string;
+  note: string;
+  source: string;
+  collectedData: Record<string, string>;
+}): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('leads').insert({
+    seller_id: args.sellerId,
+    client_id: args.clientId,
+    agent_id: args.agentId,
+    name: args.name,
+    phone: args.phone || '—',
+    note: args.note,
+    source: args.source,
+    collected_data: args.collectedData,
+  });
+  return { error: error ? error.message : null };
+}
+
+// ---- Client portal (signed-in client) ----
+
+export interface PortalBundle {
+  client: Client;
+  clientRow: ClientRow;
+  agent: Agent | undefined;
+  leads: Lead[];
+  support: SupportMessage[];
+}
+
+export async function loadClientPortal(clientRow: ClientRow): Promise<PortalBundle> {
+  const client = mapClientRow(clientRow);
+  if (!supabase) return { client, clientRow, agent: undefined, leads: [], support: [] };
+
+  const { data: agentData } = await supabase
+    .from('agents')
+    .select('*')
+    .eq('client_id', clientRow.id)
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  const agentRow = agentData as AgentRow | null;
+
+  const { data: leadRows } = await supabase
+    .from('leads')
+    .select('*')
+    .eq('client_id', clientRow.id)
+    .order('created_at', { ascending: false })
+    .returns<LeadRow[]>();
+
+  const { data: supportRows } = await supabase
+    .from('support_messages')
+    .select('*')
+    .eq('client_id', clientRow.id)
+    .order('created_at', { ascending: true })
+    .returns<SupportMessageRow[]>();
+
+  return {
+    client,
+    clientRow,
+    agent: agentRow ? mapAgentRow(agentRow, '') : undefined,
+    leads: (leadRows ?? []).map(mapLeadRow),
+    support: (supportRows ?? []).map(mapSupportRow),
+  };
+}
+
+export async function sendClientSupport(clientRow: ClientRow, text: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('support_messages').insert({
+    seller_id: clientRow.seller_id,
+    client_id: clientRow.id,
+    sender: 'client',
+    body: text,
+  });
+  return { error: error ? error.message : null };
+}
+
+export async function setAgentActive(agentId: string, active: boolean): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase
+    .from('agents')
+    .update({ status: active ? 'active' : 'paused', active })
+    .eq('id', agentId);
+  return { error: error ? error.message : null };
+}
+
+// ---- Checkout: promo validation + payment requests (DELTA #3) ----
+
+/** Validate a promo code via RPC. Returns percent_off, or null if invalid/inactive. */
+export async function validatePromo(code: string): Promise<{ percentOff: number | null; error: string | null }> {
+  if (!supabase) return { percentOff: null, error: 'Real mode is not configured.' };
+  const { data, error } = await supabase.rpc('validate_promo', { p_code: code.trim() });
+  if (error) return { percentOff: null, error: error.message };
+  return { percentOff: typeof data === 'number' ? data : null, error: null };
+}
+
+function sanitizeFileName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'receipt';
+}
+
+/** Method is encoded in the receipt path (payment_requests has no method column). */
+export function methodFromReceiptPath(path: string | null): CheckoutMethod {
+  if (path && path.includes('-jazzcash-')) return 'jazzcash';
+  if (path && path.includes('-easypaisa-')) return 'easypaisa';
+  return 'bank';
+}
+
+/**
+ * Checkout submit (real mode): upload the receipt to the private
+ * 'payment-proofs' bucket, then insert a pending payment_request.
+ * No seller row is created until the owner verifies the payment.
+ */
+export async function submitPaymentRequest(args: {
+  name: string;
+  email: string;
+  phone: string;
+  promoCode: string | null;
+  discountPercent: number | null;
+  amountPkr: number;
+  method: CheckoutMethod;
+  file: File;
+}): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const path = `receipts/${Date.now()}-${args.method}-${sanitizeFileName(args.file.name)}`;
+  const { error: uploadError } = await supabase.storage.from('payment-proofs').upload(path, args.file);
+  if (uploadError) return { error: `Receipt upload failed: ${uploadError.message}` };
+  const { error } = await supabase.from('payment_requests').insert({
+    name: args.name.trim(),
+    email: args.email.trim().toLowerCase(),
+    phone: args.phone.trim(),
+    promo_code: args.promoCode,
+    discount_percent: args.discountPercent,
+    amount_pkr: args.amountPkr,
+    receipt_path: path,
+    status: 'pending',
+  });
+  return { error: error ? error.message : null };
+}
+
+export function mapPaymentRequestRow(row: PaymentRequestRow): PaymentRequest {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    promoCode: row.promo_code,
+    discountPercent: row.discount_percent === null || row.discount_percent === undefined ? null : Number(row.discount_percent),
+    amountPkr: Number(row.amount_pkr) || 0,
+    method: methodFromReceiptPath(row.receipt_path),
+    receiptPath: row.receipt_path,
+    status: row.status,
+    note: row.note,
+    whatsappNotifiedAt: row.whatsapp_notified_at ? row.whatsapp_notified_at.slice(0, 16).replace('T', ' ') : null,
+    at: row.created_at.slice(0, 16).replace('T', ' '),
+    demo: false,
+  };
+}
+
+const STATUS_ORDER: Record<PaymentRequest['status'], number> = { pending: 0, verified: 1, rejected: 2 };
+
+export function sortPaymentRequests(list: PaymentRequest[]): PaymentRequest[] {
+  return [...list].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || b.at.localeCompare(a.at));
+}
+
+export async function loadPaymentRequests(): Promise<{ requests: PaymentRequest[]; error: string | null }> {
+  if (!supabase) return { requests: [], error: 'Real mode is not configured.' };
+  const { data, error } = await supabase
+    .from('payment_requests')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .returns<PaymentRequestRow[]>();
+  if (error) return { requests: [], error: error.message };
+  return { requests: sortPaymentRequests((data ?? []).map(mapPaymentRequestRow)), error: null };
+}
+
+export async function getReceiptSignedUrl(path: string): Promise<{ url: string | null; error: string | null }> {
+  if (!supabase) return { url: null, error: 'Real mode is not configured.' };
+  const { data, error } = await supabase.storage.from('payment-proofs').createSignedUrl(path, 3600);
+  if (error || !data) return { url: null, error: error ? error.message : 'Could not create receipt link.' };
+  return { url: data.signedUrl, error: null };
+}
+
+/**
+ * Verify a payment request: create the seller (active, unclaimed) unless a
+ * seller with this email already exists, then mark the request verified.
+ * The seller claims the row by signing up/in with the same email.
+ */
+export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { data: existing } = await supabase
+    .from('sellers')
+    .select('id, phone')
+    .ilike('email', req.email.trim())
+    .maybeSingle();
+  if (!existing) {
+    const { error: insertError } = await supabase.from('sellers').insert({
+      name: req.name.trim(),
+      email: req.email.trim().toLowerCase(),
+      phone: req.phone.trim() || null,
+      status: 'active',
+      user_id: null,
+    });
+    if (insertError) return { error: insertError.message };
+  } else if (!(existing as { phone: string | null }).phone && req.phone.trim()) {
+    await supabase.from('sellers').update({ phone: req.phone.trim() }).eq('id', (existing as { id: string }).id);
+  }
+  const { error } = await supabase.from('payment_requests').update({ status: 'verified' }).eq('id', req.id);
+  return { error: error ? error.message : null };
+}
+
+export async function rejectPaymentRequest(id: string, note: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase
+    .from('payment_requests')
+    .update({ status: 'rejected', note: note.trim() || null })
+    .eq('id', id);
+  return { error: error ? error.message : null };
+}
+
+// ---- Owner: promo codes manager (real mode) ----
+
+export function mapPromoRow(row: PromoCodeRow): PromoCode {
+  return {
+    id: row.id,
+    code: row.code,
+    percentOff: Number(row.percent_off) || 0,
+    active: row.active,
+    createdAt: row.created_at.slice(0, 10),
+    demo: false,
+  };
+}
+
+export async function loadPromoCodes(): Promise<{ codes: PromoCode[]; error: string | null }> {
+  if (!supabase) return { codes: [], error: 'Real mode is not configured.' };
+  const { data, error } = await supabase
+    .from('promo_codes')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .returns<PromoCodeRow[]>();
+  if (error) return { codes: [], error: error.message };
+  return { codes: (data ?? []).map(mapPromoRow), error: null };
+}
+
+export async function addPromoCode(code: string, percentOff: number): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase
+    .from('promo_codes')
+    .insert({ code: code.trim().toUpperCase(), percent_off: percentOff, active: true });
+  return { error: error ? error.message : null };
+}
+
+export async function setPromoActive(id: string, active: boolean): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('promo_codes').update({ active }).eq('id', id);
+  return { error: error ? error.message : null };
+}
+
+export async function deletePromoCode(id: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('promo_codes').delete().eq('id', id);
+  return { error: error ? error.message : null };
+}
+
+export async function updatePromoPercent(id: string, percentOff: number): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('promo_codes').update({ percent_off: percentOff }).eq('id', id);
+  return { error: error ? error.message : null };
+}
+
+/** Usage count per promo code = payment_requests rows carrying that code. */
+export async function loadPromoUsageCounts(): Promise<{ counts: Record<string, number>; error: string | null }> {
+  if (!supabase) return { counts: {}, error: 'Real mode is not configured.' };
+  const { data, error } = await supabase
+    .from('payment_requests')
+    .select('promo_code')
+    .not('promo_code', 'is', null)
+    .returns<{ promo_code: string | null }[]>();
+  if (error) return { counts: {}, error: error.message };
+  const counts: Record<string, number> = {};
+  for (const row of data ?? []) {
+    if (row.promo_code) {
+      const key = row.promo_code.trim().toUpperCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return { counts, error: null };
+}
+
+// ---- Owner seller oversight (Expansion #9/#10) ----
+
+export interface OversightSeller {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  status: 'active' | 'suspended';
+  userId: string | null;
+  joinedAt: string;
+  clientsCount: number;
+  agentsCount: number;
+  leadsCount: number;
+  activeAgents: number;
+  draftAgents: number;
+  demosCreated: number;
+  calls: number;
+  chats: number;
+  lastActivity: string | null;
+}
+
+export interface OversightClient {
+  id: string;
+  sellerId: string;
+  businessName: string;
+  industry: string;
+  status: string;
+  createdAt: string;
+  agentsCount: number;
+  leadsCount: number;
+  contactName: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+}
+
+export interface OversightAgent {
+  id: string;
+  sellerId: string;
+  clientId: string;
+  name: string;
+  agentType: string;
+  status: string;
+  industry: string;
+  createdAt: string;
+}
+
+export interface OversightLead {
+  id: string;
+  sellerId: string;
+  clientId: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  createdAt: string;
+}
+
+export interface OversightSubscription {
+  id: string;
+  sellerId: string | null;
+  clientId: string | null;
+  kind: string;
+  status: string;
+  amountPkr: number;
+  periodEnd: string;
+}
+
+export interface OwnerOversight {
+  sellers: OversightSeller[];
+  clients: OversightClient[];
+  agents: OversightAgent[];
+  leads: OversightLead[];
+  subscriptions: OversightSubscription[];
+  hasSubscriptions: boolean;
+  totals: { sellers: number; activeSellers: number; clients: number; pendingPayments: number };
+}
+
+const EMPTY_OVERSIGHT: OwnerOversight = {
+  sellers: [],
+  clients: [],
+  agents: [],
+  leads: [],
+  subscriptions: [],
+  hasSubscriptions: false,
+  totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0 },
+};
+
+function maxDate(values: Array<string | null | undefined>): string | null {
+  let best: string | null = null;
+  for (const v of values) {
+    if (v && (!best || v > best)) best = v;
+  }
+  return best;
+}
+
+/**
+ * Owner oversight bundle: grouped selects under admin RLS, aggregated
+ * client-side. Never selects agent API-key fields (agents table stores only
+ * has_llm_key/has_voice_key flags; keys are never rendered in owner views).
+ */
+export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight; error: string | null }> {
+  if (!supabase) return { oversight: EMPTY_OVERSIGHT, error: 'Real mode is not configured.' };
+  const [sellersRes, clientsRes, agentsRes, leadsRes, prospectsRes, subsRes, pendingRes, reqPhonesRes] = await Promise.all([
+    supabase.from('sellers').select('id, user_id, name, email, phone, status, created_at').returns<SellerRow[]>(),
+    supabase.from('clients').select('id, seller_id, business_name, business_type, phone, contact_name, contact_email, contact_phone, status, created_at').returns<Array<{ id: string; seller_id: string; business_name: string; business_type: string; phone: string; contact_name: string | null; contact_email: string | null; contact_phone: string | null; status: string; created_at: string }>>(),
+    supabase.from('agents').select('id, seller_id, client_id, name, agent_type, status, industry, calls_count, chats_count, created_at').returns<Array<{ id: string; seller_id: string; client_id: string; name: string; agent_type: string; status: string; industry: string; calls_count: number; chats_count: number; created_at: string }>>(),
+    supabase.from('leads').select('id, seller_id, client_id, name, phone, collected_data, created_at').order('created_at', { ascending: false }).returns<Array<{ id: string; seller_id: string; client_id: string; name: string; phone: string; collected_data: Record<string, unknown> | null; created_at: string }>>(),
+    supabase.from('prospects').select('id, seller_id, test_agent_id').returns<Array<{ id: string; seller_id: string; test_agent_id: string | null }>>(),
+    supabase.from('subscriptions').select('id, seller_id, client_id, kind, amount_pkr, period_end, status').returns<Array<{ id: string; seller_id: string | null; client_id: string | null; kind: string; amount_pkr: number; period_end: string; status: string }>>(),
+    supabase.from('payment_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+    supabase.from('payment_requests').select('email, phone, created_at').order('created_at', { ascending: false }).returns<Array<{ email: string; phone: string; created_at: string }>>(),
+  ]);
+  const firstError = sellersRes.error || clientsRes.error || agentsRes.error || leadsRes.error || prospectsRes.error || subsRes.error || pendingRes.error || reqPhonesRes.error;
+  if (firstError) return { oversight: EMPTY_OVERSIGHT, error: firstError.message };
+
+  const clientRows = clientsRes.data ?? [];
+  const agentRows = agentsRes.data ?? [];
+  const leadRows = leadsRes.data ?? [];
+  const prospectRows = prospectsRes.data ?? [];
+  const subRows = subsRes.data ?? [];
+
+  const agents: OversightAgent[] = agentRows.map((a) => ({
+    id: a.id,
+    sellerId: a.seller_id,
+    clientId: a.client_id,
+    name: a.name,
+    agentType: a.agent_type,
+    status: a.status,
+    industry: a.industry,
+    createdAt: a.created_at.slice(0, 10),
+  }));
+  const leads: OversightLead[] = leadRows.map((l) => ({
+    id: l.id,
+    sellerId: l.seller_id,
+    clientId: l.client_id,
+    name: l.name,
+    phone: l.phone,
+    email: l.collected_data && typeof l.collected_data.email === 'string' && l.collected_data.email ? l.collected_data.email : null,
+    createdAt: l.created_at.slice(0, 16).replace('T', ' '),
+  }));
+  const clients: OversightClient[] = clientRows.map((c) => {
+    const clientAgents = agents.filter((a) => a.clientId === c.id);
+    return {
+      id: c.id,
+      sellerId: c.seller_id,
+      businessName: c.business_name,
+      industry: clientAgents[0]?.industry || c.business_type,
+      status: c.status,
+      createdAt: c.created_at.slice(0, 10),
+      agentsCount: clientAgents.length,
+      leadsCount: leads.filter((l) => l.clientId === c.id).length,
+      contactName: c.contact_name ?? null,
+      contactEmail: c.contact_email ?? null,
+      contactPhone: c.contact_phone ?? c.phone ?? null,
+    };
+  });
+  const subscriptions: OversightSubscription[] = subRows.map((s) => ({
+    id: s.id,
+    sellerId: s.seller_id,
+    clientId: s.client_id,
+    kind: s.kind,
+    status: s.status,
+    amountPkr: Number(s.amount_pkr) || 0,
+    periodEnd: s.period_end,
+  }));
+
+  const phoneByEmail = new Map<string, string>();
+  for (const r of reqPhonesRes.data ?? []) {
+    const key = r.email.trim().toLowerCase();
+    if (r.phone && !phoneByEmail.has(key)) phoneByEmail.set(key, r.phone);
+  }
+  const sellers: OversightSeller[] = (sellersRes.data ?? []).map((s) => {
+    const sellerClients = clientRows.filter((c) => c.seller_id === s.id);
+    const sellerAgents = agentRows.filter((a) => a.seller_id === s.id);
+    const sellerLeads = leadRows.filter((l) => l.seller_id === s.id);
+    return {
+      id: s.id,
+      name: s.name,
+      email: s.email,
+      phone: s.phone ?? phoneByEmail.get(s.email.trim().toLowerCase()) ?? null,
+      status: s.status,
+      userId: s.user_id,
+      joinedAt: s.created_at.slice(0, 10),
+      clientsCount: sellerClients.length,
+      agentsCount: sellerAgents.length,
+      leadsCount: sellerLeads.length,
+      activeAgents: sellerAgents.filter((a) => a.status === 'active').length,
+      draftAgents: sellerAgents.filter((a) => a.status === 'draft').length,
+      demosCreated: prospectRows.filter((p) => p.seller_id === s.id && p.test_agent_id).length,
+      calls: sellerAgents.reduce((sum, a) => sum + (Number(a.calls_count) || 0), 0),
+      chats: sellerAgents.reduce((sum, a) => sum + (Number(a.chats_count) || 0), 0),
+      lastActivity: maxDate([
+        ...sellerClients.map((c) => c.created_at),
+        ...sellerAgents.map((a) => a.created_at),
+        ...sellerLeads.map((l) => l.created_at),
+      ])?.slice(0, 10) ?? null,
+    };
+  });
+  sellers.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+    return b.joinedAt.localeCompare(a.joinedAt);
+  });
+
+  return {
+    oversight: {
+      sellers,
+      clients,
+      agents,
+      leads,
+      subscriptions,
+      hasSubscriptions: subscriptions.length > 0,
+      totals: {
+        sellers: sellers.length,
+        activeSellers: sellers.filter((s) => s.status === 'active').length,
+        clients: clients.length,
+        pendingPayments: pendingRes.count ?? 0,
+      },
+    },
+    error: null,
+  };
+}
+
+/**
+ * Record that the owner opened the WhatsApp notify link for a request.
+ * Honest label: "opened", not delivered. Fully automatic sending needs the
+ * WhatsApp Business (Meta Cloud) API + an approved template — Phase 2.
+ */
+export async function markWhatsAppNotified(id: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase
+    .from('payment_requests')
+    .update({ whatsapp_notified_at: new Date().toISOString() })
+    .eq('id', id);
+  return { error: error ? error.message : null };
+}

@@ -15,22 +15,22 @@ interface Props {
 export default function WidgetDemo({ client, agent, sources, messages, onMessages, onLead, accent, onBack }: Props) {
   return (
     <div className="demo-page">
-      <button className="btn ghost" onClick={onBack}>← Dashboard par wapas</button>
+      <button className="btn ghost" onClick={onBack}>← Back to dashboard</button>
       <div className="demo-hero">
-        <p className="eyebrow">Demo business page — asal client ki website aisi dikhegi</p>
+        <p className="eyebrow">Demo business page — this is how a real client website will look</p>
         <h1>{client.businessName}</h1>
         <p className="lead">
-          {client.city} · {client.phone} · {client.type === 'salon' ? 'Salon services aur bridal packages' : client.type === 'clinic' ? 'Dental care aur appointments' : client.type === 'restaurant' ? 'Khana, booking aur orders' : client.type === 'gym' ? 'Fitness aur memberships' : 'Hamari services'}
+          {client.city} · {client.phone} · {client.type === 'salon' ? 'Salon services and bridal packages' : client.type === 'clinic' ? 'Dental care and appointments' : client.type === 'restaurant' ? 'Food, bookings and orders' : client.type === 'gym' ? 'Fitness and memberships' : 'Our services'}
         </p>
         <p>
-          Neeche right corner par chat button hai — wahi widget jo client ki asal website par
-          lagega. Sawal pooch kar test karein, masalan price, timings ya booking. Booking par
-          agent Studio mein ON kiye gaye data fields poochega.
+          The chat button in the bottom-right corner is the same widget that will be installed
+          on the client's real website. Try asking about prices, opening hours, or making a
+          booking. During a booking, the agent will ask for the data fields enabled in the Studio.
         </p>
         <div className="grid3">
-          <div className="card"><h3>Services</h3><p className="muted">Agent ki knowledge se jawab milta hai — jo seller ne agent builder mein likha.</p></div>
-          <div className="card"><h3>Booking</h3><p className="muted">Chat mein "booking" likhein, agent naam aur number maangega.</p></div>
-          <div className="card"><h3>24/7 jawab</h3><p className="muted">Raat ko bhi visitor ko jawab milta hai, lead haath se nahi jati.</p></div>
+          <div className="card"><h3>Services</h3><p className="muted">Answers come from the agent's knowledge — exactly what the seller wrote in the agent builder.</p></div>
+          <div className="card"><h3>Booking</h3><p className="muted">Type "booking" in the chat and the agent will ask for your name and number.</p></div>
+          <div className="card"><h3>24/7 answers</h3><p className="muted">Visitors get answers even at night, so no lead is ever missed.</p></div>
         </div>
       </div>
       <ChatWidget agent={agent} businessName={client.businessName} sources={sources} messages={messages} onMessages={onMessages} onLead={onLead} accent={accent} />

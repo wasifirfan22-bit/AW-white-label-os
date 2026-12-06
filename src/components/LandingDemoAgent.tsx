@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { answerQuestion } from '../lib/chatbot';
 import { PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
 
 interface Props {
@@ -9,15 +10,28 @@ interface Props {
   open: boolean;
   setOpen: (open: boolean) => void;
   inline?: boolean;
+  landingPanel?: boolean;
+  soundOn?: boolean;
+  onToggleSound?: () => void;
+  onSpeakingChange?: (speaking: boolean) => void;
 }
 
-const GREETING = `Assalam-o-Alaikum! Main ${PLATFORM_NAME} ka demo agent hoon. Main aapko batata hoon hamara kaam kya hai — seller kaise bante hain, fee kitni hai, agent kya karta hai. Neeche sawal chunein ya apna sawal likhein.`;
+const GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients. Pick a question below or type your own.`;
 
 type Mode = 'platform' | 'salon' | 'clinic' | 'restaurant' | 'gym';
 type LeadStage = 'idle' | 'askName' | 'askPhone';
 
 const MODE_LABELS: Record<Mode, string> = {
-  platform: 'Platform samjhein',
+  platform: 'Explore the Platform',
+  salon: 'Salon Demo',
+  clinic: 'Clinic Demo',
+  restaurant: 'Restaurant Demo',
+  gym: 'Gym Demo',
+};
+
+// Short context stored in platform_leads.note for each demo mode.
+const NOTE_LABELS: Record<Mode, string> = {
+  platform: 'Platform demo',
   salon: 'Salon demo',
   clinic: 'Clinic demo',
   restaurant: 'Restaurant demo',
@@ -27,66 +41,143 @@ const MODE_LABELS: Record<Mode, string> = {
 function platformKnowledge(settings: PlatformSettings): string {
   const fee = (settings.foundingFeePkr ?? settings.yearlyFeePkr).toLocaleString();
   return [
-    `Q: AW White Label Hub kya hai platform kya hai? A: ${PLATFORM_NAME} AW Tech Solutions ka seller platform hai. Sellers ko apne brand ka white-label dashboard milta hai, aur wo salon, clinic, restaurant jaise businesses ko AI calling agents aur website chatbots bechte hain. Platform hamara, brand seller ka, clients seller ke.`,
-    `Q: Seller kaise banun seller banna hai shuru kaise karun? A: Seller banna asaan hai: pehle demo dekhein, phir yearly platform account lein. Aapko branded dashboard, landing page aur client portal milta hai. Demo ke liye yahan apna naam aur number de dein ya WhatsApp karein.`,
-    `Q: Fee kitni hai price kitna hai yearly fee? A: Seller yearly fee PKR ${fee} hai${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, asal fee PKR ${settings.yearlyFeePkr.toLocaleString()})` : ''} — Afaq ke PKR 99,900/year se kam. Ek hi yearly charge hai, saal bhar unlimited agents aur clients. Phone number $${settings.phonePriceUsd}/month aur domain $${settings.domainPriceUsd}/month alag se hain jab asal calls shuru hongi.`,
-    `Q: Agent kya kya karta hai calling agent chatbot kya karta hai? A: Agent business ki calls answer karta hai, prices aur timings batata hai, booking leta hai aur website par chat karke leads lata hai. Client ko har call aur chat ki history apne portal mein milti hai.`,
-    `Q: Agent kaise banta hai chatbot kaise banayein builder? A: Agent do tareeqon se banta hai: guided chat builder mein step-by-step sawalon ke jawab dein, ya form mein greeting aur business knowledge likhein. Technical settings ki zaroorat nahi.`,
-    `Q: API keys kis ki hoti hain LLM voice kharcha? A: LLM aur voice ki API keys seller ki apni hoti hain — usage ka bill seedha seller ke provider account par aata hai. AW Tech free keys nahi deta, is liye seller ki cost uske apne control mein rehti hai.`,
-    `Q: Kis business ke liye hai niches? A: Jahan calls aur bookings se paisa banta hai: salons, dental aur healthcare clinics, restaurants, gyms, real estate, home services, e-commerce aur professional services.`,
-    `Q: Demo kaise milega demo chahiye? A: Demo ke liye yahan apna naam aur WhatsApp number de dein, Wasif khud rabta karke demo dikhayega. Ya seedha WhatsApp karein: wa.me/${SUPPORT_WHATSAPP}.`,
-    `Q: Kya phone calls asal mein chalti hain live call? A: Sach ye hai ke Phase 1 mein test-call simulation hai taake aap agent ka andaaz dekh saken. Asal phone calls Phase 2 mein telephony connect hone par chaleingi — hum jhoota live-call claim nahi karte.`,
-    `Q: Apni website se demo ban sakta hai URL demo? A: Website URL de kar auto-demo banana Phase 2 mein aayega. Abhi aap upar Salon, Clinic, Restaurant ya Gym demo mode chala kar agent ko receptionist ke roop mein test kar sakte hain.`,
+    `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
+    `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: first view a demo, then take a yearly platform account. You receive a branded dashboard, a landing page and a client portal. To arrange your demo, leave your name and number here or message us on WhatsApp.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is PKR ${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee PKR ${settings.yearlyFeePkr.toLocaleString()})` : ''} — lower than Afaq's PKR 99,900/year. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
+    `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
+    `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
+    `Q: Whose API keys are used LLM voice cost charges? A: The LLM and voice API keys belong to the seller — usage is billed directly to the seller's own provider account. AW Tech does not provide free keys, so the seller's costs stay fully under their own control.`,
+    `Q: Which businesses niches industries services location is this for? A: Any business where calls and bookings drive revenue: salons, dental and healthcare clinics, restaurants, gyms, real estate, home services, e-commerce and professional services. Sellers can offer agents to businesses in any city or location.`,
+    `Q: How can I get a demo trial preview? A: To arrange a demo, leave your name and WhatsApp number here and Wasif will contact you personally to walk you through it. You can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
+    `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls arrive in Phase 2, once telephony is connected — we do not make false live-call claims.`,
+    `Q: Can a demo be created from my website URL website demo? A: Creating an auto-demo from a website URL arrives in Phase 2. For now, try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
   ].join('\n');
 }
 
 const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; greeting: string; knowledge: string }> = {
   salon: {
     business: 'Demo Salon',
-    greeting: 'Assalam-o-Alaikum! Demo Salon mein khush amdeed. (Ye demo mode hai — asal salon ka agent aise hi jawab dega.) Price ya booking pooch kar test karein.',
+    greeting: 'Welcome to Demo Salon. (This is demo mode — a real salon agent would reply just like this.) Ask about prices or booking to try it.',
     knowledge: [
-      'Q: Haircut price kya hai? A: Haircut Rs. 800 se shuru hai, styling ke saath Rs. 1,200. (Demo prices)',
-      'Q: Bridal package? A: Bridal package Rs. 25,000 se shuru hai, trial makeup included hai. (Demo prices)',
-      'Q: Timings kya hain? A: Hum roz subah 11 baje se raat 9 baje tak khule hain.',
-      'Q: Facial price? A: HydraFacial Rs. 4,500 hai, cleanup Rs. 1,500. (Demo prices)',
+      'Q: What is the haircut price cost charges? A: Haircuts start at Rs. 800, or Rs. 1,200 with styling. (Demo prices)',
+      'Q: Bridal package price services? A: Bridal packages start at Rs. 25,000, including a makeup trial. (Demo prices)',
+      'Q: What are your timings hours opening times? A: We are open every day from 11 am to 9 pm.',
+      'Q: Facial price services treatments? A: HydraFacial is Rs. 4,500 and a cleanup is Rs. 1,500. (Demo prices)',
+      'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
   },
   clinic: {
     business: 'Demo Dental Clinic',
-    greeting: 'Assalam-o-Alaikum! Demo Dental Clinic mein khush amdeed. (Ye demo mode hai.) Appointment ya fees pooch kar test karein.',
+    greeting: 'Welcome to Demo Dental Clinic. (This is demo mode.) Ask about appointments or fees to try it.',
     knowledge: [
-      'Q: Consultation fee kya hai? A: Consultation fee Rs. 1,000 hai. (Demo prices)',
-      'Q: Timings? A: Clinic Monday se Saturday subah 10 se raat 10 tak khula hai.',
-      'Q: Root canal price? A: Root canal Rs. 12,000 se shuru hai. (Demo prices)',
+      'Q: What is the consultation fee price cost? A: The consultation fee is Rs. 1,000. (Demo prices)',
+      'Q: What are your timings hours opening times? A: The clinic is open Monday to Saturday, from 10 am to 10 pm.',
+      'Q: Root canal price cost charges? A: Root canal treatment starts at Rs. 12,000. (Demo prices)',
+      'Q: What services treatments do you offer? A: We offer consultations and root canal treatment, with more services confirmed by the clinic team. (Demo services)',
+      'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
   },
   restaurant: {
     business: 'Demo Restaurant',
-    greeting: 'Assalam-o-Alaikum! Demo Restaurant mein khush amdeed. (Ye demo mode hai.) Table booking ya menu pooch kar test karein.',
+    greeting: 'Welcome to Demo Restaurant. (This is demo mode.) Ask about table booking or the menu to try it.',
     knowledge: [
-      'Q: Table booking ho sakti hai? A: Ji bilkul, naam aur number de dein, table reserve kar dete hain.',
-      'Q: Menu prices kya hain khana? A: Chicken karahi Rs. 1,800, biryani Rs. 450, BBQ platter Rs. 2,500. (Demo prices)',
-      'Q: Timings? A: Hum roz dopahar 12 se raat 12 tak khule hain.',
-      'Q: Home delivery hai? A: Ji, 5 km ke andar home delivery hai, 45 minute lagte hain.',
+      'Q: Can I book a table reservation booking? A: Of course — please share your name and number and we will reserve your table.',
+      'Q: What are your menu prices food dishes services? A: Chicken karahi Rs. 1,800, biryani Rs. 450, BBQ platter Rs. 2,500. (Demo prices)',
+      'Q: What are your timings hours opening times? A: We are open every day from 12 noon to 12 midnight.',
+      'Q: Do you offer home delivery? A: Yes, home delivery is available within 5 km and takes about 45 minutes.',
+      'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
   },
   gym: {
     business: 'Demo Gym',
-    greeting: 'Assalam-o-Alaikum! Demo Gym mein khush amdeed. (Ye demo mode hai.) Membership ya trial pooch kar test karein.',
+    greeting: 'Welcome to Demo Gym. (This is demo mode.) Ask about membership or a trial to try it.',
     knowledge: [
-      'Q: Monthly fee kya hai membership? A: Monthly membership Rs. 5,000 hai, admission free hai. (Demo prices)',
-      'Q: Timings? A: Gym subah 6 se raat 11 tak khula hai, Sunday subah 8 se dopahar 2 tak.',
-      'Q: Trial milta hai? A: Ji, pehla din free trial hai — naam aur number de dein, trial book kar dete hain.',
+      'Q: What is the monthly fee membership price cost? A: Monthly membership is Rs. 5,000 with free admission. (Demo prices)',
+      'Q: What are your timings hours opening times? A: The gym is open from 6 am to 11 pm, and on Sundays from 8 am to 2 pm.',
+      'Q: Do you offer a trial demo? A: Yes, your first day is a free trial — please share your name and number and we will book your trial.',
+      'Q: What services facilities do you offer? A: Membership includes full gym access during opening hours, with a free first-day trial. (Demo services)',
+      'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
   },
 };
 
 const LEAD_INTENT = [
-  'demo', 'book', 'booking', 'appointment', 'order', 'contact', 'rabta',
-  'seller banna', 'shuru karna', 'trial', 'reserve',
+  'demo', 'book', 'booking', 'appointment', 'order', 'contact', 'trial', 'reserve',
+  'sign up', 'signup', 'register', 'join', 'get started', 'become a seller',
+  // Roman Urdu aliases (extra matching only; UI text stays English)
+  'rabta', 'seller banna', 'shuru karna',
 ];
 
-export default function LandingDemoAgent({ settings, onPlatformLead, open, setOpen, inline = false }: Props) {
+// Minimal Web Speech recognition typing (webkit-prefixed in Chromium).
+interface RecognitionResultLike {
+  isFinal: boolean;
+  0: { transcript: string };
+}
+interface RecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<RecognitionResultLike>;
+}
+interface RecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: RecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+type RecognitionCtor = new () => RecognitionLike;
+
+function getRecognitionCtor(): RecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: RecognitionCtor;
+    webkitSpeechRecognition?: RecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function SpeakerIcon({ on }: { on: boolean }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor" stroke="none" />
+      {on ? (
+        <>
+          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+          <path d="M18.4 5.6a9 9 0 0 1 0 12.8" />
+        </>
+      ) : (
+        <>
+          <path d="M16 9.5l5 5" />
+          <path d="M21 9.5l-5 5" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <path d="M12 18v3" />
+    </svg>
+  );
+}
+
+export default function LandingDemoAgent({
+  settings,
+  onPlatformLead,
+  open,
+  setOpen,
+  inline = false,
+  landingPanel = false,
+  soundOn = false,
+  onToggleSound,
+  onSpeakingChange,
+}: Props) {
   const [mode, setMode] = useState<Mode>('platform');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typedGreeting, setTypedGreeting] = useState('');
@@ -95,19 +186,142 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
   const [leadStage, setLeadStage] = useState<LeadStage>('idle');
   const [leadName, setLeadName] = useState('');
   const [leadDone, setLeadDone] = useState(false);
+  const [leadSubmitting, setLeadSubmitting] = useState(false);
   const [userCount, setUserCount] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [micAvailable] = useState(() => getRecognitionCtor() !== null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<RecognitionLike | null>(null);
+  const spokenCountRef = useRef(0);
+  const prevSoundRef = useRef(soundOn);
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
+
+  const cancelSpeech = useCallback(() => {
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    setSpeaking(false);
+    onSpeakingChange?.(false);
+  }, [onSpeakingChange]);
+
+  const speak = useCallback((text: string) => {
+    if (!soundOn) return;
+    try {
+      const synth = window.speechSynthesis;
+      if (!synth) return;
+      const clean = text
+        .replace(/wa\.me\/\S+/g, 'WhatsApp')
+        .replace(/https?:\/\/\S+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return;
+      synth.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      const voices = synth.getVoices();
+      const voice =
+        voices.find((v) => v.lang.toLowerCase() === 'en-gb')
+        ?? voices.find((v) => v.lang.toLowerCase().startsWith('en-us'))
+        ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+      if (voice) {
+        utter.voice = voice;
+        utter.lang = voice.lang;
+      } else {
+        utter.lang = 'en-US';
+      }
+      utter.rate = 1;
+      utter.pitch = 1.05;
+      utter.onstart = () => {
+        setSpeaking(true);
+        onSpeakingChange?.(true);
+      };
+      const done = () => {
+        setSpeaking(false);
+        onSpeakingChange?.(false);
+      };
+      utter.onend = done;
+      utter.onerror = done;
+      synth.speak(utter);
+    } catch { /* voice must never break text chat */ }
+  }, [soundOn, onSpeakingChange]);
+
+  // Warm the voice list; some browsers populate it asynchronously.
+  useEffect(() => {
+    try {
+      const synth = window.speechSynthesis;
+      if (!synth) return;
+      synth.getVoices();
+      const warm = () => { synth.getVoices(); };
+      synth.addEventListener?.('voiceschanged', warm);
+      return () => synth.removeEventListener?.('voiceschanged', warm);
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  // Speak each new agent reply while sound is on; stay silent (but in sync) while off.
+  useEffect(() => {
+    if (!soundOn) {
+      spokenCountRef.current = messages.length;
+      return;
+    }
+    for (let i = spokenCountRef.current; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m.role === 'agent') speak(m.text);
+    }
+    spokenCountRef.current = messages.length;
+  }, [messages, soundOn, speak]);
+
+  // Turning sound on mid-chat speaks the latest agent line once; turning it off silences Ava.
+  useEffect(() => {
+    const was = prevSoundRef.current;
+    prevSoundRef.current = soundOn;
+    if (soundOn && !was && open) {
+      const lastAgent = [...messages].reverse().find((m) => m.role === 'agent');
+      if (lastAgent) {
+        spokenCountRef.current = messages.length;
+        speak(lastAgent.text);
+      }
+    }
+    if (!soundOn && was) cancelSpeech();
+  }, [soundOn, open, messages, speak, cancelSpeech]);
+
+  const stopListening = useCallback(() => {
+    try { recognitionRef.current?.stop(); } catch { /* ignore */ }
+    recognitionRef.current = null;
+    setListening(false);
+  }, []);
+
+  // Closing the panel (or unmounting) stops voice in and out; text state is kept.
+  useEffect(() => {
+    if (!open) {
+      stopListening();
+      cancelSpeech();
+    }
+  }, [open, stopListening, cancelSpeech]);
+
+  useEffect(() => () => {
+    stopListening();
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+  }, [stopListening]);
+
+  // Focus the input as the panel opens so typing can start immediately.
+  useEffect(() => {
+    if (!open) return undefined;
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus({ preventScroll: true });
+    }, 380);
+    return () => window.clearTimeout(t);
+  }, [open]);
 
   // Agent pehle khud bolta hai: typing indicator, phir greeting type hoti hai.
   useEffect(() => {
     const visible = inline || open;
-    if (!visible || messages.length > 0 || typedGreeting) return;
+    if (!visible || messages.length > 0 || typedGreeting) return undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
       setMessages([{ role: 'agent', text: GREETING, at: new Date().toISOString() }]);
-      return;
+      return undefined;
     }
     setTyping(true);
     let i = 0;
@@ -140,7 +354,7 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
     setLeadStage('idle');
     const greeting =
       next === 'platform'
-        ? `Platform mode on hai. Seller model, fee ya agent ke baare mein kuch bhi poochein.`
+        ? `Platform mode is on. Ask me anything about the seller model, fees or the agent.`
         : BUSINESS_DEMOS[next].greeting;
     setMessages((m) => [...m, { role: 'agent', text: greeting, at: new Date().toISOString() }]);
   }
@@ -153,9 +367,10 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
     }, 600);
   }
 
-  function send(raw?: string) {
+  async function send(raw?: string) {
     const text = (raw ?? draft).trim();
     if (!text) return;
+    if (leadSubmitting) return;
     setDraft('');
     const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
     setMessages(withUser);
@@ -165,19 +380,44 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
     if (leadStage === 'askName') {
       setLeadName(text);
       setLeadStage('askPhone');
-      agentReply(withUser, `Shukriya ${text}! Ab apna WhatsApp number bata dein, Wasif demo ke liye rabta karega.`);
+      agentReply(withUser, `Thank you, ${text}! Please share your WhatsApp number, and Wasif will contact you about the demo.`);
       return;
     }
     if (leadStage === 'askPhone') {
       const digits = text.replace(/\D/g, '');
       if (digits.length < 7) {
-        agentReply(withUser, 'Ye number theek nahi lag raha. Apna mobile/WhatsApp number dobara likhein, masalan 0300-1234567.');
+        agentReply(withUser, 'That number does not look right. Please enter your mobile/WhatsApp number again, for example 0300-1234567.');
         return;
       }
-      onPlatformLead(leadName, text, `Landing demo agent (${MODE_LABELS[mode]} mode) se lead`);
-      setLeadStage('idle');
-      setLeadDone(true);
-      agentReply(withUser, `Ho gaya! Aapki maloomat Wasif tak pohanch gayi hain. Jaldi demo ke liye seedha WhatsApp bhi kar sakte hain: wa.me/${SUPPORT_WHATSAPP}`);
+      if (!isSupabaseConfigured || !supabase) {
+        // Demo mode (no Supabase env): local lead capture only, unchanged.
+        onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
+        setLeadStage('idle');
+        setLeadDone(true);
+        agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
+        return;
+      }
+      // Real mode: persist to Supabase first; success state only after insert.
+      setLeadSubmitting(true);
+      setTyping(true);
+      try {
+        const { error } = await supabase.from('platform_leads').insert({
+          name: leadName,
+          phone: text,
+          note: NOTE_LABELS[mode],
+          source: 'landing_demo',
+        });
+        if (error) throw error;
+        onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
+        setLeadStage('idle');
+        setLeadDone(true);
+        agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
+      } catch (err) {
+        console.error('Failed to save platform lead:', err);
+        agentReply(withUser, `Sorry, we could not save your details just now. Please try again, or message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP} and we will arrange your demo.`);
+      } finally {
+        setLeadSubmitting(false);
+      }
       return;
     }
 
@@ -188,8 +428,8 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
       agentReply(
         withUser,
         mode === 'platform'
-          ? 'Zaroor! Demo ke liye pehle apna naam bata dein.'
-          : `Zaroor! ${business} ki booking ke liye pehle apna naam bata dein. (Demo: ye lead seller tak jayegi.)`,
+          ? 'Of course! To arrange your demo, please share your name first.'
+          : `Of course! To book with ${business}, please share your name first. (Demo: this lead will go to the seller.)`,
       );
       return;
     }
@@ -200,33 +440,91 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
     // 3 exchanges ke baad demo offer (ek dafa).
     if (mode === 'platform' && count >= 3 && !leadDone) {
       setLeadStage('askName');
-      agentReply(withUser, `${reply}\n\nWaise, kya aapko live demo chahiye? Apna naam bata dein, main Wasif ko bhej deta hoon.`);
+      agentReply(withUser, `${reply}\n\nBy the way, would you like a live demo? Share your name and I will pass it to Wasif.`);
       return;
     }
     agentReply(withUser, reply);
   }
 
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  function startListening() {
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) return;
+    try {
+      cancelSpeech();
+      const rec = new Ctor();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.onresult = (event) => {
+        let interim = '';
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          if (result.isFinal) finalText += result[0].transcript;
+          else interim += result[0].transcript;
+        }
+        if (finalText.trim()) {
+          const text = finalText.trim();
+          setDraft(text);
+          setListening(false);
+          void sendRef.current(text);
+        } else if (interim) {
+          setDraft(interim);
+        }
+      };
+      rec.onerror = () => setListening(false);
+      rec.onend = () => setListening(false);
+      recognitionRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  }
+
   const chips =
     mode === 'platform'
-      ? ['Seller kaise banun?', 'Fee kitni hai?', 'Agent kya kya karta hai?', 'Demo chahiye']
-      : ['Prices bataein', 'Timings kya hain?', 'Booking karni hai'];
+      ? ['How do I become a seller?', 'What is the yearly fee?', 'What can the agent do?', 'I want a demo']
+      : ['Show me prices', 'What are your hours?', 'I want to book'];
 
-  if (!inline && !open) {
+  if (!inline && !landingPanel && !open) {
     return (
-      <button className="widget-fab" onClick={() => setOpen(true)} aria-label="Live demo agent kholein">
+      <button className="widget-fab" onClick={() => setOpen(true)} aria-label="Open live demo agent">
         Live Demo Agent
       </button>
     );
   }
 
   return (
-    <div className={`widget-box ${inline ? 'inline' : ''}`} role="dialog" aria-label={`${PLATFORM_NAME} live demo agent`}>
+    <div
+      className={`widget-box${inline ? ' inline' : ''}${landingPanel ? ' is-landing-panel' : ''}`}
+      role="dialog"
+      aria-label={`${PLATFORM_NAME} demo agent Ava`}
+    >
       <div className="widget-head">
         <div>
-          <strong>Live Demo Agent</strong>
-          <div className="widget-sub">{PLATFORM_NAME} · Demo — koi signup nahi chahiye</div>
+          <strong>Ava</strong>
+          <div className="widget-sub">{PLATFORM_NAME} · Demo — no signup needed</div>
         </div>
-        {!inline && <button className="widget-close" onClick={() => setOpen(false)} aria-label="Demo agent band karein">✕</button>}
+        <div className="widget-head-actions">
+          {onToggleSound && (
+            <button
+              type="button"
+              className={`voice-pill${speaking ? ' is-speaking' : ''}`}
+              onClick={onToggleSound}
+              aria-pressed={soundOn}
+              aria-label={soundOn ? 'Turn Ava voice off' : 'Turn Ava voice on'}
+              title={soundOn ? 'Voice on' : 'Voice off'}
+            >
+              <SpeakerIcon on={soundOn} />
+              <span>{soundOn ? 'Voice on' : 'Voice off'}</span>
+            </button>
+          )}
+          {!inline && <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close demo agent">✕</button>}
+        </div>
       </div>
       <div className="mode-tabs">
         {(Object.keys(MODE_LABELS) as Mode[]).map((m) => (
@@ -240,7 +538,7 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
         {typedGreeting && <div className="bubble agent">{typedGreeting}<span className="caret" aria-hidden="true" /></div>}
-        {typing && <div className="bubble agent typing">likh raha hai…</div>}
+        {typing && <div className="bubble agent typing">Typing…</div>}
       </div>
       <div className="chips">
         {chips.map((c) => (
@@ -248,17 +546,30 @@ export default function LandingDemoAgent({ settings, onPlatformLead, open, setOp
         ))}
       </div>
       <div className="widget-input">
+        {micAvailable && (
+          <button
+            type="button"
+            className={`mic-btn${listening ? ' listening' : ''}`}
+            onClick={() => (listening ? stopListening() : startListening())}
+            aria-pressed={listening}
+            aria-label={listening ? 'Stop listening' : 'Speak to Ava'}
+            title={listening ? 'Listening… tap to stop' : 'Speak to Ava'}
+          >
+            <MicIcon />
+          </button>
+        )}
         <input
+          ref={inputRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={leadStage === 'askName' ? 'Apna naam likhein…' : leadStage === 'askPhone' ? 'Apna WhatsApp number likhein…' : 'Apna sawal likhein…'}
-          aria-label="Demo agent se sawal"
+          placeholder={listening ? 'Listening… speak now' : leadStage === 'askName' ? 'Enter your name…' : leadStage === 'askPhone' ? 'Enter your WhatsApp number…' : 'Ask a question…'}
+          aria-label="Ask the demo agent a question"
         />
-        <button onClick={() => send()}>Bhejein</button>
+        <button type="button" className="send-btn" onClick={() => send()}>Send</button>
       </div>
       <a className="wa-cta" href={`https://wa.me/${SUPPORT_WHATSAPP}`} target="_blank" rel="noreferrer">
-        WhatsApp par seedha baat karein
+        Chat with us directly on WhatsApp
       </a>
     </div>
   );

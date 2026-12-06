@@ -8,10 +8,13 @@ interface Props {
   accent: string;
   onBack: () => void;
   onToggleAgent: (agentId: string) => void;
-  onSupportSend: (clientId: string, text: string) => void;
+  onSupportSend: (clientId: string, text: string) => Promise<boolean>;
+  toggleError?: string;
+  backLabel?: string;
+  onSignOut?: () => void;
 }
 
-export default function ClientPortal({ client, agent, state, accent, onBack, onToggleAgent, onSupportSend }: Props) {
+export default function ClientPortal({ client, agent, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut }: Props) {
   const chats = state.chats[client.id] ?? [];
   const calls = state.calls.filter((c) => c.clientId === client.id);
   const leads = state.leads.filter((l) => l.clientId === client.id);
@@ -22,63 +25,38 @@ export default function ClientPortal({ client, agent, state, accent, onBack, onT
 
   return (
     <div className="portal">
-      <button className="btn ghost" onClick={onBack}>← Seller dashboard</button>
+      <div className="row-actions">
+        <button className="btn ghost" onClick={onBack}>{backLabel ?? '← Seller dashboard'}</button>
+        {onSignOut && <button className="btn ghost" onClick={onSignOut}>Sign out</button>}
+      </div>
       <h1>{client.businessName}</h1>
-      <p className="muted">Client portal — business owner ko ye nazar aata hai. {client.city} · {client.phone}</p>
+      <p className="muted">{client.city} · {client.phone}</p>
 
-      <div className="grid3">
-        <div className="card kpi">
-          <span className="kpi-num">{agent ? (agent.status === 'active' ? 'ON' : agent.status === 'paused' ? 'Paused' : 'Draft') : '—'}</span>
-          <span>Agent status {agent ? `(${agent.name})` : '(agent nahi bana)'}</span>
-          {agent && (
+      <div className="card wide">
+        <h2>Your AI agent</h2>
+        {agent ? (
+          <>
+            <p>
+              <strong>{agent.name}</strong> · {agent.status === 'active' ? 'ON' : agent.status === 'paused' ? 'Paused' : 'Draft'}
+            </p>
+            <p className="muted">Chats (from widget): {agent.chatsCount} · Test calls: {agent.callsCount}</p>
             <button className="btn small" onClick={() => onToggleAgent(agent.id)}>
-              {agent.active ? 'Agent band karein' : 'Agent chalu karein'}
+              {agent.active ? 'Turn agent off' : 'Turn agent on'}
             </button>
-          )}
-        </div>
-        <div className="card kpi">
-          <span className="kpi-num">{agent ? agent.chatsCount : chatCount}</span>
-          <span>Chats (widget se)</span>
-        </div>
-        <div className="card kpi">
-          <span className="kpi-num">{agent ? agent.callsCount : calls.length}</span>
-          <span>Test calls</span>
-        </div>
-      </div>
-
-      <div className="card wide">
-        <h2>Chat history</h2>
-        {chats.length === 0 ? (
-          <p className="muted">Abhi koi chat nahi. Seller dashboard se "Widget demo" khol kar chat karein, history yahan aayegi.</p>
+            {toggleError && <p className="err">{toggleError}</p>}
+          </>
         ) : (
-          <div className="transcript">
-            {chats.map((m, i) => (
-              <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
-            ))}
-          </div>
+          <>
+            <p className="muted">No agent created yet. Your seller will set one up for you.</p>
+            <p className="muted">Chats (from widget): {chatCount} · Test calls: {calls.length}</p>
+          </>
         )}
       </div>
 
       <div className="card wide">
-        <h2>Calls</h2>
-        {calls.length === 0 ? (
-          <p className="muted">Abhi koi call nahi. Asal calls Phase 2 mein telephony ke baad yahan aayengi.</p>
-        ) : (
-          <ul className="list">
-            {calls.map((c) => (
-              <li key={c.id}>
-                <strong>{c.caller}</strong> · {c.at} · {c.durationSec}s {c.demo && <span className="tag">Demo</span>}
-                <div className="muted">{c.summary}</div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <div className="card wide">
-        <h2>Leads (chat se aayi hui)</h2>
+        <h2>Leads</h2>
         {leads.length === 0 ? (
-          <p className="muted">Abhi koi lead nahi. Widget demo mein booking maang kar test karein — lead yahan aayegi.</p>
+          <p className="muted">No leads yet. When a visitor books through your chat widget, the lead will appear here.</p>
         ) : (
           <ul className="list">
             {leads.map((l) => (
@@ -97,36 +75,35 @@ export default function ClientPortal({ client, agent, state, accent, onBack, onT
       </div>
 
       <div className="card wide">
-        <h2>Seller ko support message bhejein</h2>
+        <h2>Support</h2>
+        <p className="muted">Message your seller here.</p>
         <div className="transcript">
-          {support.length === 0 && <p className="muted">Abhi koi message nahi.</p>}
+          {support.length === 0 && <p className="muted">No messages yet.</p>}
           {support.map((s) => (
             <div key={s.id} className={`bubble ${s.from === 'client' ? 'user' : 'agent'}`}>
-              <strong>{s.from === 'client' ? 'Aap' : 'Seller'}:</strong> {s.text}
+              <strong>{s.from === 'client' ? 'You' : 'Seller'}:</strong> {s.text}
               <div className="muted small">{s.at}</div>
             </div>
           ))}
         </div>
         <form
           className="widget-input inline"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             if (!supportDraft.trim()) return;
-            onSupportSend(client.id, supportDraft.trim());
+            const ok = await onSupportSend(client.id, supportDraft.trim());
+            if (!ok) {
+              setSupportMsg('Message could not be sent. Please try again.');
+              return;
+            }
             setSupportDraft('');
-            setSupportMsg('Message seller ko bhej diya gaya. Seller dashboard ke Support tab mein nazar aayega.');
+            setSupportMsg('Message sent to your seller. It will appear in the Support tab of the seller dashboard.');
           }}
         >
-          <input value={supportDraft} onChange={(e) => setSupportDraft(e.target.value)} placeholder="Masalan: agent ki timing change karni hai…" aria-label="Support message" />
-          <button type="submit">Bhejein</button>
+          <input value={supportDraft} onChange={(e) => setSupportDraft(e.target.value)} placeholder="e.g. I would like to change the agent's hours…" aria-label="Support message" />
+          <button type="submit">Send</button>
         </form>
         {supportMsg && <p className="ok">{supportMsg}</p>}
-      </div>
-
-      <div className="card wide">
-        <h2>Usage aur billing</h2>
-        <p>Monthly plan (seller ne set kiya): <strong>Rs. {client.monthlyPrice.toLocaleString()}</strong></p>
-        <p className="muted">AI usage seller ki apni API keys se bill hota hai. Asal usage numbers Phase 2 mein provider se aayenge.</p>
       </div>
     </div>
   );

@@ -1,0 +1,807 @@
+// Real-mode data access (Supabase). Used by Dashboard/AgentStudio when
+// VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY are present. RLS scopes every
+// query to the signed-in seller via my_seller_id(); seller_id is also set
+// explicitly on writes so rows always belong to the current seller.
+// Demo mode never imports results from here into the UI — Dashboard only
+// calls these functions when dataMode === 'supabase'.
+
+import { supabase } from './supabase';
+import { PLATFORM_NAME } from './config';
+import {
+  DEFAULT_DATA_FIELDS,
+  DEFAULT_WIDGET,
+  type Agent,
+  type AgentStatus,
+  type AgentType,
+  type AppState,
+  type Brand,
+  type BusinessType,
+  type Client,
+  type DataField,
+  type KnowledgeSource,
+  type Lead,
+  type PaymentRecord,
+  type PlatformSettings,
+  type Prospect,
+  type ProspectStatus,
+  type SupportMessage,
+  type VoiceProvider,
+  type WidgetIcon,
+  type WidgetSettings,
+  type WidgetSize,
+} from './types';
+
+export interface KnowledgeEntryRecord {
+  id: string;
+  agentId: string;
+  question: string;
+  answer: string;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  clientId: string;
+  kind: 'seller_platform' | 'client_agent';
+  amountPkr: number;
+  periodStart: string;
+  periodEnd: string;
+  status: 'active' | 'expired' | 'cancelled';
+}
+
+export function newUuid(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  // Fallback UUID v4 shape for older browsers.
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function requireSupabase() {
+  if (!supabase) throw new Error('Supabase is not configured. Please set the Supabase environment variables and reload.');
+  return supabase;
+}
+
+function fail(error: { message: string } | null): void {
+  if (error) throw new Error(error.message);
+}
+
+let cachedSellerId: string | null = null;
+
+export async function getSellerId(): Promise<string> {
+  const sb = requireSupabase();
+  if (cachedSellerId) return cachedSellerId;
+  const first = await sb.rpc('my_seller_id');
+  fail(first.error);
+  let id = (first.data as string | null) ?? null;
+  if (!id) {
+    // First-login claim: link a pre-created seller row (by email) to this login.
+    const claim = await sb.rpc('claim_seller_profile');
+    if (!claim.error && claim.data) id = claim.data as string;
+  }
+  if (!id) {
+    throw new Error('No active seller account was found for this login. Please contact the platform owner to activate your seller account.');
+  }
+  cachedSellerId = id;
+  return id;
+}
+
+function formatAt(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso.slice(0, 16).replace('T', ' ') : d.toLocaleString('en-GB');
+}
+
+function dateOnly(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+// ---------- Row shapes (subset of columns the seller UI uses) ----------
+
+interface ClientRow {
+  id: string;
+  business_name: string;
+  business_type: string;
+  phone: string;
+  city: string | null;
+  monthly_price_pkr: number;
+  // DELTA #3d contact details (nullable; seller-collected).
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  created_at: string;
+}
+
+interface AgentRow {
+  id: string;
+  client_id: string;
+  name: string;
+  greeting: string;
+  voice: string;
+  active: boolean;
+  industry: string;
+  agent_type: string;
+  status: string;
+  voice_goal: string;
+  chatbot_goal: string;
+  first_message: string;
+  system_prompt: string;
+  personality_default: boolean;
+  timezone: string;
+  language: string;
+  llm_model: string;
+  responsiveness: number;
+  voice_provider: string;
+  voice_name: string;
+  data_fields: unknown;
+  widget_settings: unknown;
+  calls_count: number;
+  chats_count: number;
+}
+
+interface KnowledgeRow {
+  id: string;
+  agent_id: string;
+  question: string;
+  answer: string;
+}
+
+interface SourceRow {
+  id: string;
+  agent_id: string;
+  kind: string;
+  title: string;
+  content: string;
+  url: string | null;
+  enabled: boolean;
+}
+
+interface ProspectRow {
+  id: string;
+  business_name: string;
+  email: string;
+  industry: string;
+  test_agent_id: string | null;
+  status: string;
+  created_at: string;
+}
+
+interface LeadRow {
+  id: string;
+  client_id: string;
+  agent_id: string | null;
+  name: string;
+  phone: string;
+  note: string | null;
+  collected_data: unknown;
+  created_at: string;
+}
+
+interface SupportRow {
+  id: string;
+  client_id: string;
+  sender: string;
+  body: string;
+  created_at: string;
+}
+
+interface InvoiceRow {
+  id: string;
+  client_id: string | null;
+  amount_pkr: number;
+  method: string | null;
+  status: string;
+  created_at: string;
+}
+
+interface SubscriptionRow {
+  id: string;
+  client_id: string | null;
+  kind: string;
+  amount_pkr: number;
+  period_start: string;
+  period_end: string;
+  status: string;
+}
+
+// ---------- Mappers ----------
+
+function clientFromRow(r: ClientRow): Client {
+  return {
+    id: r.id,
+    businessName: r.business_name,
+    type: (['salon', 'clinic', 'restaurant', 'gym', 'other'].includes(r.business_type) ? r.business_type : 'other') as BusinessType,
+    phone: r.phone,
+    city: r.city || '—',
+    monthlyPrice: r.monthly_price_pkr ?? 0,
+    contactName: r.contact_name || undefined,
+    contactEmail: r.contact_email || undefined,
+    contactPhone: r.contact_phone || undefined,
+    demo: false,
+    createdAt: dateOnly(r.created_at),
+  };
+}
+
+function parseDataFields(raw: unknown): DataField[] {
+  if (!Array.isArray(raw) || raw.length === 0) return structuredClone(DEFAULT_DATA_FIELDS);
+  const fields: DataField[] = [];
+  for (const item of raw) {
+    if (item && typeof item === 'object') {
+      const o = item as Record<string, unknown>;
+      if (typeof o.key === 'string' && typeof o.label === 'string') {
+        fields.push({ key: o.key, label: o.label, enabled: o.enabled !== false, custom: o.custom === true });
+      }
+    }
+  }
+  return fields.length ? fields : structuredClone(DEFAULT_DATA_FIELDS);
+}
+
+function parseWidget(raw: unknown): WidgetSettings {
+  const base = structuredClone(DEFAULT_WIDGET);
+  if (!raw || typeof raw !== 'object') return base;
+  const o = raw as Record<string, unknown>;
+  return {
+    size: (['compact', 'normal', 'large'].includes(String(o.size)) ? o.size : base.size) as WidgetSize,
+    icon: (['dots', 'stack', 'bubbles', 'phone'].includes(String(o.icon)) ? o.icon : base.icon) as WidgetIcon,
+    avatarUrl: typeof o.avatarUrl === 'string' ? o.avatarUrl : '',
+    shade: typeof o.shade === 'string' ? o.shade : base.shade,
+  };
+}
+
+function agentFromRow(r: AgentRow, knowledge: string): Agent {
+  const status = (['draft', 'active', 'paused'].includes(r.status) ? r.status : 'draft') as AgentStatus;
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    name: r.name,
+    greeting: r.greeting,
+    knowledge,
+    voice: r.voice,
+    // Raw API keys are never stored in the database (only has_* flags).
+    llmKey: '',
+    voiceKey: '',
+    active: status === 'active',
+    demo: false,
+    industry: r.industry || 'Other',
+    agentType: (['voice', 'chat', 'both'].includes(r.agent_type) ? r.agent_type : 'both') as AgentType,
+    status,
+    voiceGoal: r.voice_goal ?? '',
+    chatbotGoal: r.chatbot_goal ?? '',
+    firstMessage: r.first_message || r.greeting,
+    systemPrompt: r.system_prompt ?? '',
+    personalityDefault: r.personality_default !== false,
+    timezone: r.timezone || 'Asia/Karachi',
+    language: r.language || 'English+Urdu mix',
+    llmModel: r.llm_model || 'GPT-4.1 (recommended)',
+    responsiveness: r.responsiveness ?? 50,
+    voiceProvider: (r.voice_provider === 'ElevenLabs' ? 'ElevenLabs' : 'OpenAI') as VoiceProvider,
+    voiceName: r.voice_name || 'Alloy',
+    dataFields: parseDataFields(r.data_fields),
+    widget: parseWidget(r.widget_settings),
+    callsCount: r.calls_count ?? 0,
+    chatsCount: r.chats_count ?? 0,
+  };
+}
+
+function agentEditableFields(a: Agent) {
+  return {
+    name: a.name,
+    greeting: a.firstMessage || a.greeting,
+    voice: `${a.voiceProvider} — ${a.voiceName}`,
+    active: a.status === 'active',
+    has_llm_key: Boolean(a.llmKey),
+    has_voice_key: Boolean(a.voiceKey),
+    industry: a.industry,
+    agent_type: a.agentType,
+    status: a.status,
+    voice_goal: a.voiceGoal,
+    chatbot_goal: a.chatbotGoal,
+    first_message: a.firstMessage,
+    system_prompt: a.systemPrompt,
+    personality_default: a.personalityDefault,
+    timezone: a.timezone,
+    language: a.language,
+    llm_model: a.llmModel,
+    responsiveness: a.responsiveness,
+    voice_provider: a.voiceProvider,
+    voice_name: a.voiceName,
+    data_fields: a.dataFields,
+    widget_settings: a.widget,
+  };
+}
+
+export function parseKnowledgeText(text: string): { question: string; answer: string }[] {
+  const entries: { question: string; answer: string }[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const qa = line.match(/^Q:\s*(.+?)\s*A:\s*(.+)$/i);
+    if (qa) entries.push({ question: qa[1], answer: qa[2] });
+    else entries.push({ question: '', answer: line });
+  }
+  return entries;
+}
+
+function knowledgeTextFromRows(rows: KnowledgeRow[]): string {
+  return rows.map((r) => (r.question ? `Q: ${r.question} A: ${r.answer}` : r.answer)).join('\n');
+}
+
+// ---------- Clients ----------
+
+export async function listClients(): Promise<Client[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('clients').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as ClientRow[]).map(clientFromRow);
+}
+
+export async function createClient(client: Client): Promise<Client> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('clients')
+    .upsert({
+      id: client.id,
+      seller_id: sellerId,
+      business_name: client.businessName,
+      business_type: client.type,
+      phone: client.phone,
+      city: client.city === '—' ? null : client.city,
+      monthly_price_pkr: client.monthlyPrice,
+      contact_name: client.contactName?.trim() || null,
+      contact_email: client.contactEmail?.trim() || null,
+      contact_phone: client.contactPhone?.trim() || null,
+    })
+    .select()
+    .single();
+  fail(error);
+  return clientFromRow(data as ClientRow);
+}
+
+export async function updateClientPrice(clientId: string, price: number): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('clients').update({ monthly_price_pkr: price }).eq('id', clientId);
+  fail(error);
+}
+
+// Partial client update for the Clients edit form. Contact fields map to
+// the DELTA #3d columns; an empty string clears the stored value (null).
+export async function updateClient(
+  clientId: string,
+  patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>,
+): Promise<void> {
+  const sb = requireSupabase();
+  const row: Record<string, unknown> = {};
+  if (patch.businessName !== undefined) row.business_name = patch.businessName;
+  if (patch.type !== undefined) row.business_type = patch.type;
+  if (patch.phone !== undefined) row.phone = patch.phone;
+  if (patch.city !== undefined) row.city = patch.city === '—' || patch.city === '' ? null : patch.city;
+  if (patch.monthlyPrice !== undefined) row.monthly_price_pkr = patch.monthlyPrice;
+  if (patch.contactName !== undefined) row.contact_name = patch.contactName.trim() || null;
+  if (patch.contactEmail !== undefined) row.contact_email = patch.contactEmail.trim() || null;
+  if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone.trim() || null;
+  if (Object.keys(row).length === 0) return;
+  const { error } = await sb.from('clients').update(row).eq('id', clientId);
+  fail(error);
+}
+
+// ---------- Agents + knowledge ----------
+
+export async function listKnowledge(agentId: string): Promise<KnowledgeEntryRecord[]> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.from('agent_knowledge').select('*').eq('agent_id', agentId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as KnowledgeRow[]).map((r) => ({ id: r.id, agentId: r.agent_id, question: r.question, answer: r.answer }));
+}
+
+// Replaces the agent's knowledge rows with the parsed Q/A lines from the
+// Studio knowledge text (plain fact lines are stored with an empty question).
+// New rows are inserted before old rows are removed, so a failed save
+// cannot wipe the existing knowledge.
+export async function upsertKnowledge(agentId: string, clientId: string, knowledgeText: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const existing = await sb.from('agent_knowledge').select('id').eq('agent_id', agentId);
+  fail(existing.error);
+  const oldIds = (existing.data as { id: string }[]).map((r) => r.id);
+  const entries = parseKnowledgeText(knowledgeText);
+  if (entries.length > 0) {
+    const ins = await sb.from('agent_knowledge').insert(
+      entries.map((e) => ({ agent_id: agentId, seller_id: sellerId, client_id: clientId, question: e.question, answer: e.answer })),
+    );
+    fail(ins.error);
+  }
+  if (oldIds.length > 0) {
+    const del = await sb.from('agent_knowledge').delete().in('id', oldIds);
+    fail(del.error);
+  }
+}
+
+export async function listAgents(): Promise<Agent[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const agentsRes = await sb.from('agents').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(agentsRes.error);
+  const knowledgeRes = await sb.from('agent_knowledge').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(knowledgeRes.error);
+  const byAgent = new Map<string, KnowledgeRow[]>();
+  for (const row of knowledgeRes.data as KnowledgeRow[]) {
+    const list = byAgent.get(row.agent_id) ?? [];
+    list.push(row);
+    byAgent.set(row.agent_id, list);
+  }
+  return (agentsRes.data as AgentRow[]).map((r) => agentFromRow(r, knowledgeTextFromRows(byAgent.get(r.id) ?? [])));
+}
+
+export async function createAgent(agent: Agent): Promise<Agent> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('agents')
+    .insert({
+      id: agent.id,
+      seller_id: sellerId,
+      client_id: agent.clientId,
+      ...agentEditableFields(agent),
+      calls_count: agent.callsCount ?? 0,
+      chats_count: agent.chatsCount ?? 0,
+    })
+    .select()
+    .single();
+  fail(error);
+  await upsertKnowledge(agent.id, agent.clientId, agent.knowledge);
+  return agentFromRow(data as AgentRow, agent.knowledge);
+}
+
+export async function updateAgent(agent: Agent): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  // An empty key field means "not re-entered this session", not "remove the
+  // key" — preserve the saved-key flags instead of overwriting them.
+  const fields: Record<string, unknown> = { ...agentEditableFields(agent) };
+  if (!agent.llmKey) delete fields.has_llm_key;
+  if (!agent.voiceKey) delete fields.has_voice_key;
+  const upd = await sb.from('agents').update(fields).eq('id', agent.id).select('id');
+  fail(upd.error);
+  if (!upd.data || upd.data.length === 0) {
+    // Row not present yet (for example a save raced the create) — insert it.
+    const ins = await sb.from('agents').insert({
+      id: agent.id,
+      seller_id: sellerId,
+      client_id: agent.clientId,
+      ...agentEditableFields(agent),
+      calls_count: agent.callsCount ?? 0,
+      chats_count: agent.chatsCount ?? 0,
+    });
+    fail(ins.error);
+  }
+  await upsertKnowledge(agent.id, agent.clientId, agent.knowledge);
+}
+
+export async function updateAgentStatus(agentId: string, status: AgentStatus): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('agents').update({ status, active: status === 'active' }).eq('id', agentId);
+  fail(error);
+}
+
+// ---------- Knowledge sources ----------
+
+export async function listSources(): Promise<KnowledgeSource[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('knowledge_sources').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as SourceRow[]).map((r) => ({
+    id: r.id,
+    agentId: r.agent_id,
+    kind: (['text', 'url', 'file'].includes(r.kind) ? r.kind : 'text') as KnowledgeSource['kind'],
+    title: r.title,
+    content: r.content ?? '',
+    url: r.url ?? '',
+    enabled: r.enabled !== false,
+    demo: false,
+  }));
+}
+
+export async function upsertSource(source: KnowledgeSource): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('knowledge_sources').upsert({
+    id: source.id,
+    agent_id: source.agentId,
+    seller_id: sellerId,
+    kind: source.kind,
+    title: source.title,
+    content: source.content,
+    url: source.url || null,
+    enabled: source.enabled,
+  });
+  fail(error);
+}
+
+export async function deleteSource(sourceId: string): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('knowledge_sources').delete().eq('id', sourceId);
+  fail(error);
+}
+
+// ---------- Prospects ----------
+
+function prospectFromRow(r: ProspectRow): Prospect {
+  return {
+    id: r.id,
+    businessName: r.business_name,
+    email: r.email,
+    industry: r.industry || 'Other',
+    testAgentId: r.test_agent_id ?? '',
+    status: (['New', 'Demo Sent', 'Replied', 'Closed', 'Lost'].includes(r.status) ? r.status : 'New') as ProspectStatus,
+    demo: false,
+    createdAt: dateOnly(r.created_at),
+  };
+}
+
+export async function listProspects(): Promise<Prospect[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('prospects').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as ProspectRow[]).map(prospectFromRow);
+}
+
+export async function createProspect(prospect: Prospect): Promise<Prospect> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('prospects')
+    .upsert({
+      id: prospect.id,
+      seller_id: sellerId,
+      business_name: prospect.businessName,
+      email: prospect.email,
+      industry: prospect.industry,
+      test_agent_id: prospect.testAgentId || null,
+      status: prospect.status,
+    })
+    .select()
+    .single();
+  fail(error);
+  return prospectFromRow(data as ProspectRow);
+}
+
+export async function updateProspect(prospectId: string, patch: Partial<Prospect>): Promise<void> {
+  const sb = requireSupabase();
+  const row: Record<string, unknown> = {};
+  if (patch.businessName !== undefined) row.business_name = patch.businessName;
+  if (patch.email !== undefined) row.email = patch.email;
+  if (patch.industry !== undefined) row.industry = patch.industry;
+  if (patch.testAgentId !== undefined) row.test_agent_id = patch.testAgentId || null;
+  if (patch.status !== undefined) row.status = patch.status;
+  if (Object.keys(row).length === 0) return;
+  const { error } = await sb.from('prospects').update(row).eq('id', prospectId);
+  fail(error);
+}
+
+// ---------- Leads ----------
+
+export async function listLeads(): Promise<Lead[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('leads').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as LeadRow[]).map((r) => {
+    const collected: Record<string, string> = {};
+    if (r.collected_data && typeof r.collected_data === 'object') {
+      for (const [k, v] of Object.entries(r.collected_data as Record<string, unknown>)) {
+        collected[k] = v === null || v === undefined ? '' : String(v);
+      }
+    }
+    return {
+      id: r.id,
+      clientId: r.client_id,
+      agentId: r.agent_id ?? undefined,
+      name: r.name,
+      phone: r.phone,
+      note: r.note ?? '',
+      collectedData: collected,
+      at: formatAt(r.created_at),
+      demo: false,
+    };
+  });
+}
+
+// ---------- Support ----------
+
+export async function listSupport(): Promise<SupportMessage[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('support_messages').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as SupportRow[]).map((r) => ({
+    id: r.id,
+    clientId: r.client_id,
+    from: r.sender === 'seller' ? 'seller' : 'client',
+    text: r.body,
+    at: formatAt(r.created_at),
+  }));
+}
+
+export async function replySupport(clientId: string, text: string): Promise<SupportMessage> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('support_messages')
+    .insert({ seller_id: sellerId, client_id: clientId, sender: 'seller', body: text })
+    .select()
+    .single();
+  fail(error);
+  const r = data as SupportRow;
+  return { id: r.id, clientId: r.client_id, from: 'seller', text: r.body, at: formatAt(r.created_at) };
+}
+
+// ---------- Branding + settings ----------
+
+const MONO_SHADES = ['#111111', '#3f3f46', '#6b7280'];
+
+export async function getBranding(): Promise<Brand> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('seller_branding').select('*').eq('seller_id', sellerId).maybeSingle();
+  fail(error);
+  if (!data) return { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' };
+  const row = data as { brand_name: string; accent_color: string; logo_url: string | null };
+  return {
+    name: row.brand_name || PLATFORM_NAME,
+    accent: MONO_SHADES.includes(row.accent_color) ? row.accent_color : '#111111',
+    logoUrl: row.logo_url ?? '',
+  };
+}
+
+export async function saveBranding(brand: Brand): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('seller_branding').upsert({
+    seller_id: sellerId,
+    brand_name: brand.name,
+    accent_color: brand.accent,
+    logo_url: brand.logoUrl || null,
+    updated_at: new Date().toISOString(),
+  });
+  fail(error);
+}
+
+export async function getPlatformSettings(): Promise<PlatformSettings> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.from('platform_settings').select('*').eq('id', 1).single();
+  fail(error);
+  const r = data as {
+    yearly_fee_pkr: number;
+    founding_fee_pkr: number | null;
+    founding_label: string;
+    phone_price_usd: number | string;
+    domain_price_usd: number | string;
+    bank_name: string | null;
+    account_title: string | null;
+    iban: string | null;
+    jazzcash: string | null;
+    easypaisa: string | null;
+    support_email: string | null;
+  };
+  return {
+    yearlyFeePkr: r.yearly_fee_pkr,
+    foundingFeePkr: r.founding_fee_pkr,
+    foundingLabel: r.founding_label || 'Founding seller offer',
+    phonePriceUsd: Number(r.phone_price_usd),
+    domainPriceUsd: Number(r.domain_price_usd),
+    bankName: r.bank_name ?? null,
+    accountTitle: r.account_title ?? null,
+    iban: r.iban ?? null,
+    jazzcash: r.jazzcash ?? null,
+    easypaisa: r.easypaisa ?? null,
+    supportEmail: r.support_email ?? null,
+  };
+}
+
+// ---------- Invoices + subscriptions (Client Billing / Payments) ----------
+
+function invoiceMethodToUi(m: string | null): PaymentRecord['method'] {
+  if (m === 'jazzcash') return 'JazzCash';
+  if (m === 'bank') return 'Bank';
+  if (m === 'cash') return 'Cash';
+  return 'Other';
+}
+
+function invoiceMethodToDb(m: PaymentRecord['method']): string | null {
+  if (m === 'JazzCash') return 'jazzcash';
+  if (m === 'Bank') return 'bank';
+  if (m === 'Cash') return 'cash';
+  return null;
+}
+
+export async function listInvoices(): Promise<PaymentRecord[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('invoices').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  // The invoices table has no label column, so the label is derived from the
+  // invoice date. The seller-entered label is kept in the UI until reload.
+  return (data as InvoiceRow[]).map((r) => ({
+    id: r.id,
+    clientId: r.client_id ?? '',
+    label: `Invoice — ${dateOnly(r.created_at)}`,
+    amount: r.amount_pkr ?? 0,
+    method: invoiceMethodToUi(r.method),
+    status: r.status === 'paid' ? 'Paid' : 'Pending',
+    at: dateOnly(r.created_at),
+    demo: false,
+  }));
+}
+
+export async function createInvoice(record: PaymentRecord): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('invoices').upsert({
+    id: record.id,
+    seller_id: sellerId,
+    client_id: record.clientId || null,
+    amount_pkr: record.amount,
+    method: invoiceMethodToDb(record.method),
+    status: record.status === 'Paid' ? 'paid' : 'pending',
+  });
+  fail(error);
+}
+
+export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('subscriptions').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as SubscriptionRow[]).map((r) => ({
+    id: r.id,
+    clientId: r.client_id ?? '',
+    kind: r.kind === 'seller_platform' ? 'seller_platform' : 'client_agent',
+    amountPkr: r.amount_pkr ?? 0,
+    periodStart: r.period_start,
+    periodEnd: r.period_end,
+    status: (['active', 'expired', 'cancelled'].includes(r.status) ? r.status : 'active') as SubscriptionRecord['status'],
+  }));
+}
+
+// ---------- Aggregate load for the seller workspace ----------
+
+export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {
+  await getSellerId();
+  const [clients, agents, knowledgeSources, prospects, leads, support, payments, brand, settings, subscriptions] = await Promise.all([
+    listClients(),
+    listAgents(),
+    listSources(),
+    listProspects(),
+    listLeads(),
+    listSupport(),
+    listInvoices(),
+    getBranding(),
+    getPlatformSettings(),
+    listSubscriptions(),
+  ]);
+  return {
+    state: {
+      brand,
+      settings,
+      sellers: [],
+      platformLeads: [],
+      promoCodes: [],
+      paymentRequests: [],
+      clients,
+      agents,
+      knowledgeSources,
+      prospects,
+      payments,
+      chats: {},
+      calls: [],
+      leads,
+      support,
+    },
+    subscriptions,
+  };
+}
