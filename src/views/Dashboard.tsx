@@ -23,6 +23,7 @@ import {
   type SubscriptionRecord,
 } from '../lib/data';
 import AgentStudio, { copyText, testLinkFor } from '../components/AgentStudio';
+import Dialer from '../components/Dialer';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 
 interface Props {
@@ -50,30 +51,24 @@ interface Props {
   onOpenLanding: () => void;
   onLogout: () => void;
   dataMode: string;
+  sellerName?: string;
+  sellerEmail?: string;
 }
 
 type Tab =
   | 'home' | 'overview' | 'agents' | 'numbers' | 'prospects'
   | 'clients' | 'landing' | 'calendar' | 'leads'
-  | 'payments' | 'billing' | 'videos' | 'support';
+  | 'payments' | 'billing' | 'videos' | 'support' | 'settings';
 
-const PRIMARY_NAV: { tab: Tab; label: string }[] = [
-  { tab: 'home', label: 'Home' },
-  { tab: 'agents', label: 'AI Agents' },
-  { tab: 'clients', label: 'Clients' },
-  { tab: 'leads', label: 'Leads' },
-  { tab: 'prospects', label: 'Prospects' },
-];
-
-const MORE_NAV: { tab: Tab; label: string }[] = [
-  { tab: 'overview', label: 'Advanced Dashboard' },
-  { tab: 'calendar', label: 'Calendar' },
-  { tab: 'payments', label: 'Payments' },
-  { tab: 'billing', label: 'Client Billing' },
-  { tab: 'landing', label: 'Landing Page' },
-  { tab: 'numbers', label: 'Phone Numbers' },
-  { tab: 'videos', label: 'Help Videos' },
-  { tab: 'support', label: 'Support' },
+// Afaq-style grouped sidebar: Dashboard; BUILD / MANAGE / FINANCE / HELP.
+// Leads and Prospects are not left-nav items in Afaq's layout — they stay
+// reachable from the Advanced Dashboard overview cards and from Studio.
+const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[] }[] = [
+  { label: null, items: [{ tab: 'home', label: 'Dashboard' }] },
+  { label: 'BUILD', items: [{ tab: 'agents', label: 'AI Agents' }, { tab: 'numbers', label: 'Phone Numbers' }] },
+  { label: 'MANAGE', items: [{ tab: 'clients', label: 'Clients' }, { tab: 'landing', label: 'Landing Page' }, { tab: 'calendar', label: 'Calendar' }] },
+  { label: 'FINANCE', items: [{ tab: 'payments', label: 'Payments' }, { tab: 'billing', label: 'Client Billing' }] },
+  { label: 'HELP', items: [{ tab: 'videos', label: 'Help Videos' }, { tab: 'support', label: 'Support' }] },
 ];
 
 function emptyRealState(): AppState {
@@ -114,6 +109,7 @@ export function newAgentFields(opts: {
   chatbotGoal: string;
   firstMessage: string;
   knowledge: string;
+  website?: string;
 }): Omit<Agent, 'id' | 'demo'> {
   return {
     clientId: opts.clientId,
@@ -140,8 +136,8 @@ export function newAgentFields(opts: {
     }),
     personalityDefault: true,
     timezone: 'Asia/Karachi',
-    language: 'English+Urdu mix',
-    llmModel: 'GPT-4.1 (recommended)',
+    language: 'English',
+    llmModel: 'GPT-4.1',
     responsiveness: 50,
     voiceProvider: 'OpenAI',
     voiceName: 'Alloy',
@@ -149,13 +145,16 @@ export function newAgentFields(opts: {
     widget: structuredClone(DEFAULT_WIDGET),
     callsCount: 0,
     chatsCount: 0,
+    createdAt: new Date().toISOString().slice(0, 10),
+    website: opts.website || undefined,
   };
 }
 
 export default function Dashboard(p: Props) {
   const [tab, setTab] = useState<Tab>('home');
-  const [moreOpen, setMoreOpen] = useState(false);
   const [studioId, setStudioId] = useState<string | null>(null);
+  const [dialerClientId, setDialerClientId] = useState<string | null>(null);
+  const [showNotifications, setShowNotifications] = useState(false);
 
   // Real mode: seller rows come from Supabase via src/lib/data.ts. Demo seed
   // data passed in props is never shown or written in real mode.
@@ -366,23 +365,30 @@ export default function Dashboard(p: Props) {
     };
     const clientId = existing
       ? existing.id
-      : eff.onAddClient({ businessName: input.businessName, type: typeMap[input.industry] ?? 'other', phone: '—', city: '—', monthlyPrice: 15000 });
+      : eff.onAddClient({
+          businessName: input.businessName,
+          type: typeMap[input.industry] ?? 'other',
+          phone: '—',
+          city: '—',
+          monthlyPrice: 15000,
+          website: input.website || undefined,
+        });
     const t = industryTemplate(input.industry);
     const knowledge = [
-      ...input.services.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => `Q: ${l.split(/[—:-]/)[0].trim()} A: ${l}`),
-      `Q: What are the business hours? A: ${input.hours}`,
+      `Q: What does ${input.businessName} do? A: ${input.goal}`,
       ...t.knowledge,
     ].join('\n');
     return eff.onSaveAgent(newAgentFields({
       clientId,
-      name: `${input.businessName.split(' ')[0]} Assistant`,
+      name: input.agentName,
       businessName: input.businessName,
       industry: input.industry,
       agentType: input.agentType,
-      voiceGoal: input.voiceGoal || suggestGoal(input.industry, input.businessName, 'voice'),
-      chatbotGoal: input.chatbotGoal || suggestGoal(input.industry, input.businessName, 'chat'),
-      firstMessage: input.firstMessage || `Hello! Welcome to ${input.businessName}. I can help you with bookings and questions.`,
+      voiceGoal: input.goal,
+      chatbotGoal: input.goal,
+      firstMessage: `Hello! Welcome to ${input.businessName}. I can help you with bookings and questions.`,
       knowledge,
+      website: input.website || undefined,
     }));
   }
 
@@ -400,8 +406,16 @@ export default function Dashboard(p: Props) {
   const chatTotal = eff.state.agents.reduce((n, a) => n + a.chatsCount, 0);
   const callTotal = eff.state.agents.reduce((n, a) => n + a.callsCount, 0);
   const monthlyRevenue = eff.state.clients.reduce((n, c) => n + c.monthlyPrice, 0);
-  const isMoreTab = MORE_NAV.some((i) => i.tab === tab);
-  const moreExpanded = moreOpen || isMoreTab;
+  const dialerClient = dialerClientId ? eff.state.clients.find((c) => c.id === dialerClientId) : undefined;
+  // Seller display name: real mode gets it from the signed-in seller row
+  // (App resolves it via resolveSeller); demo mode uses the seeded seller.
+  const sellerName = p.sellerName ?? eff.state.sellers[0]?.name ?? '';
+  const sellerEmail = p.sellerEmail ?? eff.state.sellers[0]?.email ?? '';
+  const unreadSupport = eff.state.support.filter((s) => s.from === 'client').length;
+  const notificationCount = eff.state.leads.length + unreadSupport;
+  // AI Home has its own history sidebar — the global sidebar stays hidden
+  // there so the chat-first layout has the full width.
+  const showGlobalNav = !(tab === 'home' && !studioAgent);
 
   function countFor(t: Tab): string {
     if (t === 'leads') return ` (${eff.state.leads.length})`;
@@ -435,18 +449,64 @@ export default function Dashboard(p: Props) {
         <button className="btn light-btn" onClick={p.onLogout}>Logout</button>
       </header>
 
-      <div className="dash-layout">
-        <aside className="side-nav" aria-label="Seller sections">
-          {PRIMARY_NAV.map(navButton)}
-          <button
-            className="side-item"
-            aria-expanded={moreExpanded}
-            onClick={() => setMoreOpen((o) => !o)}
-          >
-            More {moreExpanded ? '▾' : '▸'}
-          </button>
-          {moreExpanded && MORE_NAV.map(navButton)}
-        </aside>
+      {dialerClient && (
+        <Dialer
+          businessName={dialerClient.businessName}
+          defaultNumber={dialerClient.phone}
+          onStartCall={() => { setDialerClientId(null); eff.onOpenCall(dialerClient.id); }}
+          onClose={() => setDialerClientId(null)}
+        />
+      )}
+
+      <div className={`dash-layout ${showGlobalNav ? '' : 'ai-home-full'}`}>
+        {showGlobalNav && (
+          <aside className="side-nav" aria-label="Seller sections">
+            {NAV_SECTIONS.map((section) => (
+              <div key={section.label ?? 'top'} className="side-group">
+                {section.label && <div className="side-section">{section.label}</div>}
+                {section.items.map(navButton)}
+              </div>
+            ))}
+            <button className="side-item side-advanced" onClick={() => selectTab('overview')}>
+              Advanced Dashboard
+            </button>
+            <div className="side-bottom">
+              <button className="side-item" onClick={() => selectTab('settings')}>⚙ Settings</button>
+              <div className="side-bell-wrap">
+                <button
+                  className="side-item side-bell"
+                  onClick={() => setShowNotifications((v) => !v)}
+                  aria-label={`Notifications (${notificationCount})`}
+                  aria-expanded={showNotifications}
+                >
+                  🔔 Notifications {notificationCount > 0 && <span className="tag">{notificationCount}</span>}
+                </button>
+                {showNotifications && (
+                  <div className="notifications-panel">
+                    <h3>Notifications</h3>
+                    <ul className="list">
+                      <li>
+                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('leads'); }}>
+                          {eff.state.leads.length} lead{eff.state.leads.length === 1 ? '' : 's'} captured
+                        </button>
+                      </li>
+                      <li>
+                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('support'); }}>
+                          {unreadSupport} client message{unreadSupport === 1 ? '' : 's'} waiting
+                        </button>
+                      </li>
+                      <li>
+                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('prospects'); }}>
+                          {eff.state.prospects.length} prospect{eff.state.prospects.length === 1 ? '' : 's'} in your list
+                        </button>
+                      </li>
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
 
         <main className="dash-main">
           {realMode && realStatus === 'loading' && (
@@ -475,6 +535,9 @@ export default function Dashboard(p: Props) {
                   agent={studioAgent}
                   client={eff.state.clients.find((c) => c.id === studioAgent.clientId)}
                   sources={eff.state.knowledgeSources}
+                  leads={eff.state.leads.filter((l) => l.clientId === studioAgent.clientId)}
+                  chats={eff.state.chats[studioAgent.clientId] ?? []}
+                  calls={eff.state.calls.filter((c) => c.clientId === studioAgent.clientId)}
                   onSave={eff.onSaveAgentFull}
                   onSetStatus={eff.onSetAgentStatus}
                   onAddSource={eff.onAddSource}
@@ -483,8 +546,13 @@ export default function Dashboard(p: Props) {
                   onOpenWidget={eff.onOpenWidget}
                   onOpenCall={eff.onOpenCall}
                   onOpenPortal={eff.onOpenPortal}
+                  onOpenDialer={(clientId) => setDialerClientId(clientId)}
+                  onOpenAdvanced={() => selectTab('overview')}
+                  onOpenVideos={() => selectTab('videos')}
+                  onUpdateClient={eff.onUpdateClient}
                   onBack={() => setStudioId(null)}
                   realMode={realMode}
+                  sellerName={sellerName}
                 />
               ) : (
                 <>
@@ -493,6 +561,9 @@ export default function Dashboard(p: Props) {
                       agentCount={eff.state.agents.length}
                       leadCount={eff.state.leads.length}
                       clientCount={eff.state.clients.length}
+                      sellerName={sellerName}
+                      brandName={eff.state.brand.name}
+                      prospects={eff.state.prospects}
                       onCreate={createGuidedAgent}
                       onCreated={openStudio}
                       onOpenAdvanced={() => selectTab('overview')}
@@ -527,6 +598,14 @@ export default function Dashboard(p: Props) {
                         <p className="muted">This is the total of the prices you have set for each client. Demo clients are tagged "Demo" — you will add your real clients yourself.</p>
                       </div>
                       <div className="card wide">
+                        <h2>Leads &amp; Prospects</h2>
+                        <div className="cta-row">
+                          <button className="btn" onClick={() => selectTab('leads')}>Leads ({eff.state.leads.length})</button>
+                          <button className="btn" onClick={() => selectTab('prospects')}>Prospects ({eff.state.prospects.length})</button>
+                        </div>
+                        <p className="muted small">Leads captured by your agents, and the prospects you are working on.</p>
+                      </div>
+                      <div className="card wide">
                         <h2>Quick demo steps</h2>
                         <ol className="steps-list">
                           <li>On AI Home, describe the agent you need or choose Call Agent, Chatbot, or Both — the guided chat creates it for you.</li>
@@ -538,7 +617,7 @@ export default function Dashboard(p: Props) {
                     </>
                   )}
 
-                  {tab === 'agents' && <AgentsTab {...eff} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} />}
+                  {tab === 'agents' && <AgentsTab {...eff} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
                   {tab === 'clients' && <ClientsTab {...eff} />}
@@ -549,6 +628,7 @@ export default function Dashboard(p: Props) {
                   {tab === 'billing' && <BillingTab {...eff} subscriptions={realMode ? subscriptions : []} />}
                   {tab === 'videos' && <VideosTab />}
                   {tab === 'support' && <SupportTab {...eff} />}
+                  {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} />}
                 </>
               )}
             </>
@@ -737,12 +817,54 @@ function statusBadge(a: Agent): string {
   return a.status === 'active' ? 'Active' : a.status === 'paused' ? 'Paused' : 'Draft';
 }
 
-function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string }) {
+function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
+  const [brandName, setBrandName] = useState(p.state.brand.name);
+  const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
+  const [accent, setAccent] = useState(p.state.brand.accent);
+  const [saved, setSaved] = useState('');
+
+  return (
+    <div className="card wide">
+      <h2>Settings</h2>
+      <p className="muted">Your seller account and the brand shown on your landing page and client portals.</p>
+      <div className="form-grid">
+        <label>Your name
+          <input value={p.sellerName} readOnly aria-label="Your name" />
+        </label>
+        <label>Your email
+          <input value={p.sellerEmail} readOnly aria-label="Your email" />
+        </label>
+        <label>Brand name
+          <input value={brandName} onChange={(e) => setBrandName(e.target.value)} aria-label="Brand name" />
+        </label>
+        <label>Logo URL
+          <input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://…" aria-label="Logo URL" />
+        </label>
+        <label>Accent colour
+          <input type="color" value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour" />
+        </label>
+      </div>
+      <div className="cta-row">
+        <button
+          className="btn primary"
+          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim()); setSaved('Settings saved.'); }}
+        >
+          Save Settings
+        </button>
+        {saved && <p className="ok">{saved}</p>}
+      </div>
+    </div>
+  );
+}
+
+function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string) => void; onOpenVideos?: () => void }) {
   const [mode, setMode] = useState<'guided' | 'form'>('guided');
+  const [createOpen, setCreateOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | AgentType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | AgentStatus>('all');
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState('');
+  const [menuFor, setMenuFor] = useState<string | null>(null);
 
   const filtered = p.state.agents.filter((a) => {
     if (typeFilter !== 'all' && a.agentType !== typeFilter) return false;
@@ -756,48 +878,81 @@ function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreat
   return (
     <>
       <div className="card wide">
-        <h2>AI Agents ({filtered.length} / {p.state.agents.length})</h2>
-        <div className="form-grid">
-          <label>Type filter
-            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | AgentType)} aria-label="Type filter">
-              <option value="all">All</option>
-              <option value="both">Voice + Chatbot</option>
-              <option value="voice">Voice Only</option>
-              <option value="chat">Chatbot Only</option>
-            </select>
-          </label>
-          <label>Status filter
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'all' | AgentStatus)} aria-label="Status filter">
-              <option value="all">All</option>
-              <option value="draft">Draft</option>
-              <option value="active">Active</option>
-              <option value="paused">Paused</option>
-            </select>
-          </label>
-          <label>Search<input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Agent, business, or industry…" aria-label="Agent search" /></label>
+        <div className="agents-head">
+          <div>
+            <h2>Agents</h2>
+            <p className="muted">Manage your AI workforce.</p>
+          </div>
+          <div className="row-actions">
+            <button className="btn" onClick={() => p.onOpenVideos?.()}>Watch the video guide</button>
+            <button className="btn primary" onClick={() => { setCreateOpen(true); setMode('guided'); }}>+ New Agent</button>
+          </div>
+        </div>
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search agents..."
+          aria-label="Search agents"
+          style={{ marginTop: 12 }}
+        />
+        <div className="filter-row" role="group" aria-label="Filter by type">
+          {([
+            ['all', 'All'],
+            ['both', 'Voice + Chatbot'],
+            ['voice', 'Voice Only'],
+            ['chat', 'Chatbot Only'],
+          ] as const).map(([v, label]) => (
+            <button key={v} className={`filter-pill ${typeFilter === v ? 'active' : ''}`} onClick={() => setTypeFilter(v)}>{label}</button>
+          ))}
+        </div>
+        <div className="filter-row" role="group" aria-label="Filter by status">
+          {([
+            ['all', 'All statuses'],
+            ['active', 'Active'],
+            ['paused', 'Paused'],
+            ['draft', 'Draft'],
+          ] as const).map(([v, label]) => (
+            <button key={v} className={`filter-pill ${statusFilter === v ? 'active' : ''}`} onClick={() => setStatusFilter(v as 'all' | AgentStatus)}>{label}</button>
+          ))}
         </div>
         <div className="agent-grid">
           {filtered.map((a) => {
             const client = p.state.clients.find((c) => c.id === a.clientId);
+            const phone = client?.phone && client.phone !== '—' ? client.phone : '';
+            const initials = a.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
             return (
               <div key={a.id} className="card agent-card">
-                <div className="client-row">
-                  <strong>{a.name}</strong>
+                <div className="agent-card-top">
+                  <span className="talk-avatar" aria-hidden="true">{initials}</span>
+                  <div className="client-main">
+                    <strong>{a.name}</strong> <span className="tag">ADMIN</span>
+                    <div className="muted small">{a.industry} · {typeLabel(a.agentType)}</div>
+                  </div>
                   <span className="tag">{statusBadge(a)}</span>
                 </div>
                 {a.demo && <span className="tag">Demo</span>}
-                <p className="muted">{client?.businessName ?? '—'} · {a.industry} · {typeLabel(a.agentType)}</p>
-                <p className="muted">Calls: {a.callsCount} · Chats: {a.chatsCount} · {a.voiceProvider} — {a.voiceName}</p>
+                <p className="muted">{client?.businessName ?? '—'}</p>
+                {phone && <p className="muted small">{phone}</p>}
+                <p className="muted small">Calls: {a.callsCount} · Chats: {a.chatsCount} · {a.voiceProvider} — {a.voiceName}</p>
+                <p className="muted small">Last updated {a.createdAt ?? '—'}</p>
                 <div className="row-actions">
-                  <button className="btn small primary" onClick={() => p.onOpenStudio(a.id)}>Open Studio</button>
-                  {a.status !== 'active' ? (
-                    <button className="btn small" onClick={() => p.onSetAgentStatus(a.id, 'active')}>Publish</button>
-                  ) : (
-                    <button className="btn small" onClick={() => p.onSetAgentStatus(a.id, 'paused')}>Pause</button>
-                  )}
-                  <button className="btn small" onClick={async () => setCopied((await copyText(testLinkFor(a.id))) ? `${a.name} test link copied.` : 'Copy failed — please copy it from Studio.')}>Copy Test Link</button>
-                  <button className="btn small" onClick={() => p.onOpenWidget(a.clientId)}>Widget</button>
-                  <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Test call</button>
+                  <button className="btn small primary" onClick={() => p.onOpenStudio(a.id)}>Edit Agent</button>
+                  <div className="menu-wrap">
+                    <button className="btn small" onClick={() => setMenuFor(menuFor === a.id ? null : a.id)} aria-label={`More actions for ${a.name}`} aria-expanded={menuFor === a.id}>…</button>
+                    {menuFor === a.id && (
+                      <div className="menu-pop">
+                        <button onClick={async () => { setCopied((await copyText(testLinkFor(a.id))) ? `${a.name} test link copied.` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
+                        <button onClick={() => { p.onOpenWidget(a.clientId); setMenuFor(null); }}>Widget demo</button>
+                        <button onClick={() => { p.onOpenCall(a.clientId); setMenuFor(null); }}>Test call</button>
+                        {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId); setMenuFor(null); }}>Dialer</button>}
+                        {a.status !== 'active' ? (
+                          <button onClick={() => { p.onSetAgentStatus(a.id, 'active'); setMenuFor(null); }}>Publish</button>
+                        ) : (
+                          <button onClick={() => { p.onSetAgentStatus(a.id, 'paused'); setMenuFor(null); }}>Pause</button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -807,16 +962,21 @@ function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreat
         {copied && <p className="ok">{copied}</p>}
       </div>
 
-      <div className="mode-toggle">
-        <button className={`btn small ${mode === 'guided' ? 'primary' : ''}`} onClick={() => setMode('guided')}>
-          Build with Guided Chat (Easy)
-        </button>
-        <button className={`btn small ${mode === 'form' ? 'primary' : ''}`} onClick={() => setMode('form')}>
-          Build with Form
-        </button>
-      </div>
-      {mode === 'guided' && <GuidedBuilder onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
-      {mode === 'form' && <FormBuilder {...p} onCreated={p.onOpenStudio} />}
+      {createOpen && (
+        <>
+          <div className="mode-toggle">
+            <button className={`btn small ${mode === 'guided' ? 'primary' : ''}`} onClick={() => setMode('guided')}>
+              Build with Guided Chat (Easy)
+            </button>
+            <button className={`btn small ${mode === 'form' ? 'primary' : ''}`} onClick={() => setMode('form')}>
+              Build with Form
+            </button>
+            <button className="btn small ghost" onClick={() => setCreateOpen(false)}>Close</button>
+          </div>
+          {mode === 'guided' && <GuidedBuilder onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
+          {mode === 'form' && <FormBuilder {...p} onCreated={p.onOpenStudio} />}
+        </>
+      )}
     </>
   );
 }

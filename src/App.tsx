@@ -9,7 +9,7 @@ import OwnerDashboard from './views/OwnerDashboard';
 import Pricing from './views/Pricing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
-import { dataMode, isRealMode, type ClientRow } from './lib/supabase';
+import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
   getSession,
   isPlatformAdmin,
@@ -125,6 +125,7 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState('');
   const [adminGate, setAdminGate] = useState<'unknown' | 'admin' | 'denied'>('unknown');
   const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'pending'>('unknown');
+  const [sellerRow, setSellerRow] = useState<SellerRow | null>(null);
   const [clientGate, setClientGate] = useState<'unknown' | 'client' | 'none'>('unknown');
   const [clientRow, setClientRow] = useState<ClientRow | null>(null);
   const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
@@ -165,6 +166,7 @@ export default function App() {
       setSellerGate('unknown');
       setClientGate('unknown');
       setClientRow(null);
+      setSellerRow(null);
       setPortalGate('unknown');
       setPortalBundle(null);
       return;
@@ -174,11 +176,12 @@ export default function App() {
     setSellerGate('unknown');
     setClientGate('unknown');
     setClientRow(null);
+    setSellerRow(null);
     isPlatformAdmin().then((ok) => {
       if (!cancelled) setAdminGate(ok ? 'admin' : 'denied');
     });
     resolveSeller().then((row) => {
-      if (!cancelled) setSellerGate(row ? row.status : 'pending');
+      if (!cancelled) { setSellerGate(row ? row.status : 'pending'); setSellerRow(row); }
     });
     resolveClient().then((row) => {
       if (cancelled) return;
@@ -1108,6 +1111,8 @@ export default function App() {
     <Dashboard
       state={state}
       dataMode={dataMode}
+      sellerName={sellerRow?.name ?? ''}
+      sellerEmail={sellerRow?.email ?? ''}
       onAddClient={addClient}
       onUpdateClient={updateClient}
       onSaveAgent={saveAgent}

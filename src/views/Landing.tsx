@@ -55,6 +55,7 @@ function SparkleIcon() {
 
 export default function Landing({ onSellerLogin, settings, onPlatformLead, onGetStarted, onPricing, signedIn = false, onDashboard }: Props) {
   const [panelOpen, setPanelOpen] = useState(false);
+  const [autoTalk, setAutoTalk] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const soundRef = useRef(false);
@@ -194,7 +195,12 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
     };
   }, [panelOpen]);
 
-  const openPanel = useCallback(() => setPanelOpen(true), []);
+  // Orb / greeting / "Start talking": open already in voice mode — Ava
+  // greets by voice, then the mic opens so the visitor can talk.
+  const openPanelTalk = useCallback(() => {
+    setAutoTalk(true);
+    setPanelOpen(true);
+  }, []);
 
   return (
     <div className="landing-cine">
@@ -237,7 +243,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             <button
               type="button"
               className="cine-orb-btn"
-              onClick={openPanel}
+              onClick={openPanelTalk}
               aria-label="Talk to Ava, the demo agent"
             >
               <span className="cine-orb" aria-hidden="true">
@@ -246,10 +252,10 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
                 <span className="cine-orb-core" />
               </span>
             </button>
-            <button type="button" className="cine-greet-btn" onClick={openPanel}>
+            <button type="button" className="cine-greet-btn" onClick={openPanelTalk}>
               <span className="cine-greet-1">Hi, I&rsquo;m Ava.</span>
               <span className="cine-greet-2">Talk to me — I&rsquo;ll show you how it works.</span>
-              <span className="cine-greet-hint">Tap to start chatting</span>
+              <span className="cine-greet-hint">Tap to talk — mic or chat</span>
             </button>
           </div>
         </div>
@@ -260,7 +266,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <p className="cine-card-eyebrow">Live Demo</p>
           <h2>Talk to the demo agent</h2>
           <p>Ask Ava about fees, setup, selling.</p>
-          <button type="button" className="cine-link" onClick={openPanel}>
+          <button type="button" className="cine-link" onClick={openPanelTalk}>
             Start talking <span aria-hidden="true">→</span>
           </button>
         </article>
@@ -310,6 +316,8 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             soundOn={soundOn}
             onToggleSound={toggleSound}
             onSpeakingChange={duckPad}
+            autoTalk={autoTalk}
+            onAutoTalkDone={() => setAutoTalk(false)}
           />
         </div>
       </div>

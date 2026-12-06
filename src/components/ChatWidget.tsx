@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestion, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
+import { answerQuestionAsync, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
-import type { Agent, ChatMessage, KnowledgeSource, WidgetIcon } from '../lib/types';
+import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
 interface Props {
   agent: Agent;
@@ -19,8 +19,19 @@ const LEAD_INTENT = [
   'book karna', 'appointment chahiye',
 ];
 
-export function WidgetIconMark({ icon, size = 18 }: { icon: WidgetIcon; size?: number }) {
+export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon; size?: number; iconUrl?: string }) {
   const s = { width: size, height: size, display: 'inline-block', verticalAlign: 'middle' } as const;
+  if (icon === 'upload' && iconUrl) {
+    return <img src={iconUrl} alt="" style={{ ...s, objectFit: 'cover', borderRadius: 4 }} aria-hidden="true" />;
+  }
+  if (icon === 'doodle') {
+    return (
+      <svg style={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M12 3l1.8 4.6L18 9.4l-4.2 1.8L12 16l-1.8-4.8L6 9.4l4.2-1.8L12 3z" />
+        <path d="M18.5 15.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1z" />
+      </svg>
+    );
+  }
   if (icon === 'dots') {
     return (
       <svg style={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -62,7 +73,19 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const fields = enabledFields(agent);
   const currentField = collecting ? fields[fieldIdx] : undefined;
   const w = agent.widget;
-  const shade = w.shade || accent;
+  // The client-facing widget uses the widget colour theme chosen in Bot
+  // Builder → Appearance (Classic is black, matching the dashboard).
+  const shade = widgetThemeColor(w);
+  const boxWidth = w.size === 'custom' ? Math.min(480, Math.max(280, w.customWidth ?? 360)) : undefined;
+  const boxStyle: React.CSSProperties =
+    w.size === 'custom'
+      ? { width: boxWidth, maxWidth: 'calc(100vw - 32px)' }
+      : {};
+  const fabStyle: React.CSSProperties =
+    w.size === 'custom'
+      ? { background: shade, width: boxWidth, maxWidth: 'calc(100vw - 32px)', justifyContent: 'center' }
+      : { background: shade };
+  const posClass = w.position === 'left' ? ' pos-left' : '';
 
   useEffect(() => {
     if (open && messages.length === 0) {
@@ -103,7 +126,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     );
   }
 
-  function send() {
+  async function send() {
     const text = draft.trim();
     if (!text) return;
     setDraft('');
@@ -139,18 +162,18 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       return;
     }
 
-    agentReply(withUser, answerQuestion(text, buildKnowledge(agent, sources), businessName));
+    agentReply(withUser, await answerQuestionAsync(text, buildKnowledge(agent, sources), businessName));
   }
 
   if (!open) {
     return (
       <button
-        className={`widget-fab size-${w.size}`}
-        style={{ background: shade }}
+        className={`widget-fab size-${w.size}${posClass}`}
+        style={fabStyle}
         onClick={() => setOpen(true)}
         aria-label="Open chat"
       >
-        <WidgetIconMark icon={w.icon} /> Chat with us
+        <WidgetIconMark icon={w.icon} iconUrl={w.iconUrl} /> Chat with us
       </button>
     );
   }
@@ -158,7 +181,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const initials = agent.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
 
   return (
-    <div className={`widget-box size-${w.size}`} role="dialog" aria-label={`${businessName} chat`}>
+    <div className={`widget-box size-${w.size}${posClass}`} style={boxStyle} role="dialog" aria-label={`${businessName} chat`}>
       <div className="widget-head" style={{ background: shade }}>
         <div className="widget-head-main">
           {w.avatarUrl ? (
@@ -168,7 +191,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           )}
           <div>
             <strong>{agent.name}</strong>
-            <div className="widget-sub">{businessName} · Demo widget</div>
+            <div className="widget-sub">{businessName} · Online - Replies instantly</div>
           </div>
         </div>
         <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat">✕</button>

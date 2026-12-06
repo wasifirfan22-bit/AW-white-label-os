@@ -3,8 +3,32 @@ export type BusinessType = 'salon' | 'clinic' | 'restaurant' | 'gym' | 'other';
 export type AgentType = 'voice' | 'chat' | 'both';
 export type AgentStatus = 'draft' | 'active' | 'paused';
 export type VoiceProvider = 'OpenAI' | 'ElevenLabs';
-export type WidgetSize = 'compact' | 'normal' | 'large';
-export type WidgetIcon = 'dots' | 'stack' | 'bubbles' | 'phone';
+export type WidgetSize = 'compact' | 'normal' | 'large' | 'custom';
+export type WidgetIcon = 'dots' | 'stack' | 'bubbles' | 'phone' | 'doodle' | 'upload';
+
+export type WidgetThemeName =
+  | 'Classic' | 'Dark Night' | 'Ocean' | 'Sunset' | 'Forest' | 'Royal' | 'Rose' | 'Neon' | 'Custom';
+
+// Colour themes for the CLIENT's chat widget (the widget a visitor sees on a
+// client website). The seller dashboard itself always stays monochrome
+// black/white — these colours only style the client-facing widget.
+export const WIDGET_THEMES: { name: WidgetThemeName; color: string }[] = [
+  { name: 'Classic', color: '#111111' },
+  { name: 'Dark Night', color: '#1e293b' },
+  { name: 'Ocean', color: '#0e7490' },
+  { name: 'Sunset', color: '#ea580c' },
+  { name: 'Forest', color: '#15803d' },
+  { name: 'Royal', color: '#6d28d9' },
+  { name: 'Rose', color: '#e11d48' },
+  { name: 'Neon', color: '#65a30d' },
+  { name: 'Custom', color: '' },
+];
+
+export function widgetThemeColor(w: WidgetSettings): string {
+  if (w.theme === 'Custom') return w.customColor || w.shade;
+  const t = WIDGET_THEMES.find((x) => x.name === w.theme);
+  return t && t.color ? t.color : w.shade;
+}
 
 export interface DataField {
   key: string;
@@ -18,6 +42,12 @@ export interface WidgetSettings {
   icon: WidgetIcon;
   avatarUrl: string; // data URL in demo, '' = initials fallback
   shade: string; // monochrome only: #111111 | #3f3f46 | #6b7280
+  // Client widget appearance (Bot Builder → Appearance). Dashboard stays B/W.
+  theme?: WidgetThemeName;
+  customColor?: string; // used when theme is 'Custom'
+  customWidth?: number; // px, used when size is 'custom'
+  iconUrl?: string; // data URL for a custom uploaded fab icon (icon === 'upload')
+  position?: 'right' | 'left';
 }
 
 export const DEFAULT_DATA_FIELDS: DataField[] = [
@@ -28,7 +58,7 @@ export const DEFAULT_DATA_FIELDS: DataField[] = [
   { key: 'order', label: 'Order Details', enabled: false },
   { key: 'appointment', label: 'Appointment Date & Time', enabled: true },
   { key: 'reservation', label: 'Reservation Date & Time', enabled: false },
-  { key: 'phone', label: 'Phone Number', enabled: true },
+  { key: 'phone', label: 'Phone Number (if different)', enabled: true },
   { key: 'partySize', label: 'Party Size', enabled: false },
   { key: 'service', label: 'Service Requested', enabled: true },
   { key: 'notes', label: 'Notes/Special Requests', enabled: false },
@@ -39,6 +69,11 @@ export const DEFAULT_WIDGET: WidgetSettings = {
   icon: 'bubbles',
   avatarUrl: '',
   shade: '#111111',
+  theme: 'Classic',
+  customColor: '',
+  customWidth: 360,
+  iconUrl: '',
+  position: 'right',
 };
 
 export interface Client {
@@ -49,10 +84,23 @@ export interface Client {
   contactName?: string;
   contactEmail?: string;
   contactPhone?: string;
+  website?: string; // business website (demo mode; no clients.website column in Phase 1)
   city: string;
   monthlyPrice: number; // PKR, seller sets this
   demo: boolean;
   createdAt: string;
+}
+
+export interface TransferAction {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+export interface SmsAction {
+  id: string;
+  name: string;
+  message: string;
 }
 
 export interface Agent {
@@ -86,6 +134,27 @@ export interface Agent {
   widget: WidgetSettings;
   callsCount: number;
   chatsCount: number;
+  website?: string; // business website entered in the build form (optional)
+  createdAt?: string; // ISO date; real mode maps agents.created_at
+  // SMS & Transfer (Studio tab): stored with the agent in demo mode.
+  // Live transfer and SMS sending need Phase 2 telephony.
+  transferPhone?: string;
+  smsEnabled?: boolean;
+  transferActions?: TransferAction[];
+  smsActions?: SmsAction[];
+  // Bot Builder (Chatbot Builder tab) — stored with the agent in demo mode.
+  // These fields are not columns in the Phase 1 agents table, so in real
+  // mode they live in memory for the session; the persisted fields above
+  // (goals, first message, widget) are the ones saved to the database.
+  botLlmModel?: string;
+  botPersonality?: string;
+  botGoal?: string; // Bot Builder → Bot Goals tab (chatbot goal text)
+  botAdditionalInfo?: string;
+  botWaitTime?: string;
+  botAnswerStyle?: string;
+  botOfflineMessage?: string;
+  botLeadCapture?: boolean;
+  integrationRequest?: string;
 }
 
 export interface KnowledgeSource {

@@ -129,6 +129,26 @@ export function answerQuestion(
   return `I do not have the answer to that yet. You can call ${businessName}, or leave your name and number for a booking — the team will get back to you shortly.`;
 }
 
+export async function answerQuestionAsync(
+  question: string,
+  knowledge: string,
+  businessName: string,
+): Promise<string> {
+  // LLM first (grounded in the same knowledge); keyword matcher is the
+  // fallback when no Gemini key is configured or the call fails, so the
+  // chat always answers.
+  try {
+    const { askGemini, isGeminiConfigured } = await import('./gemini');
+    if (isGeminiConfigured()) {
+      const ai = await askGemini(question, knowledge, businessName);
+      if (ai) return ai;
+    }
+  } catch {
+    // Fall through to the keyword matcher below.
+  }
+  return answerQuestion(question, knowledge, businessName);
+}
+
 // ---- Data-collection schema helpers (Phase 1.1) ----
 
 const FIELD_PROMPTS: Record<string, string> = {

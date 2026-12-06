@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_DATA_FIELDS,
   DEFAULT_WIDGET,
+  WIDGET_THEMES,
   type Agent,
   type BusinessType,
   type CheckoutMethod,
@@ -49,11 +50,20 @@ function parseWidget(raw: unknown): WidgetSettings {
   const base = structuredClone(DEFAULT_WIDGET);
   if (!raw || typeof raw !== 'object') return base;
   const w = raw as Record<string, unknown>;
+  const theme = WIDGET_THEMES.some((t) => t.name === w.theme) ? (w.theme as WidgetSettings['theme']) : base.theme;
   return {
-    size: w.size === 'compact' || w.size === 'large' ? w.size : base.size,
-    icon: w.icon === 'dots' || w.icon === 'stack' || w.icon === 'phone' ? w.icon : base.icon,
+    size: w.size === 'compact' || w.size === 'large' || w.size === 'custom' ? w.size : base.size,
+    icon:
+      w.icon === 'dots' || w.icon === 'stack' || w.icon === 'bubbles' || w.icon === 'phone' || w.icon === 'doodle' || w.icon === 'upload'
+        ? w.icon
+        : base.icon,
     avatarUrl: typeof w.avatarUrl === 'string' ? w.avatarUrl : base.avatarUrl,
     shade: typeof w.shade === 'string' && w.shade ? w.shade : base.shade,
+    theme,
+    customColor: typeof w.customColor === 'string' ? w.customColor : base.customColor,
+    customWidth: typeof w.customWidth === 'number' && w.customWidth > 0 ? w.customWidth : base.customWidth,
+    iconUrl: typeof w.iconUrl === 'string' ? w.iconUrl : base.iconUrl,
+    position: w.position === 'left' ? 'left' : 'right',
   };
 }
 
@@ -88,6 +98,7 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     widget: parseWidget(row.widget_settings),
     callsCount: row.calls_count,
     chatsCount: row.chats_count,
+    createdAt: row.created_at ? row.created_at.slice(0, 10) : undefined,
   };
 }
 

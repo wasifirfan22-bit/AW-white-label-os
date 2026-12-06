@@ -10,6 +10,7 @@ import { PLATFORM_NAME } from './config';
 import {
   DEFAULT_DATA_FIELDS,
   DEFAULT_WIDGET,
+  WIDGET_THEMES,
   type Agent,
   type AgentStatus,
   type AgentType,
@@ -138,6 +139,7 @@ interface AgentRow {
   widget_settings: unknown;
   calls_count: number;
   chats_count: number;
+  created_at: string;
 }
 
 interface KnowledgeRow {
@@ -241,11 +243,17 @@ function parseWidget(raw: unknown): WidgetSettings {
   const base = structuredClone(DEFAULT_WIDGET);
   if (!raw || typeof raw !== 'object') return base;
   const o = raw as Record<string, unknown>;
+  const theme = WIDGET_THEMES.some((t) => t.name === o.theme) ? (o.theme as WidgetSettings['theme']) : base.theme;
   return {
-    size: (['compact', 'normal', 'large'].includes(String(o.size)) ? o.size : base.size) as WidgetSize,
-    icon: (['dots', 'stack', 'bubbles', 'phone'].includes(String(o.icon)) ? o.icon : base.icon) as WidgetIcon,
+    size: (['compact', 'normal', 'large', 'custom'].includes(String(o.size)) ? o.size : base.size) as WidgetSize,
+    icon: (['dots', 'stack', 'bubbles', 'phone', 'doodle', 'upload'].includes(String(o.icon)) ? o.icon : base.icon) as WidgetIcon,
     avatarUrl: typeof o.avatarUrl === 'string' ? o.avatarUrl : '',
     shade: typeof o.shade === 'string' ? o.shade : base.shade,
+    theme,
+    customColor: typeof o.customColor === 'string' ? o.customColor : base.customColor,
+    customWidth: typeof o.customWidth === 'number' && o.customWidth > 0 ? o.customWidth : base.customWidth,
+    iconUrl: typeof o.iconUrl === 'string' ? o.iconUrl : base.iconUrl,
+    position: o.position === 'left' ? 'left' : 'right',
   };
 }
 
@@ -272,8 +280,8 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     systemPrompt: r.system_prompt ?? '',
     personalityDefault: r.personality_default !== false,
     timezone: r.timezone || 'Asia/Karachi',
-    language: r.language || 'English+Urdu mix',
-    llmModel: r.llm_model || 'GPT-4.1 (recommended)',
+    language: r.language || 'English',
+    llmModel: r.llm_model === 'GPT-4.1 (recommended)' ? 'GPT-4.1' : r.llm_model || 'GPT-4.1',
     responsiveness: r.responsiveness ?? 50,
     voiceProvider: (r.voice_provider === 'ElevenLabs' ? 'ElevenLabs' : 'OpenAI') as VoiceProvider,
     voiceName: r.voice_name || 'Alloy',
@@ -281,6 +289,7 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     widget: parseWidget(r.widget_settings),
     callsCount: r.calls_count ?? 0,
     chatsCount: r.chats_count ?? 0,
+    createdAt: r.created_at ? r.created_at.slice(0, 10) : undefined,
   };
 }
 

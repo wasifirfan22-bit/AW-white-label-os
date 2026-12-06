@@ -1,30 +1,24 @@
-import { useState } from 'react';
-import type { AgentType } from '../lib/types';
+import { useRef, useState } from 'react';
+import type { AgentType, Prospect } from '../lib/types';
 import { INDUSTRIES, industryTemplate, suggestGoal } from '../lib/industries';
 
 export interface GuidedAgentInput {
   businessName: string;
   industry: string;
   agentType: AgentType;
-  voiceGoal: string;
-  chatbotGoal: string;
-  services: string;
-  hours: string;
-  firstMessage: string;
+  agentName: string;
+  website: string;
+  goal: string;
 }
 
 export function typeLabel(t: AgentType): string {
   return t === 'both' ? 'Voice + Chatbot' : t === 'voice' ? 'Voice Only' : 'Chatbot Only';
 }
 
-const GUIDED_QUESTIONS = [
-  'Which industry is the business in? Choose one — the goals and knowledge will be prepared for it.',
-  'What is the business name?',
-  'What type of agent would you like to build?',
-  'Set the agent goal. You can edit it, or use Let AI Suggest.',
-  'Add the services and prices — one per line. For example: Haircut — Rs. 800',
-  'What are the business hours? For example: Open daily from 11 AM to 9 PM.',
-  'Set the first message your agent will use to greet customers.',
+export const BUILD_CHIPS: { type: AgentType; label: string }[] = [
+  { type: 'voice', label: 'Build AI Call Agent' },
+  { type: 'chat', label: 'Build AI Chatbot' },
+  { type: 'both', label: 'Build Call Agent + Chatbot' },
 ];
 
 interface GuidedProps {
@@ -33,179 +27,306 @@ interface GuidedProps {
   initialAgentType?: AgentType;
 }
 
+// Afaq-style build flow, in the chat column: industry picker, business name,
+// then the agent form (Agent Name / Website / What should this assistant do?).
 export function GuidedBuilder(p: GuidedProps) {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState<'industry' | 'business' | 'form' | 'done'>('industry');
   const [industry, setIndustry] = useState('');
   const [businessName, setBusinessName] = useState('');
-  const [agentType, setAgentType] = useState<AgentType>(p.initialAgentType ?? 'both');
-  const [voiceGoal, setVoiceGoal] = useState('');
-  const [chatbotGoal, setChatbotGoal] = useState('');
-  const [services, setServices] = useState('');
-  const [hours, setHours] = useState('');
-  const [firstMessage, setFirstMessage] = useState('');
-  const [done, setDone] = useState(false);
+  const [agentName, setAgentName] = useState('');
+  const [website, setWebsite] = useState('');
+  const [goal, setGoal] = useState('');
+  const [createdName, setCreatedName] = useState('');
   const [err, setErr] = useState('');
+  const agentType = p.initialAgentType ?? 'both';
 
   function pickIndustry(v: string) {
     setIndustry(v);
     const t = industryTemplate(v);
-    setVoiceGoal(t.voiceGoal);
-    setChatbotGoal(t.chatbotGoal);
+    setGoal(t.voiceGoal);
+    setStep('business');
   }
 
-  function next() {
+  function submitBusiness() {
+    if (!businessName.trim()) { setErr('Please enter the business name.'); return; }
     setErr('');
-    if (step === 0 && !industry) { setErr('Please choose an industry.'); return; }
-    if (step === 1 && !businessName.trim()) { setErr('Business name is required.'); return; }
-    if (step === 3) {
-      if ((agentType === 'voice' || agentType === 'both') && !voiceGoal.trim()) { setErr('Please add a voice goal, or use Let AI Suggest.'); return; }
-      if ((agentType === 'chat' || agentType === 'both') && !chatbotGoal.trim()) { setErr('Please add a chatbot goal, or use Let AI Suggest.'); return; }
-    }
-    if (step === 4 && !services.trim()) { setErr('Please enter at least one service.'); return; }
-    if (step === 5 && !hours.trim()) { setErr('Business hours are required.'); return; }
-    if (step === 5) {
-      setFirstMessage(`Hello! Welcome to ${businessName.trim()}. I can help you with bookings and questions.`);
-    }
-    setStep((s) => s + 1);
+    setStep('form');
   }
 
-  function finish() {
+  function submitForm() {
+    if (!agentName.trim()) { setErr('Agent name is required.'); return; }
+    if (!goal.trim()) { setErr('Please describe what this assistant should do.'); return; }
+    const site = website.trim();
+    if (site && !/^https?:\/\//i.test(site) && !site.includes('.')) {
+      setErr('Please enter a full website address, e.g. https://yourwebsite.com');
+      return;
+    }
+    setErr('');
     const id = p.onCreate({
       businessName: businessName.trim(),
       industry,
       agentType,
-      voiceGoal: voiceGoal.trim(),
-      chatbotGoal: chatbotGoal.trim(),
-      services,
-      hours: hours.trim(),
-      firstMessage: firstMessage.trim(),
+      agentName: agentName.trim(),
+      website: site,
+      goal: goal.trim(),
     });
-    setDone(true);
+    setCreatedName(agentName.trim());
+    setStep('done');
     p.onCreated(id);
   }
 
-  if (done) {
-    return (
-      <div className="card wide guided">
-        <div className="bubble agent">Done! The draft agent for <strong>{businessName}</strong> has been created. Studio is opening — publish it and get the test link from there.</div>
-        <button className="btn" onClick={() => { setStep(0); setDone(false); setIndustry(''); setBusinessName(''); setVoiceGoal(''); setChatbotGoal(''); setServices(''); setHours(''); setFirstMessage(''); }}>Create Another Agent</button>
-      </div>
-    );
+  function reset() {
+    setStep('industry');
+    setIndustry('');
+    setBusinessName('');
+    setAgentName('');
+    setWebsite('');
+    setGoal('');
+    setCreatedName('');
+    setErr('');
   }
 
-  const answers: string[] = [
-    industry,
-    businessName,
-    typeLabel(agentType),
-    agentType === 'chat' ? chatbotGoal : voiceGoal,
-    services,
-    hours,
-    firstMessage,
-  ];
-
   return (
-    <div className="card wide guided">
-      <h2>Guided Builder — Create an Agent via Chat</h2>
-      <div className="transcript">
-        {GUIDED_QUESTIONS.slice(0, step + 1).map((q, i) => (
-          <div key={i}>
-            <div className="bubble agent">{q}</div>
-            {i < step && <div className="bubble user">{answers[i]}</div>}
-          </div>
-        ))}
-        {step === 7 && (
-          <div className="bubble agent">
-            Everything is ready! An agent will be created for <strong>{businessName}</strong> ({industry}, {typeLabel(agentType)}).
-            Click "Create Agent" below.
-          </div>
-        )}
+    <div className="ai-chat-flow">
+      <div className="bubble agent">
+        Let&apos;s build your AI Call Agent and Chatbot. First, choose the industry for your business:
       </div>
 
-      {step === 0 && (
+      <div className="industry-grid" role="group" aria-label="Industry">
+        {INDUSTRIES.map((i) => (
+          <button
+            key={i.name}
+            type="button"
+            className={`industry-pill ${industry === i.name ? 'selected' : ''}`}
+            onClick={() => pickIndustry(i.name)}
+          >
+            {i.name}
+          </button>
+        ))}
+      </div>
+
+      {step !== 'industry' && (
         <>
-          <div className="cta-row" role="group" aria-label="Industry">
-            {INDUSTRIES.map((i) => (
-              <button key={i.name} type="button" className={`btn small ${industry === i.name ? 'primary' : ''}`} onClick={() => pickIndustry(i.name)}>
-                {i.name}
+          <div className="bubble user">{industry}</div>
+          <div className="bubble agent">What is the business name?</div>
+          {step === 'business' && (
+            <div className="ai-inline-row">
+              <input
+                value={businessName}
+                onChange={(e) => setBusinessName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitBusiness()}
+                placeholder="e.g. Rose Salon"
+                aria-label="Business name"
+              />
+              <button className="btn primary" onClick={submitBusiness}>Next</button>
+            </div>
+          )}
+        </>
+      )}
+
+      {(step === 'form' || step === 'done') && (
+        <>
+          <div className="bubble user">{businessName}</div>
+          <div className="bubble agent">
+            Now let&apos;s set up the details for your {industry} business. Fill in the fields below and
+            I&apos;ll create your AI Call Agent &amp; Chatbot for you.
+          </div>
+          <div className="bubble agent muted small">Agent type: {typeLabel(agentType)} (you can change it in Studio).</div>
+
+          <div className="card wide ai-agent-form">
+            <label className="block">AGENT NAME *
+              <input
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                placeholder="e.g. Sarah"
+                aria-label="Agent name"
+              />
+            </label>
+            <label className="block">WEBSITE (optional)
+              <input
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+                placeholder="https://yourwebsite.com"
+                aria-label="Website (optional)"
+              />
+            </label>
+            <p className="muted small">We&apos;ll use your website to auto-generate knowledge for your agent.</p>
+            <p className="muted small">
+              Website knowledge is read automatically in Phase 2 — for now the agent uses your goal
+              and industry knowledge below.
+            </p>
+            <label className="block">WHAT SHOULD THIS ASSISTANT DO?
+              <textarea
+                rows={4}
+                value={goal}
+                onChange={(e) => setGoal(e.target.value)}
+                placeholder="e.g. Answer calls, take pickup orders, confirm orders and notify the team with the order details."
+                aria-label="What should this assistant do?"
+              />
+            </label>
+            <div className="cta-row">
+              <button className="btn small" onClick={() => setGoal(suggestGoal(industry, businessName.trim(), 'voice'))}>
+                Let AI Suggest
               </button>
-            ))}
+              <span className="muted small">A suggestion from your industry template — you can edit it.</span>
+            </div>
+            {step === 'form' && (
+              <button className="btn primary big" onClick={submitForm}>Create Agent &amp; Chatbot</button>
+            )}
+            {step === 'done' && (
+              <>
+                <div className="bubble agent">
+                  Your AI Call Agent &amp; Chatbot &ldquo;{createdName}&rdquo; is ready. I&apos;m opening Agent
+                  Builder now&hellip;
+                </div>
+                <button className="btn" onClick={reset}>Create Another Agent</button>
+              </>
+            )}
+            {err && <p className="err">{err}</p>}
           </div>
-          {industry && <p className="muted small">Voice Goal for this industry: {industryTemplate(industry).voiceGoal}</p>}
-          <button className="btn primary" onClick={next} disabled={!industry}>Next</button>
         </>
       )}
-      {step === 1 && (
-        <div className="widget-input inline">
-          <input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" aria-label="Business name" />
-          <button onClick={next}>Next</button>
-        </div>
-      )}
-      {step === 2 && (
-        <div className="cta-row">
-          {([['voice', 'Call Agent'], ['chat', 'Chatbot'], ['both', 'Both']] as [AgentType, string][]).map(([v, label]) => (
-            <button key={v} className={`btn small ${agentType === v ? 'primary' : ''}`} onClick={() => setAgentType(v)}>{label}</button>
-          ))}
-          <button className="btn small" onClick={next}>Next</button>
-        </div>
-      )}
-      {step === 3 && (
-        <>
-          {(agentType === 'voice' || agentType === 'both') && (
-            <label className="block">Voice Goal
-              <textarea rows={3} value={voiceGoal} onChange={(e) => setVoiceGoal(e.target.value)} aria-label="Voice Goal" />
-            </label>
-          )}
-          {(agentType === 'chat' || agentType === 'both') && (
-            <label className="block">Chatbot Goal
-              <textarea rows={3} value={chatbotGoal} onChange={(e) => setChatbotGoal(e.target.value)} aria-label="Chatbot Goal" />
-            </label>
-          )}
-          <div className="cta-row">
-            <button
-              className="btn small"
-              onClick={() => {
-                setVoiceGoal(suggestGoal(industry, businessName.trim(), 'voice'));
-                setChatbotGoal(suggestGoal(industry, businessName.trim(), 'chat'));
-              }}
-            >
-              Let AI Suggest
-            </button>
-            <button className="btn primary" onClick={next}>Next</button>
-          </div>
-          <p className="muted small">Suggestions are generated from the industry and business name, and can be edited.</p>
-        </>
-      )}
-      {step === 4 && (
-        <>
-          <textarea rows={4} value={services} onChange={(e) => setServices(e.target.value)} placeholder={'Haircut — Rs. 800\nFacial — Rs. 2,500'} aria-label="Services and prices" />
-          <button className="btn primary" onClick={next}>Next</button>
-        </>
-      )}
-      {step === 5 && (
-        <div className="widget-input inline">
-          <input value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Open daily from 11 AM to 9 PM" aria-label="Business hours" />
-          <button onClick={next}>Next</button>
-        </div>
-      )}
-      {step === 6 && (
-        <>
-          <textarea rows={2} value={firstMessage} onChange={(e) => setFirstMessage(e.target.value)} aria-label="First message" />
-          <button className="btn primary" onClick={next}>Next</button>
-        </>
-      )}
-      {step === 7 && (
-        <button className="btn primary big" onClick={finish}>Create Agent</button>
-      )}
-      {err && <p className="err">{err}</p>}
-      <p className="muted small">Goals are filled in from the template — you can edit them in Studio.</p>
+      {err && step !== 'form' && <p className="err">{err}</p>}
     </div>
   );
+}
+
+// ---- AI lead finder ----
+
+export interface FinderResult {
+  businessName: string;
+  email: string;
+  industry: string;
+}
+
+export function parseFinderQuery(text: string): { count: number; niche: string; city: string } | null {
+  const m = text.trim().match(/find\s+me\s+(\d+)?\s*emails?\s+of\s+(.+)/i);
+  if (!m) return null;
+  let rest = m[2].trim().replace(/\s+in\s+/i, ' ').replace(/\s+$/, '');
+  const words = rest.split(/\s+/).filter(Boolean);
+  if (words.length < 1) return null;
+  const city = words.length > 1 ? words[words.length - 1] : '';
+  const niche = words.length > 1 ? words.slice(0, -1).join(' ') : words[0];
+  return { count: m[1] ? Math.max(1, Math.min(50, Number(m[1]))) : 10, niche, city };
+}
+
+function stem(w: string): string {
+  return w.toLowerCase().replace(/s$/, '');
+}
+
+export function findProspects(prospects: Prospect[], niche: string, count: number): FinderResult[] {
+  const terms = niche.toLowerCase().split(/\s+/).filter(Boolean).map(stem);
+  const scored = prospects
+    .map((pr) => {
+      const hay = `${pr.businessName} ${pr.industry}`.toLowerCase();
+      const hits = terms.filter((t) => hay.includes(t) || hay.split(/[^a-z]+/).some((w) => stem(w) === t)).length;
+      return { pr, hits };
+    })
+    .filter((x) => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+  return scored.slice(0, count).map((x) => ({ businessName: x.pr.businessName, email: x.pr.email, industry: x.pr.industry }));
+}
+
+interface FinderBlockProps {
+  query: string;
+  results: FinderResult[];
+  requested: number;
+  note: string;
+}
+
+export function FinderResults(p: FinderBlockProps) {
+  const [copied, setCopied] = useState('');
+  const [sourceFor, setSourceFor] = useState<string | null>(null);
+
+  async function copyAll() {
+    const text = p.results.map((r) => `${r.businessName} <${r.email}>`).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied('Copied all emails.');
+    } catch {
+      setCopied('Copy failed — please select the list and copy it manually.');
+    }
+  }
+
+  function exportList() {
+    const csv = ['Business Name,Email,Industry', ...p.results.map((r) => `"${r.businessName.replace(/"/g, '""')}","${r.email}","${r.industry}"`)].join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const aEl = document.createElement('a');
+    aEl.href = url;
+    aEl.download = 'leads.csv';
+    aEl.click();
+    URL.revokeObjectURL(url);
+    setCopied('List exported as leads.csv.');
+  }
+
+  return (
+    <div className="finder-results">
+      <div className="finder-head">
+        <strong>
+          {p.results.length} result{p.results.length === 1 ? '' : 's'} for &ldquo;{p.query}&rdquo;
+        </strong>
+        <div className="row-actions">
+          <button className="btn small" onClick={copyAll}>Copy all</button>
+          <button className="btn small" onClick={exportList}>Export list</button>
+        </div>
+      </div>
+      {p.results.length === 0 ? (
+        <p className="muted">
+          No matching businesses in your prospects list yet. Add prospects in the Prospects tab, or
+          wait for live web search — finding businesses on the web needs a search backend (Phase 2).
+        </p>
+      ) : (
+        <ul className="list">
+          {p.results.map((r) => (
+            <li key={r.email} className="client-row">
+              <div className="client-main">
+                <strong>{r.businessName}</strong>
+                <div className="muted small">{r.email} · {r.industry}</div>
+                {sourceFor === r.email && (
+                  <div className="muted small">Source: your Prospects list (added by you or your team).</div>
+                )}
+              </div>
+              <div className="row-actions">
+                <a className="btn small" href={`mailto:${r.email}?subject=${encodeURIComponent('Your AI agent demo')}`}>Send Email</a>
+                <a
+                  className="btn small"
+                  href={`https://www.google.com/search?q=${encodeURIComponent(r.businessName)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Website
+                </a>
+                <button className="btn small" onClick={() => setSourceFor(sourceFor === r.email ? null : r.email)}>Source</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {p.note && <p className="muted small">{p.note}</p>}
+      {copied && <p className="ok">{copied}</p>}
+    </div>
+  );
+}
+
+// ---- AI Home shell ----
+
+interface ChatRecord {
+  id: string;
+  title: string;
+  kind: 'build' | 'finder';
+  prompt: string;
+  results?: FinderResult[];
+  requested?: number;
+  note?: string;
 }
 
 interface AIHomeProps {
   agentCount: number;
   leadCount: number;
   clientCount: number;
+  sellerName: string;
+  brandName: string;
+  prospects: Prospect[];
   onCreate: (input: GuidedAgentInput) => string;
   onCreated: (agentId: string) => void;
   onOpenAdvanced: () => void;
@@ -225,80 +346,251 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-export default function AIHome(p: AIHomeProps) {
-  const [started, setStarted] = useState(false);
-  const [prompt, setPrompt] = useState('');
-  const [seedPrompt, setSeedPrompt] = useState('');
-  const [initialType, setInitialType] = useState<AgentType>('both');
-  const [chatKey, setChatKey] = useState(0);
+function uid(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
-  function start(type: AgentType, text: string) {
+export default function AIHome(p: AIHomeProps) {
+  const [chats, setChats] = useState<ChatRecord[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [initialType, setInitialType] = useState<AgentType>('both');
+  const [seedPrompt, setSeedPrompt] = useState('');
+  const [chatKey, setChatKey] = useState(0);
+  const [listening, setListening] = useState(false);
+  const [micHint, setMicHint] = useState('');
+  const recogRef = useRef<{ stop: () => void } | null>(null);
+
+  const active = chats.find((c) => c.id === activeId) ?? null;
+  const firstName = (p.sellerName.trim().split(/\s+/)[0] || 'Seller');
+
+  function startBuild(type: AgentType, text: string) {
+    const id = uid();
+    setChats((cs) => [{ id, title: 'Build Call Agent + Chatbot', kind: 'build', prompt: text }, ...cs]);
+    setActiveId(id);
     setInitialType(type);
     setSeedPrompt(text);
-    setStarted(true);
+    setChatKey((k) => k + 1);
+    setPrompt('');
+  }
+
+  function startFinder(text: string) {
+    const parsed = parseFinderQuery(text);
+    if (!parsed) return;
+    const results = findProspects(p.prospects, parsed.niche, parsed.count);
+    const note =
+      results.length < parsed.count
+        ? `Showing ${results.length} matching prospect${results.length === 1 ? '' : 's'} from your list. Live web search will find more once a search backend is connected (Phase 2).`
+        : 'Matched from your Prospects list.';
+    const id = uid();
+    setChats((cs) => [{
+      id,
+      title: text.length > 34 ? `${text.slice(0, 34)}…` : text,
+      kind: 'finder',
+      prompt: text,
+      results,
+      requested: parsed.count,
+      note,
+    }, ...cs]);
+    setActiveId(id);
+    setPrompt('');
   }
 
   function submitPrompt(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
-    start(detectType(text), text);
+    if (!text) return;
+    if (parseFinderQuery(text)) startFinder(text);
+    else startBuild(detectType(text), text);
   }
 
   function newChat() {
-    setStarted(false);
+    setActiveId(null);
     setPrompt('');
     setSeedPrompt('');
     setInitialType('both');
     setChatKey((k) => k + 1);
   }
 
-  return (
-    <div style={{ maxWidth: 760, margin: '0 auto', paddingTop: 24 }}>
-      <div className="client-row">
-        <span className="eyebrow">AI Home</span>
-        <button className="btn small ghost" onClick={newChat}>New Chat</button>
-      </div>
+  function openChat(c: ChatRecord) {
+    setActiveId(c.id);
+    if (c.kind === 'build') {
+      setInitialType('both');
+      setSeedPrompt(c.prompt);
+      setChatKey((k) => k + 1);
+    }
+  }
 
-      {!started ? (
-        <>
-          <h1 style={{ fontSize: 34, letterSpacing: '-0.02em', margin: '18px 0 8px' }}>What do you want to build today?</h1>
-          <p className="muted" style={{ fontSize: 16, maxWidth: 560 }}>
-            Describe the agent you need, or start with an option below. A short guided chat will set it up for you.
-          </p>
-          <form className="widget-input inline" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
-            <input
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="e.g. A booking agent for my salon…"
-              aria-label="Describe the agent you want to build"
-            />
-            <button type="submit">Start</button>
-          </form>
-          <div className="cta-row" role="group" aria-label="Build options">
-            <button className="btn" onClick={() => start('voice', '')}>Call Agent</button>
-            <button className="btn" onClick={() => start('chat', '')}>Chatbot</button>
-            <button className="btn" onClick={() => start('both', '')}>Both</button>
-          </div>
-          <p className="muted small" style={{ marginTop: 22 }}>
-            {plural(p.agentCount, 'agent')} · {plural(p.leadCount, 'lead')} · {plural(p.clientCount, 'client')}
-          </p>
-          <p style={{ marginTop: 6 }}>
-            <button className="btn small ghost" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
-          </p>
-        </>
-      ) : (
-        <>
-          {seedPrompt && (
-            <div className="transcript">
-              <div className="bubble user">{seedPrompt}</div>
+  function toggleMic() {
+    const SR = (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown }).SpeechRecognition
+      || (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+    if (!SR) {
+      setMicHint('Voice input needs Chrome or Edge — you can type instead.');
+      return;
+    }
+    if (listening) {
+      recogRef.current?.stop();
+      return;
+    }
+    try {
+      const rec = new SR() as unknown as {
+        lang: string;
+        onresult: ((e: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
+        onend: (() => void) | null;
+        onerror: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      rec.lang = 'en-US';
+      rec.onresult = (e) => {
+        const t = e.results[0]?.[0]?.transcript ?? '';
+        if (t) setPrompt((prev) => (prev ? `${prev} ${t}` : t));
+      };
+      rec.onend = () => { setListening(false); recogRef.current = null; };
+      rec.onerror = () => { setListening(false); recogRef.current = null; };
+      recogRef.current = rec;
+      rec.start();
+      setListening(true);
+      setMicHint('');
+    } catch {
+      setMicHint('Microphone could not start in this browser.');
+    }
+  }
+
+  return (
+    <div className="ai-home-layout">
+      <aside className="ai-home-side" aria-label="Chat history">
+        <div className="ai-home-brand">
+          <img src="/logo.svg" alt="" className="logo" />
+          <strong>{p.brandName}</strong>
+        </div>
+        <button className="btn primary" onClick={newChat}>+ New Chat</button>
+        <div className="ai-home-today">TODAY</div>
+        <ul className="ai-history">
+          {chats.map((c) => (
+            <li key={c.id}>
+              <button
+                className={`ai-history-item ${activeId === c.id ? 'active' : ''}`}
+                onClick={() => openChat(c)}
+                title={c.title}
+              >
+                {c.title}
+              </button>
+            </li>
+          ))}
+          {chats.length === 0 && <li className="muted small">No chats yet — start one below.</li>}
+        </ul>
+      </aside>
+
+      <div className="ai-home-main">
+        <div className="ai-home-top">
+          <span className="eyebrow">AI HOME</span>
+          <button className="btn small ghost" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
+        </div>
+
+        {!active ? (
+          <>
+            <h1 className="ai-greet">Hey, {firstName}</h1>
+            <p className="ai-sub">What would you like to work on today?</p>
+            <form className="ai-input-bar" onSubmit={submitPrompt}>
+              <button
+                type="button"
+                className={`ai-mic ${listening ? 'listening' : ''}`}
+                onClick={toggleMic}
+                aria-label="Speak your request"
+                title="Speak your request"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0M12 17v4" />
+                </svg>
+              </button>
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Type a message… e.g. Find me 10 emails of salons in Houston"
+                aria-label="Describe the agent you want to build, or ask for leads"
+              />
+              <button type="submit" className="ai-send" aria-label="Send">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </button>
+            </form>
+            {micHint && <p className="muted small">{micHint}</p>}
+            <div className="ai-chips" role="group" aria-label="Build options">
+              {BUILD_CHIPS.map((c) => (
+                <button key={c.type} className="ai-chip" onClick={() => startBuild(c.type, c.label)}>
+                  {c.type === 'voice' && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.5.6 3.6.1.3 0 .7-.2 1l-2.3 2.2z" /></svg>
+                  )}
+                  {c.type === 'chat' && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z" /></svg>
+                  )}
+                  {c.type === 'both' && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="4" width="13" height="12" rx="2" /><path d="M16 9h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3M8 20h8" /></svg>
+                  )}
+                  {c.label}
+                </button>
+              ))}
             </div>
-          )}
-          <GuidedBuilder key={chatKey} initialAgentType={initialType} onCreate={p.onCreate} onCreated={p.onCreated} />
-          <p style={{ marginTop: 6 }}>
-            <button className="btn small ghost" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
-          </p>
-        </>
-      )}
+            <p className="muted small" style={{ marginTop: 22 }}>
+              {plural(p.agentCount, 'agent')} · {plural(p.leadCount, 'lead')} · {plural(p.clientCount, 'client')}
+            </p>
+          </>
+        ) : active.kind === 'finder' ? (
+          <>
+            <div className="transcript">
+              <div className="bubble user">{active.prompt}</div>
+              <div className="bubble agent">
+                Here are the businesses I found in your prospects list. Use Send Email to reach out, or
+                add more prospects to widen the search.
+              </div>
+            </div>
+            <FinderResults
+              query={active.prompt}
+              results={active.results ?? []}
+              requested={active.requested ?? 10}
+              note={active.note ?? ''}
+            />
+            <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="What would you like to do next?"
+                aria-label="What would you like to do next?"
+              />
+              <button type="submit" className="ai-send" aria-label="Send">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </button>
+            </form>
+          </>
+        ) : (
+          <>
+            {seedPrompt && (
+              <div className="transcript">
+                <div className="bubble user">{seedPrompt}</div>
+              </div>
+            )}
+            <GuidedBuilder key={chatKey} initialAgentType={initialType} onCreate={p.onCreate} onCreated={p.onCreated} />
+            <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="What would you like to do next?"
+                aria-label="What would you like to do next?"
+              />
+              <button type="submit" className="ai-send" aria-label="Send">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </button>
+            </form>
+          </>
+        )}
+      </div>
     </div>
   );
 }

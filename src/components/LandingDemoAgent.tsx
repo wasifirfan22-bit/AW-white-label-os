@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { answerQuestion } from '../lib/chatbot';
+import { answerQuestionAsync } from '../lib/chatbot';
 import { PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
@@ -14,6 +14,10 @@ interface Props {
   soundOn?: boolean;
   onToggleSound?: () => void;
   onSpeakingChange?: (speaking: boolean) => void;
+  // Set by the hero orb / "Start talking" tap: open the panel already in
+  // voice mode (voice on + listening). Consumed once via onAutoTalkDone.
+  autoTalk?: boolean;
+  onAutoTalkDone?: () => void;
 }
 
 const GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients. Pick a question below or type your own.`;
@@ -177,6 +181,8 @@ export default function LandingDemoAgent({
   soundOn = false,
   onToggleSound,
   onSpeakingChange,
+  autoTalk = false,
+  onAutoTalkDone,
 }: Props) {
   const [mode, setMode] = useState<Mode>('platform');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -196,6 +202,12 @@ export default function LandingDemoAgent({
   const recognitionRef = useRef<RecognitionLike | null>(null);
   const spokenCountRef = useRef(0);
   const prevSoundRef = useRef(soundOn);
+  // Set by a one-tap "Talk to Ava" while voice is off: Ava greets by voice
+  // first (existing speak effects), then the mic opens when her line ends,
+  // so the mic never hears Ava's own voice. Cleared after 20s as a safety net.
+  const listenAfterSpeechRef = useRef(false);
+  const listenAfterSpeechTimerRef = useRef<number | undefined>(undefined);
+  const startListeningRef = useRef<() => void>(() => {});
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
 
@@ -238,6 +250,17 @@ export default function LandingDemoAgent({
       const done = () => {
         setSpeaking(false);
         onSpeakingChange?.(false);
+        // One-tap talk flow: Ava's line just ended — open the mic now, so
+        // the visitor can answer. Skip while another line is still speaking
+        // (a cancelled line's error fires first); that line's end retries.
+        if (listenAfterSpeechRef.current) {
+          try {
+            if (window.speechSynthesis?.speaking) return;
+          } catch { /* ignore */ }
+          listenAfterSpeechRef.current = false;
+          window.clearTimeout(listenAfterSpeechTimerRef.current);
+          if (micAvailable) startListeningRef.current();
+        }
       };
       utter.onend = done;
       utter.onerror = done;
@@ -435,7 +458,7 @@ export default function LandingDemoAgent({
     }
 
     const knowledge = mode === 'platform' ? platformKnowledge(settings) : BUSINESS_DEMOS[mode].knowledge;
-    const reply = answerQuestion(text, knowledge, business);
+    const reply = await answerQuestionAsync(text, knowledge, business);
 
     // 3 exchanges ke baad demo offer (ek dafa).
     if (mode === 'platform' && count >= 3 && !leadDone) {
@@ -485,6 +508,49 @@ export default function LandingDemoAgent({
     }
   }
 
+  startListeningRef.current = startListening;
+
+  // One tap: voice on + mic listening. The spoken question flows through
+  // the same send() -> answerQuestionAsync() brain as typed questions, and the
+  // reply is spoken via the existing TTS path (messages effect above).
+  // When voice was off, Ava greets by voice first and the mic opens when
+  // her line ends (listenAfterSpeechRef) — the mic never hears her own
+  // voice. When the mic is unavailable, the tap still turns voice on so
+  // replies are spoken aloud; the visitor types instead.
+  function talkToAva() {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    if (!soundOn && onToggleSound) {
+      onToggleSound();
+      if (micAvailable) {
+        listenAfterSpeechRef.current = true;
+        window.clearTimeout(listenAfterSpeechTimerRef.current);
+        listenAfterSpeechTimerRef.current = window.setTimeout(() => {
+          listenAfterSpeechRef.current = false;
+        }, 20000);
+      }
+      return;
+    }
+    startListening();
+  }
+
+  const talkToAvaRef = useRef(talkToAva);
+  talkToAvaRef.current = talkToAva;
+
+  // Orb / "Start talking" tap (a real user gesture): open already talking.
+  // The greeting is spoken automatically when voice is on — the messages
+  // effect speaks each new agent line, and the sound-on effect speaks the
+  // latest line — and reduced-motion still shows it as text only.
+  useEffect(() => {
+    if (open && autoTalk) {
+      onAutoTalkDone?.();
+      talkToAvaRef.current();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, autoTalk]);
+
   const chips =
     mode === 'platform'
       ? ['How do I become a seller?', 'What is the yearly fee?', 'What can the agent do?', 'I want a demo']
@@ -533,6 +599,25 @@ export default function LandingDemoAgent({
           </button>
         ))}
       </div>
+      {landingPanel && (
+        <>
+          <button
+            type="button"
+            className={`talk-btn${listening ? ' listening' : ''}`}
+            onClick={talkToAva}
+            aria-pressed={listening}
+            aria-label={listening ? 'Stop listening' : 'Talk to Ava — tap and speak'}
+          >
+            <MicIcon />
+            <span>{listening ? 'Listening… tap to stop' : 'Talk to Ava'}</span>
+          </button>
+          <p className="voice-hint">
+            {micAvailable
+              ? 'Tap the mic and ask — or type below.'
+              : 'Voice input needs Chrome or Edge — you can type instead.'}
+          </p>
+        </>
+      )}
       <div className="widget-body" ref={scrollRef}>
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
@@ -546,18 +631,17 @@ export default function LandingDemoAgent({
         ))}
       </div>
       <div className="widget-input">
-        {micAvailable && (
-          <button
-            type="button"
-            className={`mic-btn${listening ? ' listening' : ''}`}
-            onClick={() => (listening ? stopListening() : startListening())}
-            aria-pressed={listening}
-            aria-label={listening ? 'Stop listening' : 'Speak to Ava'}
-            title={listening ? 'Listening… tap to stop' : 'Speak to Ava'}
-          >
-            <MicIcon />
-          </button>
-        )}
+        <button
+          type="button"
+          className={`mic-btn${listening ? ' listening' : ''}`}
+          onClick={() => (listening ? stopListening() : startListening())}
+          disabled={!micAvailable}
+          aria-pressed={listening}
+          aria-label={listening ? 'Stop listening' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge'}
+          title={listening ? 'Listening… tap to stop' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge — you can type instead'}
+        >
+          <MicIcon />
+        </button>
         <input
           ref={inputRef}
           value={draft}

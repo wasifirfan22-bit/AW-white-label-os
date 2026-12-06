@@ -562,6 +562,24 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(0,0,0,.18); }
   50% { box-shadow: 0 0 0 7px rgba(0,0,0,0); }
 }
+.widget-input .mic-btn:disabled { opacity: .45; cursor: not-allowed; }
+.widget-input .mic-btn:disabled:hover { background: #fff; }
+
+/* One-tap voice entry in the landing demo panel (black/white, like the rest). */
+.is-landing-panel .talk-btn {
+  display: flex; align-items: center; justify-content: center; gap: 9px;
+  width: calc(100% - 24px); margin: 12px 12px 0; padding: 12px 18px;
+  background: #111; color: #fff; border: 1px solid #111; border-radius: 999px;
+  font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+}
+.is-landing-panel .talk-btn:hover { background: #2b2b2b; }
+.is-landing-panel .talk-btn.listening {
+  background: #fff; color: #111;
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+.is-landing-panel .voice-hint {
+  margin: 8px 16px 0; font-size: 13px; color: #6b7280; text-align: center;
+}
 
 @media (max-width: 920px) {
   .cine-hero { padding-bottom: 84px; }
@@ -593,6 +611,7 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   .cine-orb-core,
   .cine-orb-ring,
   .widget-input .mic-btn.listening,
+  .is-landing-panel .talk-btn.listening,
   .voice-pill.is-speaking { animation: none !important; }
   .cine-panel, .cine-panel-scrim, .cine-panel-layer { transition: none; }
 }
@@ -799,4 +818,177 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   .pricing-footer-grid { grid-template-columns: 1fr; }
   .co-promo-row { flex-direction: column; }
   .co-promo-row .pill-btn { width: 100%; }
+}
+
+/* ---- Afaq-style Studio: tabs, Talk panel, Dialer, grouped sidebar ---- */
+.studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.studio-main { min-width: 0; }
+.studio-title { font-size: 24px; letter-spacing: -0.02em; font-weight: 750; }
+.studio-side { position: sticky; top: 12px; }
+.talk-panel { display: flex; flex-direction: column; gap: 10px; }
+.talk-head { display: flex; gap: 12px; align-items: center; }
+.talk-avatar {
+  width: 44px; height: 44px; border-radius: 50%; background: #111; color: #fff;
+  display: flex; align-items: center; justify-content: center; font-weight: 750; font-size: 15px; flex: none;
+}
+.talk-voice-list li { padding: 10px 12px; }
+.side-advanced { margin-top: 10px; border-top: 1px solid var(--line); border-radius: 0; padding-top: 12px; }
+
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 14px 0; }
+.stat-card {
+  border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+  display: flex; flex-direction: column; gap: 2px; background: #fff;
+}
+.stat-num { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; }
+.empty-state {
+  border: 1px dashed var(--line-dark); border-radius: 10px; padding: 22px;
+  color: var(--muted); text-align: center; margin: 12px 0;
+}
+
+.dialer-overlay {
+  position: fixed; inset: 0; background: rgba(17, 17, 17, 0.45);
+  display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+}
+.dialer-card {
+  background: #fff; border-radius: 16px; padding: 22px; width: 100%; max-width: 360px;
+  display: flex; flex-direction: column; gap: 12px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25);
+}
+.dialer-display {
+  border: 1px solid var(--line-dark); border-radius: 10px; padding: 12px 14px;
+  font-size: 22px; font-weight: 700; letter-spacing: 0.06em; text-align: center; min-height: 52px;
+  background: #fafafa;
+}
+.dialer-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.dialer-key {
+  padding: 14px 0; font-size: 20px; font-weight: 650; border: 1px solid var(--line-dark);
+  border-radius: 10px; background: #fff; cursor: pointer;
+}
+.dialer-key:hover { background: #f0f0f0; }
+.dialer-call { flex: 1; }
+
+/* Dashboard polish: roomier cards and stronger agent cards (monochrome). */
+.agent-card { padding: 18px; gap: 8px; }
+.agent-card > .muted { font-size: 14px; }
+.dash-main .card.wide { padding: 22px; }
+
+@media (max-width: 920px) {
+  .studio-layout { grid-template-columns: 1fr; }
+  .studio-side { position: static; }
+}
+
+/* ---- Afaq-exact reconciliation: AI Home, Studio top bar, modals, Agents list ---- */
+
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 14px 0; }
+
+/* AI Home (chat-first, with history sidebar) */
+.ai-home-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 0; background: #fff; border: 1px solid var(--ink); border-radius: 16px; overflow: hidden; min-height: 560px; }
+.ai-home-side { border-right: 1px solid var(--line); padding: 18px 14px; display: flex; flex-direction: column; gap: 12px; background: #fafafa; }
+.ai-home-brand { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.ai-home-today { font-size: 11px; font-weight: 700; letter-spacing: .12em; color: #666; margin-top: 6px; }
+.ai-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.ai-history-item { width: 100%; text-align: left; background: transparent; border: none; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; cursor: pointer; color: #222; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-history-item:hover { background: #eee; }
+.ai-history-item.active { background: #111; color: #fff; }
+.ai-home-main { padding: 26px 34px; min-width: 0; }
+.ai-home-top { display: flex; justify-content: space-between; align-items: center; }
+.ai-greet { font-size: 34px; margin: 26px 0 4px; }
+.ai-sub { font-size: 17px; color: #555; margin: 0 0 22px; }
+.ai-input-bar { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line-dark); border-radius: 999px; padding: 6px 8px 6px 14px; background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.06); max-width: 640px; }
+.ai-input-bar input { flex: 1; border: none; outline: none; font-size: 15px; background: transparent; min-width: 0; }
+.ai-mic { border: none; background: transparent; cursor: pointer; padding: 8px; border-radius: 50%; color: #111; display: inline-flex; }
+.ai-mic:hover { background: #f0f0f0; }
+.ai-mic.listening { background: #111; color: #fff; animation: mic-pulse 1.2s ease-in-out infinite; }
+@keyframes mic-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+.ai-send { width: 38px; height: 38px; border-radius: 50%; border: none; background: #111; color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ai-send:hover { background: #000; }
+.ai-chips { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+.ai-chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line-dark); background: #fff; border-radius: 999px; padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.ai-chip:hover { background: #111; color: #fff; border-color: #111; }
+.ai-chat-flow { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.ai-inline-row { display: flex; gap: 8px; align-items: center; max-width: 520px; }
+.ai-inline-row input { flex: 1; }
+.industry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.industry-pill { border: 1px solid var(--line-dark); background: #fff; border-radius: 999px; padding: 9px 10px; font-size: 13.5px; cursor: pointer; text-align: center; }
+.industry-pill:hover { border-color: #111; }
+.industry-pill.selected { background: #111; color: #fff; border-color: #111; }
+.ai-agent-form { display: flex; flex-direction: column; gap: 10px; }
+
+/* Lead finder results */
+.finder-results { margin-top: 14px; }
+.finder-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+
+/* Studio top bar (3 zones) */
+.studio-topbar { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.studio-top-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.studio-name-row { display: flex; align-items: center; gap: 8px; }
+.studio-agent-name { font-size: 17px; }
+.studio-top-centre { display: flex; align-items: center; gap: 10px; margin: 0 auto; }
+.studio-robot { font-size: 26px; line-height: 1; }
+.studio-top-right { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+
+/* Modals */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 60px 16px 16px; overflow-y: auto; }
+.modal-card { background: #fff; border-radius: 16px; border: 1px solid var(--line-dark); padding: 22px; width: min(560px, 100%); box-shadow: 0 24px 60px rgba(0,0,0,.25); }
+.modal-card.wide-modal { width: min(680px, 100%); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+
+/* Agents list */
+.agents-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.filter-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.filter-pill { border: 1px solid var(--line-dark); background: #fff; border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+.filter-pill.active { background: #111; color: #fff; border-color: #111; }
+.agent-card-top { display: flex; align-items: center; gap: 10px; }
+.menu-wrap { position: relative; }
+.menu-pop { position: absolute; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid var(--line-dark); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.16); min-width: 170px; z-index: 20; padding: 4px; display: flex; flex-direction: column; }
+.menu-pop button { text-align: left; background: none; border: none; padding: 9px 12px; font-size: 14px; cursor: pointer; border-radius: 6px; }
+.menu-pop button:hover { background: #f0f0f0; }
+
+/* Talk panel READY + test link green accents (as Afaq shows them) */
+.talk-ready { font-weight: 700; letter-spacing: .08em; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.ready-dot { width: 10px; height: 10px; border-radius: 50%; background: #16a34a; display: inline-block; }
+.ready-line { color: #15803d; font-weight: 700; display: flex; align-items: center; gap: 8px; justify-content: center; }
+.business-pill { display: inline-block; border: 1px solid var(--line-dark); border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; margin: 6px 0 2px; }
+.call-btn-green { background: #16a34a; color: #fff; border: none; }
+.call-btn-green:hover { background: #15803d; }
+
+/* Chatbot Builder website preview */
+.site-preview { border: 1px solid var(--line-dark); border-radius: 12px; overflow: hidden; margin: 12px 0; background: #fafafa; }
+.site-preview-bar { display: flex; align-items: center; gap: 6px; background: #eee; padding: 8px 12px; }
+.site-dot { width: 10px; height: 10px; border-radius: 50%; background: #bbb; }
+.site-url { margin-left: 8px; font-size: 12.5px; color: #555; }
+.site-preview-body { padding: 18px; }
+.site-preview-widget { padding: 0 18px 18px; }
+
+/* Widget theme swatches (client widget setting, not dashboard chrome) */
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }
+.theme-swatch { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line-dark); background: #fff; border-radius: 10px; padding: 9px 12px; font-size: 13.5px; cursor: pointer; }
+.theme-swatch.selected { border-color: #111; box-shadow: 0 0 0 1px #111; }
+.swatch-dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); flex-shrink: 0; }
+
+/* Sidebar bottom: Settings + notifications */
+.side-bottom { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.side-bell-wrap { position: relative; }
+.notifications-panel { position: absolute; left: 0; bottom: calc(100% + 8px); background: #fff; border: 1px solid var(--line-dark); border-radius: 12px; box-shadow: 0 16px 44px rgba(0,0,0,.18); width: 260px; padding: 12px; z-index: 30; }
+.notifications-panel h3 { margin: 0 0 6px; font-size: 14px; }
+.notifications-panel .side-item { width: 100%; text-align: left; }
+
+/* Knowledge Base add cards */
+.kb-add-card { text-align: left; cursor: pointer; }
+.kb-add-card:hover { border-color: #111; }
+
+/* Widget position: left dock */
+.widget-fab.pos-left { left: 18px; right: auto; }
+.widget-box.pos-left { left: 14px; right: auto; }
+
+/* AI Home full width (global sidebar hidden) */
+.dash-layout.ai-home-full { display: block; }
+.dash-layout.ai-home-full .dash-main { max-width: none; }
+
+@media (max-width: 920px) {
+  .ai-home-layout { grid-template-columns: 1fr; }
+  .ai-home-side { border-right: none; border-bottom: 1px solid var(--line); }
+  .ai-home-main { padding: 20px; }
+  .industry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .studio-top-centre { margin: 0; }
 }
