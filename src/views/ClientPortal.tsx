@@ -28,7 +28,7 @@ export default function ClientPortal({ client, agent, state, accent, onBack, onT
 
       <div className="grid3">
         <div className="card kpi">
-          <span className="kpi-num">{agent ? (agent.active ? 'ON' : 'OFF') : '—'}</span>
+          <span className="kpi-num">{agent ? (agent.status === 'active' ? 'ON' : agent.status === 'paused' ? 'Paused' : 'Draft') : '—'}</span>
           <span>Agent status {agent ? `(${agent.name})` : '(agent nahi bana)'}</span>
           {agent && (
             <button className="btn small" onClick={() => onToggleAgent(agent.id)}>
@@ -37,12 +37,12 @@ export default function ClientPortal({ client, agent, state, accent, onBack, onT
           )}
         </div>
         <div className="card kpi">
-          <span className="kpi-num">{chatCount}</span>
-          <span>Is session ki chats (widget demo se)</span>
+          <span className="kpi-num">{agent ? agent.chatsCount : chatCount}</span>
+          <span>Chats (widget se)</span>
         </div>
         <div className="card kpi">
-          <span className="kpi-num">{calls.length}</span>
-          <span>Calls (demo entries)</span>
+          <span className="kpi-num">{agent ? agent.callsCount : calls.length}</span>
+          <span>Test calls</span>
         </div>
       </div>
 
@@ -85,6 +85,11 @@ export default function ClientPortal({ client, agent, state, accent, onBack, onT
               <li key={l.id}>
                 <strong>{l.name}</strong> · {l.phone} {l.demo && <span className="tag">Demo</span>}
                 <div className="muted">{l.at} — {l.note}</div>
+                {l.collectedData && Object.keys(l.collectedData).length > 0 && (
+                  <div className="collected">
+                    {Object.entries(l.collectedData).map(([k, v]) => <span key={k} className="tag">{k}: {v}</span>)}
+                  </div>
+                )}
               </li>
             ))}
           </ul>

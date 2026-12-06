@@ -1,17 +1,18 @@
 import ChatWidget from '../components/ChatWidget';
-import type { Agent, ChatMessage, Client } from '../lib/types';
+import type { Agent, ChatMessage, Client, KnowledgeSource } from '../lib/types';
 
 interface Props {
   client: Client;
   agent: Agent;
+  sources: KnowledgeSource[];
   messages: ChatMessage[];
   onMessages: (msgs: ChatMessage[]) => void;
-  onLead: (name: string, phone: string, note: string) => void;
+  onLead: (name: string, phone: string, note: string, collectedData: Record<string, string>) => void;
   accent: string;
   onBack: () => void;
 }
 
-export default function WidgetDemo({ client, agent, messages, onMessages, onLead, accent, onBack }: Props) {
+export default function WidgetDemo({ client, agent, sources, messages, onMessages, onLead, accent, onBack }: Props) {
   return (
     <div className="demo-page">
       <button className="btn ghost" onClick={onBack}>← Dashboard par wapas</button>
@@ -23,7 +24,8 @@ export default function WidgetDemo({ client, agent, messages, onMessages, onLead
         </p>
         <p>
           Neeche right corner par chat button hai — wahi widget jo client ki asal website par
-          lagega. Sawal pooch kar test karein, masalan price, timings ya booking.
+          lagega. Sawal pooch kar test karein, masalan price, timings ya booking. Booking par
+          agent Studio mein ON kiye gaye data fields poochega.
         </p>
         <div className="grid3">
           <div className="card"><h3>Services</h3><p className="muted">Agent ki knowledge se jawab milta hai — jo seller ne agent builder mein likha.</p></div>
@@ -31,7 +33,7 @@ export default function WidgetDemo({ client, agent, messages, onMessages, onLead
           <div className="card"><h3>24/7 jawab</h3><p className="muted">Raat ko bhi visitor ko jawab milta hai, lead haath se nahi jati.</p></div>
         </div>
       </div>
-      <ChatWidget agent={agent} businessName={client.businessName} messages={messages} onMessages={onMessages} onLead={onLead} accent={accent} />
+      <ChatWidget agent={agent} businessName={client.businessName} sources={sources} messages={messages} onMessages={onMessages} onLead={onLead} accent={accent} />
     </div>
   );
 }

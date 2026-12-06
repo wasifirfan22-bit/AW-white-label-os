@@ -1,4 +1,4 @@
-# AW White Label Hub — Phase 1 MVP
+# AW White Label Hub — Phase 1 + 1.1 MVP
 
 White-label AI agents resale platform (Afaq / AI Can Handle model, platform AW Tech ka apna).
 Wasif platform owner hai: sellers ko yearly platform account bechta hai, sellers aage
@@ -32,6 +32,29 @@ npm run preview    # build ko local par dekhna
 | Supabase | Schema tayyar hai, app demo mode mein hai jab tak .env na lage |
 
 Demo data par "Demo" tag laga hai. Koi fake price, fake testimonial ya fake "live call" claim nahi hai.
+
+## Phase 1.1 (reference video se — AI Can Handle dashboard walkthrough)
+
+Video (`video_concept_notes.md` goal files mein) ke dashboard screens hamari build mein jod diye gaye hain:
+
+| Cheez | Phase 1.1 ki halat |
+|---|---|
+| Industry picker (15 industries) + goal templates | Dono builders mein hai — industry chunte hi Voice Goal + Chatbot Goal bhar jata hai (edit ho sakta hai); "Let AI Suggest" local template se suggestion deta hai, koi API call nahi |
+| Agent Studio fields | First Message, System Prompt (facts se banta hai, editable), personality toggle, timezone, language, LLM model (sirf setting), responsiveness slider — sab save hota hai |
+| Data-collection schema | 11 fields + custom fields; widget aur test call booking par ON fields poochta hai aur lead par `collectedData` save hota hai |
+| Voice picker | OpenAI/ElevenLabs tabs, search, Preview browser ki awaaz mein (asal provider voice Phase 2) |
+| Draft/Publish lifecycle | Agent Draft banta hai; Publish → Active, Pause → Paused. Agents list mein type/status filters, search, calls/chats counts |
+| Public test link | `#/test/<agentId>` — "AI AGENT DEMO" card, Call button se test-call simulation; prospect ko yehi link bhejna hai. Demo mode mein link usi browser mein khulta hai jahan agent bana tha |
+| Connect cards | Phone Number (Phase 2 placeholder, saaf likha hai), Chatbot Embed snippet (copy), Agent Access portal link (`#/portal/<clientId>`, copy) |
+| Prospects tracker | Business \| Email \| Industry \| Test Link \| Status — "Create demo agent" industry template se draft agent + test link banata hai, status "Demo Sent" ho jata hai |
+| Knowledge sources | Text / URL / File (.txt/.md) sources per agent, ON/OFF toggle; chatbot enabled text/file sources se bhi jawab deta hai; URL Phase 2 mein auto-read hoga (saaf likha hai) |
+| Widget settings | Size (Compact/Normal/Large), icon (Dots/Stack/Bubbles/Phone), avatar upload, monochrome shade — widget demo mein nazar aata hai |
+| Sidebar sections | BUILD (AI Agents, Phone Numbers, Prospects) · MANAGE (Clients, Landing Page, Calendar, Leads) · FINANCE (Payments, Client Billing) · HELP (Help Videos, Support). Calendar bookings leads ke appointment data se aati hain; Payments manual records hain; Help Videos Phase 2 placeholder hain |
+| Schema | `supabase/schema.sql` mein agents ke naye columns, `prospects`, `knowledge_sources`, `leads.collected_data` + grants/RLS jod diye gaye (schema abhi run nahi hua, file edit ki gayi hai) |
+
+Phase 1 ka sab kuch waisa hi chalta hai: fee single-source-of-truth, black & white theme,
+landing demo agent, lead capture, support chat. Asal telephony, asal LLM/voice API calls,
+AI lead finder aur URL auto-read Phase 2 mein hain.
 
 ## Fee kahan se badalti hai
 

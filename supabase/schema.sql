@@ -1,4 +1,4 @@
--- AW White Label Hub — Supabase schema (Phase 1)
+-- AW White Label Hub — Supabase schema (Phase 1 + 1.1)
 -- Run order:
 --   1. Supabase dashboard mein naya project banayein (SehatPoint/Barerah se ALAG project).
 --   2. SQL Editor mein ye poori file ek dafa run karein.
@@ -74,6 +74,50 @@ create table if not exists public.agents (
   -- API keys Phase 2 mein encrypted server-side store hongi; yahan sirf reference flag hai.
   has_llm_key boolean not null default false,
   has_voice_key boolean not null default false,
+  -- Phase 1.1 studio fields
+  industry text not null default 'Other',
+  agent_type text not null default 'both' check (agent_type in ('voice', 'chat', 'both')),
+  status text not null default 'draft' check (status in ('draft', 'active', 'paused')),
+  voice_goal text not null default '',
+  chatbot_goal text not null default '',
+  first_message text not null default '',
+  system_prompt text not null default '',
+  personality_default boolean not null default true,
+  timezone text not null default 'Asia/Karachi',
+  language text not null default 'English+Urdu mix',
+  llm_model text not null default 'GPT-4.1 (recommended)',
+  responsiveness int not null default 50 check (responsiveness between 0 and 100),
+  voice_provider text not null default 'OpenAI' check (voice_provider in ('OpenAI', 'ElevenLabs')),
+  voice_name text not null default 'Alloy',
+  data_fields jsonb not null default '[]'::jsonb,
+  widget_settings jsonb not null default '{}'::jsonb,
+  calls_count int not null default 0,
+  chats_count int not null default 0,
+  created_at timestamptz not null default now()
+);
+
+-- Phase 1.1: seller ke prospects (demo-first selling tracker)
+create table if not exists public.prospects (
+  id uuid primary key default gen_random_uuid(),
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  business_name text not null,
+  email text not null,
+  industry text not null default 'Other',
+  test_agent_id uuid references public.agents (id) on delete set null,
+  status text not null default 'New' check (status in ('New', 'Demo Sent', 'Replied', 'Closed', 'Lost')),
+  created_at timestamptz not null default now()
+);
+
+-- Phase 1.1: agent knowledge sources (text/file abhi, URL Phase 2 auto-read)
+create table if not exists public.knowledge_sources (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references public.agents (id) on delete cascade,
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  kind text not null check (kind in ('text', 'url', 'file')),
+  title text not null,
+  content text not null default '',
+  url text,
+  enabled boolean not null default true,
   created_at timestamptz not null default now()
 );
 
@@ -124,10 +168,13 @@ create table if not exists public.leads (
   id uuid primary key default gen_random_uuid(),
   seller_id uuid not null references public.sellers (id) on delete cascade,
   client_id uuid not null references public.clients (id) on delete cascade,
+  agent_id uuid references public.agents (id) on delete set null,
   name text not null,
   phone text not null,
   note text,
   source text not null default 'chat_widget',
+  -- Phase 1.1: data-collection schema ke jawab (name/phone/service/appointment…)
+  collected_data jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -206,6 +253,7 @@ grant select on public.platform_settings to anon; -- landing price public hai
 grant select, insert, update, delete on
   public.platform_admins, public.platform_settings, public.sellers,
   public.seller_branding, public.clients, public.agents, public.agent_knowledge,
+  public.prospects, public.knowledge_sources,
   public.phone_numbers, public.calls, public.chats, public.leads,
   public.subscriptions, public.invoices, public.usage_events, public.support_messages
 to authenticated;
@@ -220,6 +268,8 @@ alter table public.seller_branding enable row level security;
 alter table public.clients enable row level security;
 alter table public.agents enable row level security;
 alter table public.agent_knowledge enable row level security;
+alter table public.prospects enable row level security;
+alter table public.knowledge_sources enable row level security;
 alter table public.phone_numbers enable row level security;
 alter table public.calls enable row level security;
 alter table public.chats enable row level security;
@@ -285,6 +335,22 @@ create policy knowledge_seller on public.agent_knowledge
 create policy knowledge_client_read on public.agent_knowledge
   for select to authenticated
   using (client_id = public.my_client_id());
+
+-- prospects: seller apne prospects, admin sab
+create policy prospects_seller on public.prospects
+  for all to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+-- knowledge_sources: seller apne agents ke sources, admin sab;
+-- client apne agent ke sources parh sakta hai (portal display ke liye)
+create policy sources_seller on public.knowledge_sources
+  for all to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+create policy sources_client_read on public.knowledge_sources
+  for select to authenticated
+  using (agent_id in (select id from public.agents where client_id = public.my_client_id()));
 
 -- phone_numbers
 create policy numbers_seller on public.phone_numbers

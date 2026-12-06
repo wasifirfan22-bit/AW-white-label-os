@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestion } from '../lib/chatbot';
-import type { Agent, Client } from '../lib/types';
+import { answerQuestion, buildKnowledge, demoCallerAnswer, demoCallerValue, enabledFields, fieldPrompt } from '../lib/chatbot';
+import type { Agent, Client, KnowledgeSource } from '../lib/types';
 
 interface Props {
   client: Client;
   agent: Agent;
+  sources: KnowledgeSource[];
   accent: string;
   onClose: () => void;
+  onCallDone?: (collectedData: Record<string, string>) => void;
+  closeLabel?: string;
 }
 
 interface Turn {
@@ -14,18 +17,13 @@ interface Turn {
   text: string;
 }
 
-const CALLER_SCRIPT = [
-  'Assalam-o-Alaikum, mujhe price maloom karna tha.',
-  'Aur timings kya hain aapke?',
-  'Theek hai, mujhe booking karni hai kal ke liye.',
-];
-
-export default function TestCall({ client, agent, accent, onClose }: Props) {
+export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel }: Props) {
   const [stage, setStage] = useState<'ringing' | 'live' | 'ended'>('ringing');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [seconds, setSeconds] = useState(0);
   const [voiceOn, setVoiceOn] = useState(false);
   const timers = useRef<number[]>([]);
+  const doneRef = useRef(false);
 
   useEffect(() => {
     if (stage !== 'live') return;
@@ -56,15 +54,35 @@ export default function TestCall({ client, agent, accent, onClose }: Props) {
   function answer() {
     setStage('live');
     setSeconds(0);
-    push('agent', agent.greeting, 600);
+    const knowledge = buildKnowledge(agent, sources);
+    const fields = enabledFields(agent);
+    push('agent', agent.firstMessage || agent.greeting, 600);
     let d = 2600;
-    for (const line of CALLER_SCRIPT) {
-      push('caller', line, d);
+    push('caller', 'Assalam-o-Alaikum, mujhe price maloom karna tha.', d);
+    d += 2200;
+    push('agent', answerQuestion('price kya hai', knowledge, client.businessName), d);
+    d += 2600;
+    push('caller', 'Theek hai, mujhe booking karni hai.', d);
+    d += 2200;
+    push('agent', 'Zaroor! Booking ke liye kuch maloomat chahiye hongi.', d);
+    d += 2200;
+    const collected: Record<string, string> = {};
+    for (const f of fields) {
+      push('agent', fieldPrompt(f), d);
+      d += 2000;
+      push('caller', demoCallerAnswer(f), d);
+      collected[f.key] = demoCallerValue(f);
       d += 2200;
-      push('agent', answerQuestion(line, agent.knowledge, client.businessName), d);
-      d += 2600;
     }
-    push('agent', 'Shukriya! Aapki booking note kar li hai. Allah Hafiz.', d);
+    push('agent', 'Shukriya! Aapki booking note kar li hai. Team jald confirm karegi. Allah Hafiz.', d);
+    const finishAt = d + 800;
+    const t = window.setTimeout(() => {
+      if (!doneRef.current) {
+        doneRef.current = true;
+        onCallDone?.(collected);
+      }
+    }, finishAt);
+    timers.current.push(t);
   }
 
   function end() {
@@ -79,9 +97,9 @@ export default function TestCall({ client, agent, accent, onClose }: Props) {
   return (
     <div className="call-screen">
       <p className="sim-banner">Simulation hai — asal phone call Phase 2 mein telephony connect hone par chalegi.</p>
-      <div className="call-avatar">{client.businessName.slice(0, 1)}</div>
+      <div className="call-avatar" style={{ background: accent }}>{client.businessName.slice(0, 1)}</div>
       <h2>{client.businessName}</h2>
-      <p className="muted">{agent.name} · {agent.voice}</p>
+      <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
       <p className="call-status">
         {stage === 'ringing' && 'Incoming test call…'}
         {stage === 'live' && `Call chal rahi hai · ${mm}:${ss}`}
@@ -94,7 +112,7 @@ export default function TestCall({ client, agent, accent, onClose }: Props) {
       </label>
 
       <div className="transcript">
-        {turns.length === 0 && <p className="muted">Call answer karein, transcript yahan aayegi.</p>}
+        {turns.length === 0 && <p className="muted">Call answer karein, transcript yahan aayegi. Agent booking ke liye enabled data fields poochega.</p>}
         {turns.map((t, i) => (
           <div key={i} className={`bubble ${t.who === 'agent' ? 'agent' : 'user'}`}>
             <strong>{t.who === 'agent' ? agent.name : 'Caller'}:</strong> {t.text}
@@ -109,7 +127,7 @@ export default function TestCall({ client, agent, accent, onClose }: Props) {
         {stage === 'live' && (
           <button className="btn big" onClick={end}>Call khatam karein</button>
         )}
-        <button className="btn" onClick={onClose}>Wapas dashboard</button>
+        <button className="btn" onClick={onClose}>{closeLabel ?? 'Wapas dashboard'}</button>
       </div>
     </div>
   );

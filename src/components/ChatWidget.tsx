@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestion } from '../lib/chatbot';
-import type { Agent, ChatMessage } from '../lib/types';
+import { answerQuestion, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
+import type { Agent, ChatMessage, KnowledgeSource, WidgetIcon } from '../lib/types';
 
 interface Props {
   agent: Agent;
   businessName: string;
   messages: ChatMessage[];
+  sources: KnowledgeSource[];
   onMessages: (msgs: ChatMessage[]) => void;
-  onLead: (name: string, phone: string, note: string) => void;
+  onLead: (name: string, phone: string, note: string, collectedData: Record<string, string>) => void;
   accent: string;
 }
-
-type LeadStage = 'idle' | 'askName' | 'askPhone';
 
 const LEAD_INTENT = [
   'book', 'booking', 'appointment', 'reserve', 'reservation', 'order',
@@ -19,18 +18,54 @@ const LEAD_INTENT = [
   'book karna', 'appointment chahiye',
 ];
 
-export default function ChatWidget({ agent, businessName, messages, onMessages, onLead, accent }: Props) {
+export function WidgetIconMark({ icon, size = 18 }: { icon: WidgetIcon; size?: number }) {
+  const s = { width: size, height: size, display: 'inline-block', verticalAlign: 'middle' } as const;
+  if (icon === 'dots') {
+    return (
+      <svg style={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <circle cx="5" cy="12" r="2.4" /><circle cx="12" cy="12" r="2.4" /><circle cx="19" cy="12" r="2.4" />
+      </svg>
+    );
+  }
+  if (icon === 'stack') {
+    return (
+      <svg style={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="5" rx="1.5" /><rect x="4" y="11" width="16" height="5" rx="1.5" /><rect x="4" y="18" width="10" height="3" rx="1.5" />
+      </svg>
+    );
+  }
+  if (icon === 'phone') {
+    return (
+      <svg style={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.5.6 3.6.1.3 0 .7-.2 1l-2.3 2.2z" />
+      </svg>
+    );
+  }
+  return (
+    <svg style={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z" />
+    </svg>
+  );
+}
+
+export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
-  const [leadStage, setLeadStage] = useState<LeadStage>('idle');
-  const [leadName, setLeadName] = useState('');
+  const [collecting, setCollecting] = useState(false);
+  const [fieldIdx, setFieldIdx] = useState(0);
+  const [collected, setCollected] = useState<Record<string, string>>({});
   const [leadNote, setLeadNote] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const fields = enabledFields(agent);
+  const currentField = collecting ? fields[fieldIdx] : undefined;
+  const w = agent.widget;
+  const shade = w.shade || accent;
+
   useEffect(() => {
     if (open && messages.length === 0) {
-      onMessages([{ role: 'agent', text: agent.greeting, at: new Date().toISOString() }]);
+      onMessages([{ role: 'agent', text: agent.firstMessage || agent.greeting, at: new Date().toISOString() }]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -47,6 +82,21 @@ export default function ChatWidget({ agent, businessName, messages, onMessages, 
     }, 650);
   }
 
+  function finishCollection(base: ChatMessage[], data: Record<string, string>) {
+    const name = data.name || 'Visitor';
+    const phone = data.phone || '—';
+    const summary = fields
+      .filter((f) => data[f.key])
+      .map((f) => `${f.label}: ${data[f.key]}`)
+      .join(' · ');
+    onLead(name, phone, `${leadNote}${summary ? ` | ${summary}` : ''}`, data);
+    setCollecting(false);
+    setFieldIdx(0);
+    setCollected({});
+    setLeadNote('');
+    agentReply(base, `Ho gaya! Aapki maloomat ${businessName} ko bhej di gayi hain. Team jald aapko call karke confirm karegi. (Demo: lead seller dashboard ki Leads list mein save ho gayi hai.)`);
+  }
+
   function send() {
     const text = draft.trim();
     if (!text) return;
@@ -54,57 +104,66 @@ export default function ChatWidget({ agent, businessName, messages, onMessages, 
     const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
     onMessages(withUser);
 
-    // Lead capture flow: naam -> phone -> lead save.
-    if (leadStage === 'askName') {
-      setLeadName(text);
-      setLeadStage('askPhone');
-      agentReply(withUser, `Shukriya ${text}! Ab apna phone number bata dein taake ${businessName} ki team aapko confirm kar sake.`);
-      return;
-    }
-    if (leadStage === 'askPhone') {
-      const digits = text.replace(/\D/g, '');
-      if (digits.length < 7) {
-        agentReply(withUser, 'Ye number theek nahi lag raha. Apna mobile number dobara likhein, masalan 0300-1234567.');
+    // Data-collection flow: ask each enabled field in turn.
+    if (collecting && currentField) {
+      const err = validateField(currentField, text);
+      if (err) {
+        agentReply(withUser, err);
         return;
       }
-      onLead(leadName, text, leadNote);
-      setLeadStage('idle');
-      setLeadName('');
-      setLeadNote('');
-      agentReply(withUser, `Ho gaya! Aapki maloomat ${businessName} ko bhej di gayi hain. Team jald aapko call karke confirm karegi. (Demo: lead seller dashboard ki Leads list mein save ho gayi hai.)`);
+      const data = { ...collected, [currentField.key]: text };
+      setCollected(data);
+      const next = fieldIdx + 1;
+      if (next >= fields.length) {
+        finishCollection(withUser, data);
+      } else {
+        setFieldIdx(next);
+        agentReply(withUser, fieldPrompt(fields[next]));
+      }
       return;
     }
 
     const lower = text.toLowerCase();
-    if (LEAD_INTENT.some((w) => lower.includes(w))) {
-      setLeadStage('askName');
+    if (LEAD_INTENT.some((w2) => lower.includes(w2))) {
+      setCollecting(true);
+      setFieldIdx(0);
+      setCollected({});
       setLeadNote(`Widget se lead: "${text}"`);
-      agentReply(withUser, `Zaroor! Booking ke liye pehle apna naam bata dein.`);
+      agentReply(withUser, `Zaroor! Booking ke liye kuch maloomat chahiye hongi. ${fieldPrompt(fields[0])}`);
       return;
     }
 
-    agentReply(withUser, answerQuestion(text, agent.knowledge, businessName));
+    agentReply(withUser, answerQuestion(text, buildKnowledge(agent, sources), businessName));
   }
 
   if (!open) {
     return (
       <button
-        className="widget-fab"
-       
+        className={`widget-fab size-${w.size}`}
+        style={{ background: shade }}
         onClick={() => setOpen(true)}
         aria-label="Chat kholein"
       >
-        Chat karein
+        <WidgetIconMark icon={w.icon} /> Chat karein
       </button>
     );
   }
 
+  const initials = agent.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
+
   return (
-    <div className="widget-box" role="dialog" aria-label={`${businessName} chat`}>
-      <div className="widget-head">
-        <div>
-          <strong>{agent.name}</strong>
-          <div className="widget-sub">{businessName} · Demo widget</div>
+    <div className={`widget-box size-${w.size}`} role="dialog" aria-label={`${businessName} chat`}>
+      <div className="widget-head" style={{ background: shade }}>
+        <div className="widget-head-main">
+          {w.avatarUrl ? (
+            <img src={w.avatarUrl} alt="" className="widget-avatar" />
+          ) : (
+            <span className="widget-avatar fallback" aria-hidden="true">{initials}</span>
+          )}
+          <div>
+            <strong>{agent.name}</strong>
+            <div className="widget-sub">{businessName} · Demo widget</div>
+          </div>
         </div>
         <button className="widget-close" onClick={() => setOpen(false)} aria-label="Chat band karein">✕</button>
       </div>
@@ -119,10 +178,10 @@ export default function ChatWidget({ agent, businessName, messages, onMessages, 
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={leadStage === 'askName' ? 'Apna naam likhein…' : leadStage === 'askPhone' ? 'Apna phone number likhein…' : 'Sawal likhein… masalan: haircut price?'}
+          placeholder={currentField ? fieldPlaceholder(currentField) : 'Sawal likhein… masalan: haircut price?'}
           aria-label="Apna sawal likhein"
         />
-        <button onClick={send}>Bhejein</button>
+        <button onClick={send} style={{ background: shade }}>Bhejein</button>
       </div>
     </div>
   );
