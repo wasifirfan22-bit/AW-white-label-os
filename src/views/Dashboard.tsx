@@ -1,31 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Agent, AgentStatus, AgentType, AppState, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, Prospect, ProspectStatus } from '../lib/types';
+import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
 import { PLATFORM_NAME } from '../lib/config';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
   createAgent as createAgentRow,
+  createBooking as createBookingRow,
   createClient as createClientRow,
   createInvoice,
   createPaymentLink as createPaymentLinkRow,
   createProspect as createProspectRow,
+  createWebhook as createWebhookRow,
+  deleteClient as deleteClientRow,
   deleteSource as deleteSourceRow,
+  deleteWebhook as deleteWebhookRow,
+  getSellerId,
   loadSellerData,
   newUuid,
   replySupport as replySupportRow,
   saveBranding,
   updateAgent as updateAgentRow,
   updateAgentStatus,
+  updateBookingStatus as updateBookingStatusRow,
   updateClient as updateClientRow,
   updateClientPrice,
   updatePaymentLink as updatePaymentLinkRow,
   updateProspect as updateProspectRow,
+  updateWebhook as updateWebhookRow,
   upsertSource,
   type SubscriptionRecord,
 } from '../lib/data';
 import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
-import { portalInviteText, waDigits } from '../lib/clientShare';
+import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../lib/clientShare';
+import { computeUsage, formatMinutes } from '../lib/usage';
 import Dialer from '../components/Dialer';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 
@@ -35,14 +43,25 @@ interface Props {
   // Optional so App can wire demo-mode editing without a breaking change;
   // real mode always supplies it via the wrappers below.
   onUpdateClient?: (clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) => void;
+  // Delete a client (used to reject a self-signup request). Optional in
+  // demo mode — ClientsTab falls back to suspending when absent.
+  onDeleteClient?: (clientId: string) => void;
+  // Public self-signup link for this seller (#/join/<sellerId>). Set by
+  // Dashboard (real seller id, or 'demo' in demo mode).
+  signupLink?: string;
   onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => string;
   onSaveAgentFull: (a: Agent) => void;
   onSetAgentStatus: (agentId: string, status: AgentStatus) => void;
   onSetPrice: (clientId: string, price: number) => void;
-  onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) => void;
+  onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) => void;
   onSupportReply: (clientId: string, text: string) => void;
   onAddProspect: (p: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) => void;
   onUpdateProspect: (id: string, patch: Partial<Prospect>) => void;
+  onAddBooking?: (b: Omit<Booking, 'id' | 'demo' | 'at'>) => void;
+  onUpdateBookingStatus?: (id: string, status: Booking['status']) => void;
+  onAddWebhook?: (w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) => void;
+  onUpdateWebhook?: (id: string, patch: Partial<Webhook>) => void;
+  onDeleteWebhook?: (id: string) => void;
   onCreateProspectDemo: (prospectId: string) => void;
   onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => void;
   onToggleSource: (id: string) => void;
@@ -60,6 +79,9 @@ interface Props {
   // Real mode: report the Supabase workspace up to App so App-rendered
   // screens (test call, widget demo) resolve the same clients/agents.
   onRealState?: (s: AppState) => void;
+  // Seller community waitlist (Step 7): App records a platform lead with
+  // interest 'Community waitlist'. The community itself opens in Phase 2.
+  onJoinCommunity?: () => void;
   // Last test-call database sync failure, if any (App sets this when the
   // call-count save fails) — shown under the KPI cards, never silent.
   callSyncError?: string;
@@ -71,7 +93,7 @@ interface Props {
 type Tab =
   | 'home' | 'overview' | 'agents' | 'numbers' | 'prospects'
   | 'clients' | 'landing' | 'calendar' | 'leads'
-  | 'payments' | 'billing' | 'videos' | 'support' | 'settings';
+  | 'payments' | 'billing' | 'referrals' | 'videos' | 'support' | 'settings';
 
 // Grouped sidebar: Dashboard; BUILD / MANAGE / FINANCE / HELP.
 // Leads and Prospects are not left-nav items — they stay
@@ -80,7 +102,7 @@ const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[]
   { label: null, items: [{ tab: 'home', label: 'Dashboard' }] },
   { label: 'BUILD', items: [{ tab: 'agents', label: 'AI Agents' }, { tab: 'numbers', label: 'Phone Numbers' }] },
   { label: 'MANAGE', items: [{ tab: 'clients', label: 'Clients' }, { tab: 'landing', label: 'Landing Page' }, { tab: 'calendar', label: 'Calendar' }] },
-  { label: 'FINANCE', items: [{ tab: 'payments', label: 'Payments' }, { tab: 'billing', label: 'Client Billing' }] },
+  { label: 'FINANCE', items: [{ tab: 'payments', label: 'Payments' }, { tab: 'billing', label: 'Client Billing' }, { tab: 'referrals', label: 'Referrals' }] },
   { label: 'HELP', items: [{ tab: 'videos', label: 'Help Videos' }, { tab: 'support', label: 'Support' }] },
 ];
 
@@ -98,6 +120,9 @@ function emptyRealState(): AppState {
     prospects: [],
     payments: [],
     paymentLinks: [],
+    bookings: [],
+    webhooks: [],
+    referrals: [],
     chats: {},
     calls: [],
     leads: [],
@@ -187,6 +212,9 @@ export default function Dashboard(p: Props) {
   const [realStatus, setRealStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [realError, setRealError] = useState('');
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  // Seller id for the public client-signup link (#/join/<sellerId>).
+  const [sellerIdForLink, setSellerIdForLink] = useState('');
+  const signupLink = sellerIdForLink ? clientSignupLink(sellerIdForLink) : '';
   const writeChain = useRef<Promise<void>>(Promise.resolve());
 
   async function loadReal(showLoading: boolean) {
@@ -195,6 +223,7 @@ export default function Dashboard(p: Props) {
       const data = await loadSellerData();
       setRealState(data.state);
       setSubscriptions(data.subscriptions);
+      try { setSellerIdForLink(await getSellerId()); } catch { /* link stays hidden */ }
       setRealStatus('ready');
       setRealError('');
     } catch (e) {
@@ -205,6 +234,7 @@ export default function Dashboard(p: Props) {
 
   useEffect(() => {
     if (realMode) void loadReal(true);
+    else setSellerIdForLink('demo');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realMode]);
 
@@ -257,9 +287,47 @@ export default function Dashboard(p: Props) {
     enqueue('Client update', async () => { await updateClientRow(clientId, patch); });
   }
 
-  function realSetBrand(name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) {
-    setRealState((s) => ({ ...s, brand: { ...s.brand, name, accent, logoUrl, ...pay } }));
-    enqueue('Branding', async () => { await saveBranding({ name, accent, logoUrl, ...pay }); });
+  function realDeleteClient(clientId: string) {
+    setRealState((s) => ({ ...s, clients: s.clients.filter((c) => c.id !== clientId) }));
+    enqueue('Client delete', async () => { await deleteClientRow(clientId); });
+  }
+
+  function realAddBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {
+    const booking: Booking = { ...b, id: newUuid(), at: nowStr(), demo: false };
+    setRealState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
+    enqueue('Booking', async () => { await createBookingRow(booking); });
+    return booking.id;
+  }
+
+  function realUpdateBookingStatus(id: string, status: Booking['status']) {
+    setRealState((s) => ({ ...s, bookings: s.bookings.map((x) => (x.id === id ? { ...x, status } : x)) }));
+    enqueue('Booking update', async () => { await updateBookingStatusRow(id, status); });
+  }
+
+  function realAddWebhook(w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) {
+    const webhook: Webhook = { ...w, id: newUuid(), createdAt: todayStr(), demo: false };
+    setRealState((s) => ({ ...s, webhooks: [...s.webhooks, webhook] }));
+    enqueue('Webhook', async () => { await createWebhookRow(webhook); });
+    return webhook.id;
+  }
+
+  function realUpdateWebhook(id: string, patch: Partial<Webhook>) {
+    setRealState((s) => ({ ...s, webhooks: s.webhooks.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+    enqueue('Webhook update', async () => { await updateWebhookRow(id, patch); });
+  }
+
+  function realDeleteWebhook(id: string) {
+    setRealState((s) => ({ ...s, webhooks: s.webhooks.filter((x) => x.id !== id) }));
+    enqueue('Webhook delete', async () => { await deleteWebhookRow(id); });
+  }
+
+  function realSetBrand(name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) {
+    // Merge over the current brand and save the WHOLE brand: saveBranding
+    // upserts every column, so saving a partial object would wipe the
+    // domain/WhatsApp/calendar fields that were not in this edit.
+    const merged: Brand = { ...realState.brand, name, accent, logoUrl, ...pay, ...extra };
+    setRealState((s) => ({ ...s, brand: merged }));
+    enqueue('Branding', async () => { await saveBranding(merged); });
   }
 
   function realSupportReply(clientId: string, text: string) {
@@ -390,6 +458,13 @@ export default function Dashboard(p: Props) {
         state: realState,
         onAddClient: realAddClient,
         onUpdateClient: realUpdateClient,
+        onDeleteClient: realDeleteClient,
+        onAddBooking: realAddBooking,
+        onUpdateBookingStatus: realUpdateBookingStatus,
+        onAddWebhook: realAddWebhook,
+        onUpdateWebhook: realUpdateWebhook,
+        onDeleteWebhook: realDeleteWebhook,
+        signupLink,
         onSaveAgent: realSaveAgent,
         onSaveAgentFull: realSaveAgentFull,
         onSetAgentStatus: realSetAgentStatus,
@@ -434,10 +509,12 @@ export default function Dashboard(p: Props) {
         });
     const t = industryTemplate(input.industry);
     const knowledge = [
+      // Website facts first — the business's own words, read from its site.
+      ...(input.knowledge ?? []),
       `Q: What does ${input.businessName} do? A: ${input.goal}`,
       ...t.knowledge,
     ].join('\n');
-    return eff.onSaveAgent(newAgentFields({
+    const agentId = eff.onSaveAgent(newAgentFields({
       clientId,
       name: input.agentName,
       businessName: input.businessName,
@@ -449,6 +526,19 @@ export default function Dashboard(p: Props) {
       knowledge,
       website: input.website || undefined,
     }));
+    // Keep the website as a visible knowledge source in Studio, so the
+    // seller can see (and remove) where the facts came from.
+    if (input.knowledge && input.knowledge.length > 0 && input.website) {
+      eff.onAddSource({
+        agentId,
+        kind: input.knowledgeSource === 'pasted' ? 'text' : 'url',
+        title: `Website — ${input.businessName}`,
+        content: input.knowledge.join('\n'),
+        url: input.website,
+        enabled: true,
+      });
+    }
+    return agentId;
   }
 
   function selectTab(t: Tab) {
@@ -660,6 +750,30 @@ export default function Dashboard(p: Props) {
                         <p className="muted">This is the total of the prices you have set for each client. Demo clients are tagged "Demo" — you will add your real clients yourself.</p>
                       </div>
                       <div className="card wide">
+                        <h2>Usage — all clients</h2>
+                        {(() => {
+                          const u = computeUsage(eff.state);
+                          return (
+                            <>
+                              <p className="big-num">{formatMinutes(u.totalCallSec)}</p>
+                              <p className="muted">
+                                {u.totalCalls} calls · {u.totalChats} chats · {u.totalLeads} leads across {eff.state.clients.length} client{eff.state.clients.length === 1 ? '' : 's'}.
+                                Counted from real call records only — nothing is estimated.
+                              </p>
+                              {u.perClient.length > 0 && (
+                                <ul className="list">
+                                  {u.perClient.map((cu) => (
+                                    <li key={cu.clientId}>
+                                      <strong>{cu.businessName}</strong> · {cu.calls} calls · {formatMinutes(cu.callSec)} · {cu.chats} chats · {cu.leads} leads
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                      <div className="card wide">
                         <h2>Leads &amp; Prospects</h2>
                         <div className="cta-row">
                           <button className="btn" onClick={() => selectTab('leads')}>Leads ({eff.state.leads.length})</button>
@@ -682,12 +796,13 @@ export default function Dashboard(p: Props) {
                   {tab === 'agents' && <AgentsTab {...eff} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
-                  {tab === 'clients' && <ClientsTab {...eff} />}
+                  {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} onDeleteClient={eff.onDeleteClient} />}
                   {tab === 'landing' && <LandingTab {...eff} />}
                   {tab === 'calendar' && <CalendarTab {...eff} />}
                   {tab === 'leads' && <LeadsTab {...eff} />}
                   {tab === 'payments' && <PaymentsTab {...eff} />}
                   {tab === 'billing' && <BillingTab {...eff} subscriptions={realMode ? subscriptions : []} />}
+                  {tab === 'referrals' && <ReferralsTab {...eff} sellerId={sellerIdForLink} />}
                   {tab === 'videos' && <VideosTab />}
                   {tab === 'support' && <SupportTab {...eff} />}
                   {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} />}
@@ -725,6 +840,8 @@ function ClientsTab(p: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  // Usage per client (Step 4): real call minutes/chats/leads, no estimates.
+  const usageByClient = new Map(computeUsage(p.state).perClient.map((u) => [u.clientId, u]));
 
   function clearForm() {
     setName(''); setContactName(''); setContactEmail(''); setContactPhone('');
@@ -835,6 +952,53 @@ function ClientsTab(p: Props) {
         {msg && <p className="ok">{msg}</p>}
       </form>
 
+      {/* Client self-signup (Step 3): share this link and businesses sign
+          themselves up. Requests land here as 'pending' — approve before
+          the client can sign in to the portal. */}
+      <div className="card wide">
+        <h2>Client signup link</h2>
+        <p className="muted">Share this link with a business — they create their own account and you approve it below. No one can sign in before approval.</p>
+        {p.signupLink ? (
+          <div className="cta-row">
+            <input value={p.signupLink} readOnly aria-label="Client signup link" style={{ flex: 1 }} />
+            <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy link</button>
+          </div>
+        ) : (
+          <p className="muted small">The signup link appears once your workspace has loaded.</p>
+        )}
+        {msg && <p className="ok">{msg}</p>}
+      </div>
+
+      {p.state.clients.some((c) => c.status === 'pending') && (
+        <div className="card wide">
+          <h2>Signup requests — waiting for approval ({p.state.clients.filter((c) => c.status === 'pending').length})</h2>
+          <p className="muted">Approve to let the client sign in to their portal. Reject removes the request.</p>
+          <ul className="list">
+            {p.state.clients.filter((c) => c.status === 'pending').map((c) => (
+              <li key={c.id} className="client-row">
+                <div className="client-main">
+                  <strong>{c.businessName}</strong> <span className="tag">Pending approval</span>
+                  <div className="muted small">Contact: {[c.contactName, c.contactPhone, c.contactEmail].filter(Boolean).join(' · ') || '—'}</div>
+                  <div className="muted">{c.type} · {c.city} · {c.phone}</div>
+                </div>
+                <div className="row-actions">
+                  <button className="btn small primary" onClick={() => { p.onUpdateClient?.(c.id, { status: 'active' }); setMsg(`${c.businessName} approved — they can now sign in to their portal.`); }}>Approve</button>
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      if (!window.confirm(`Reject ${c.businessName}'s signup request? This removes the request.`)) return;
+                      if (p.onDeleteClient) p.onDeleteClient(c.id);
+                      else p.onUpdateClient?.(c.id, { status: 'suspended' });
+                      setMsg('Signup request rejected.');
+                    }}
+                  >Reject</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="card wide">
         <h2>Clients ({p.state.clients.length})</h2>
         <ul className="list">
@@ -845,8 +1009,17 @@ function ClientsTab(p: Props) {
               <li key={c.id} className="client-row">
                 <div className="client-main">
                   <strong>{c.businessName}</strong> {c.demo && <span className="tag">Demo</span>}
+                  {c.status === 'pending' && <span className="tag">Pending approval</span>}
+                  {c.status === 'suspended' && <span className="tag">Suspended</span>}
                   {contactLine && <div className="muted small">Contact: {contactLine}</div>}
                   <div className="muted">{c.type} · {c.city} · {c.phone} · Agent: {agent ? `${agent.name} (${statusBadge(agent)})` : 'not created yet'}</div>
+                  {(() => {
+                    const u = usageByClient.get(c.id);
+                    if (!u || (u.calls === 0 && u.chats === 0 && u.leads === 0)) return null;
+                    return (
+                      <div className="muted small">Usage: {u.calls} calls · {formatMinutes(u.callSec)} · {u.chats} chats · {u.leads} leads</div>
+                    );
+                  })()}
                 </div>
                 <PriceEditor price={c.monthlyPrice} onSave={(v) => p.onSetPrice(c.id, v)} />
                 <div className="row-actions">
@@ -940,8 +1113,15 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
   const [payBankName, setPayBankName] = useState(p.state.brand.payBankName ?? '');
   const [payAccountTitle, setPayAccountTitle] = useState(p.state.brand.payAccountTitle ?? '');
   const [payAccountNumber, setPayAccountNumber] = useState(p.state.brand.payAccountNumber ?? '');
+  // Batch 6: Google Calendar email (Step 6), custom domain (Step 7),
+  // WhatsApp number (Step 8). Statuses stay honest: nothing here claims a
+  // live connection — verification/sync are Phase 2.
+  const [calEmail, setCalEmail] = useState(p.state.brand.googleCalendarEmail ?? '');
+  const [domain, setDomain] = useState(p.state.brand.customDomain ?? '');
+  const [waNumber, setWaNumber] = useState(p.state.brand.whatsappNumber ?? '');
 
   return (
+    <>
     <div className="card wide">
       <h2>Settings</h2>
       <p className="muted">Your seller account and the brand shown on your landing page and client portals.</p>
@@ -981,15 +1161,156 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
           <input value={payAccountNumber} onChange={(e) => setPayAccountNumber(e.target.value)} placeholder="PKxx…" aria-label="Account number" />
         </label>
       </div>
+      <h3>Google Calendar — bookings</h3>
+      <p className="muted">The calendar your agents&apos; bookings belong to. Bookings are saved in the app now; writing them to Google Calendar live needs Google sign-in — Phase 2.</p>
+      <div className="form-grid">
+        <label>Google Calendar email
+          <input value={calEmail} onChange={(e) => setCalEmail(e.target.value)} placeholder="you@gmail.com" aria-label="Google Calendar email" />
+        </label>
+      </div>
+      <h3>Custom domain</h3>
+      <p className="muted">
+        Your own domain for your seller landing page. Status: <strong>{p.state.brand.customDomain ? 'Pending verification' : 'No domain set'}</strong> — DNS verification is Phase 2, so a saved domain stays Pending until then; nothing here claims it is live.
+      </p>
+      <div className="form-grid">
+        <label>Custom domain
+          <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="e.g. agents.yourbusiness.com" aria-label="Custom domain" />
+        </label>
+      </div>
+      {domain.trim() && (
+        <p className="muted small">When verification goes live: add a CNAME record pointing this domain to your platform host, then the status here will change to Verified.</p>
+      )}
+      <h3>WhatsApp agent channel</h3>
+      <p className="muted">
+        The WhatsApp number your agent answers on. Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number alone does not connect WhatsApp. The live WhatsApp Business API connection (Meta verification) is Phase 2.
+      </p>
+      <div className="form-grid">
+        <label>WhatsApp number
+          <input value={waNumber} onChange={(e) => setWaNumber(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="WhatsApp number" />
+        </label>
+      </div>
       <div className="cta-row">
         <button
           className="btn primary"
-          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }); setSaved('Settings saved.'); }}
+          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: domain.trim() || undefined, domainStatus: p.state.brand.domainStatus ?? 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
         >
           Save Settings
         </button>
         {saved && <p className="ok">{saved}</p>}
       </div>
+    </div>
+    <WebhooksCard {...p} />
+    </>
+  );
+}
+
+const WEBHOOK_EVENT_LABELS: Array<{ event: Webhook['events'][number]; label: string }> = [
+  { event: 'call_ended', label: 'Call ended' },
+  { event: 'lead_captured', label: 'Lead captured' },
+  { event: 'payment_paid', label: 'Payment paid' },
+];
+
+// Webhooks (Step 9): the seller's own n8n/HTTP endpoint. Events fire
+// server-side in Phase 2; until then the URL + chosen events are stored
+// here, and the test ping below sends a real POST and reports the honest
+// result — it never pretends an event fired.
+function WebhooksCard(p: Props) {
+  const [url, setUrl] = useState('');
+  const [events, setEvents] = useState<Webhook['events']>(['call_ended', 'lead_captured']);
+  const [msg, setMsg] = useState('');
+  const [pingResult, setPingResult] = useState<Record<string, string>>({});
+  const [pingBusy, setPingBusy] = useState<string | null>(null);
+
+  function toggleEvent(e: Webhook['events'][number]) {
+    setEvents((prev) => (prev.includes(e) ? prev.filter((x) => x !== e) : [...prev, e]));
+  }
+
+  async function testPing(w: Webhook) {
+    setPingBusy(w.id);
+    setPingResult((prev) => ({ ...prev, [w.id]: 'Sending test ping…' }));
+    try {
+      const res = await fetch(w.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'test', webhook_id: w.id, at: new Date().toISOString() }),
+      });
+      setPingResult((prev) => ({
+        ...prev,
+        [w.id]: res.ok
+          ? `Test ping delivered — the endpoint answered HTTP ${res.status}.`
+          : `Test ping reached the endpoint but it answered HTTP ${res.status}. Check the endpoint's logs.`,
+      }));
+    } catch (e) {
+      setPingResult((prev) => ({
+        ...prev,
+        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. The endpoint may block browser requests (CORS) — live event delivery runs server-side in Phase 2.`,
+      }));
+    } finally {
+      setPingBusy(null);
+    }
+  }
+
+  return (
+    <div className="card wide">
+      <h2>Webhooks — send events to your own system (n8n / HTTP)</h2>
+      <p className="muted">
+        Add your n8n or HTTP endpoint and pick the events it should receive. Live event delivery runs
+        server-side in Phase 2 — for now the endpoint is saved here and you can test it with a real ping.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setMsg('');
+          if (!/^https?:\/\/.+\..+/.test(url.trim())) { setMsg('Enter a full https:// webhook URL.'); return; }
+          if (events.length === 0) { setMsg('Pick at least one event.'); return; }
+          p.onAddWebhook?.({ url: url.trim(), events, active: true });
+          setUrl('');
+          setMsg('Webhook saved.');
+        }}
+      >
+        <div className="form-grid">
+          <label>Webhook URL
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-n8n.app/webhook/…" aria-label="Webhook URL" />
+          </label>
+        </div>
+        <div className="cta-row" role="group" aria-label="Webhook events">
+          {WEBHOOK_EVENT_LABELS.map(({ event, label }) => (
+            <label key={event} className="small">
+              <input type="checkbox" checked={events.includes(event)} onChange={() => toggleEvent(event)} /> {label}
+            </label>
+          ))}
+        </div>
+        <div className="cta-row">
+          <button className="btn primary" type="submit">Add webhook</button>
+          {msg && <p className="ok">{msg}</p>}
+        </div>
+      </form>
+      {p.state.webhooks.length === 0 ? (
+        <p className="muted">No webhooks yet.</p>
+      ) : (
+        <ul className="list">
+          {p.state.webhooks.map((w) => (
+            <li key={w.id} className="client-row">
+              <div className="client-main">
+                <strong>{w.url}</strong>
+                <div className="muted small">
+                  {w.events.map((e) => WEBHOOK_EVENT_LABELS.find((x) => x.event === e)?.label ?? e).join(' · ')} · {w.active ? 'Active' : 'Paused'}
+                </div>
+                {pingResult[w.id] && <div className="muted small">{pingResult[w.id]}</div>}
+              </div>
+              <div className="row-actions">
+                <button className="btn small" onClick={() => void testPing(w)} disabled={pingBusy === w.id}>
+                  {pingBusy === w.id ? 'Pinging…' : 'Send test ping'}
+                </button>
+                <button className="btn small" onClick={() => p.onUpdateWebhook?.(w.id, { active: !w.active })}>
+                  {w.active ? 'Pause' : 'Resume'}
+                </button>
+                <button className="btn small" onClick={() => { if (window.confirm('Delete this webhook?')) p.onDeleteWebhook?.(w.id); }}>Delete</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -1411,33 +1732,89 @@ function LandingTab(p: Props) {
 }
 
 function CalendarTab(p: Props) {
-  const bookings = p.state.leads.filter((l) => {
+  const [msg, setMsg] = useState('');
+  const bookings = [...p.state.bookings].sort((a, b) => (a.appointment < b.appointment ? -1 : 1));
+  // Chat requests that never became a booking row (e.g. a public test-link
+  // booking before the bookings table existed) — shown separately, honestly.
+  const bookedLeadIds = new Set(bookings.map((b) => b.leadId).filter(Boolean));
+  const unfiled = p.state.leads.filter((l) => {
     const d = l.collectedData ?? {};
-    return Boolean(d.appointment || d.reservation);
+    return Boolean(d.appointment || d.reservation) && !bookedLeadIds.has(l.id);
   });
+  const calEmail = p.state.brand.googleCalendarEmail;
   return (
     <div className="card wide">
       <h2>Calendar — bookings</h2>
-      <p className="muted">Bookings come from the chatbot and test calls. A full calendar will be available in Phase 2.</p>
+      <p className="muted">
+        Bookings the agent made, saved as real slots. Confirm or cancel each one here.
+        {calEmail
+          ? ` Google Calendar: ${calEmail} — live calendar sync writes in Phase 2; until then bookings live here.`
+          : ' Connect your Google Calendar email in Settings so bookings know which calendar they belong to (live sync writes in Phase 2).'}
+      </p>
       {bookings.length === 0 ? (
-        <p className="muted">No bookings yet. Make a booking in the widget demo to test it — the appointment will appear here.</p>
+        <p className="muted">No bookings yet. Make a booking in the widget demo or a test call — the appointment will appear here.</p>
       ) : (
         <ul className="list">
-          {[...bookings].reverse().map((l) => {
-            const client = p.state.clients.find((c) => c.id === l.clientId);
-            const d = l.collectedData ?? {};
+          {bookings.map((b) => {
+            const client = p.state.clients.find((c) => c.id === b.clientId);
             return (
-              <li key={l.id} className="client-row">
+              <li key={b.id} className="client-row">
                 <div className="client-main">
-                  <strong>{d.appointment || d.reservation}</strong> — {l.name} · {l.phone} {l.demo && <span className="tag">Demo</span>}
-                  <div className="muted">{client?.businessName ?? '—'}{d.service ? ` · ${d.service}` : ''}{d.order ? ` · ${d.order}` : ''}{d.partySize ? ` · Party: ${d.partySize}` : ''}</div>
-                  <div className="muted small">Lead received: {l.at}</div>
+                  <strong>{b.appointment}</strong> — {b.name} · {b.phone} {b.demo && <span className="tag">Demo</span>}
+                  <div className="muted">{client?.businessName ?? '—'}{b.service ? ` · ${b.service}` : ''} · {b.source === 'test_call' ? 'Test call' : 'Chat widget'}</div>
+                  <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {b.at}</div>
                 </div>
-                <a className="btn small" href={`https://wa.me/${l.phone.replace(/\D/g, '').replace(/^0/, '92')}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                <div className="row-actions">
+                  {b.status !== 'confirmed' && (
+                    <button className="btn small primary" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'confirmed'); setMsg('Booking confirmed.'); }}>Confirm</button>
+                  )}
+                  {b.status !== 'cancelled' && (
+                    <button className="btn small" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'cancelled'); setMsg('Booking cancelled.'); }}>Cancel</button>
+                  )}
+                  <a className="btn small" href={`https://wa.me/${b.phone.replace(/\D/g, '').replace(/^0/, '92')}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                </div>
               </li>
             );
           })}
         </ul>
+      )}
+      {msg && <p className="ok">{msg}</p>}
+      {unfiled.length > 0 && (
+        <>
+          <h3>Requests from chat — not yet filed as bookings</h3>
+          <ul className="list">
+            {[...unfiled].reverse().map((l) => {
+              const client = p.state.clients.find((c) => c.id === l.clientId);
+              const d = l.collectedData ?? {};
+              return (
+                <li key={l.id} className="client-row">
+                  <div className="client-main">
+                    <strong>{d.appointment || d.reservation}</strong> — {l.name} · {l.phone} {l.demo && <span className="tag">Demo</span>}
+                    <div className="muted">{client?.businessName ?? '—'}{d.service ? ` · ${d.service}` : ''}{d.order ? ` · ${d.order}` : ''}{d.partySize ? ` · Party: ${d.partySize}` : ''}</div>
+                    <div className="muted small">Lead received: {l.at}</div>
+                  </div>
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      p.onAddBooking?.({
+                        leadId: l.id,
+                        clientId: l.clientId,
+                        agentId: l.agentId ?? '',
+                        name: l.name,
+                        phone: l.phone,
+                        service: d.service ?? '',
+                        appointment: d.appointment || d.reservation || '',
+                        status: 'booked',
+                        source: 'chat_widget',
+                      });
+                      setMsg('Request filed as a booking.');
+                    }}
+                  >File as booking</button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </div>
   );
@@ -1492,6 +1869,13 @@ function PaymentsTab(p: Props) {
   const [linkMsg, setLinkMsg] = useState('');
 
   const totalPaid = p.state.payments.filter((x) => x.status === 'Paid').reduce((n, x) => n + x.amount, 0);
+  // Retest 2026-12-07 (Batch 5): a payment link worked, but the pay page
+  // showed "seller has not added payment details yet" and "I Have Paid" was
+  // disabled — because the seller had never filled Settings. That is the
+  // correct behaviour (a client cannot confirm a payment to nowhere), but
+  // the seller was never warned. Warn here, before they send the link.
+  const b = p.state.brand;
+  const hasSellerPayDetails = Boolean(b.payJazzcash || b.payEasypaisa || b.payAccountNumber || b.payBankName);
 
   return (
     <>
@@ -1543,6 +1927,13 @@ function PaymentsTab(p: Props) {
       >
         <h2>Payment links — send a pay link to a client</h2>
         <p className="muted">The client opens the link, pays by JazzCash, Easypaisa or bank using your payment details (Settings tab), and taps “I Have Paid”. You verify the payment below before it counts as received. Card payments arrive with a gateway in Phase 2.</p>
+        {!hasSellerPayDetails && (
+          <p className="err">
+            You have not added your payment details in Settings yet. Clients who open your link will see
+            “The seller has not added payment details yet” and cannot tap “I Have Paid”. Add your
+            JazzCash, Easypaisa or bank details in Settings first, then send the link.
+          </p>
+        )}
         <div className="form-grid">
           <label>Client
             <select value={linkClientId} onChange={(e) => setLinkClientId(e.target.value)}>
@@ -1651,6 +2042,69 @@ function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
   );
 }
 
+function ReferralsTab(p: Props & { sellerId: string }) {
+  const [copied, setCopied] = useState(false);
+  const [joined, setJoined] = useState(false);
+  const link = p.sellerId ? checkoutLink(p.sellerId) : '';
+  const referrals = p.state.referrals;
+  const totalCommission = referrals.reduce((n, r) => n + (r.commissionPkr || 0), 0);
+  return (
+    <>
+      <div className="card wide">
+        <h2>Referrals — invite other sellers</h2>
+        <p className="muted">
+          Share your referral link. When another seller signs up through it and the platform owner verifies
+          their payment, the signup is recorded here under your name. Commission is Rs. 0 for now — the
+          owner sets the referral rate, and only then does any amount appear here. Nothing is shown as
+          earned before that.
+        </p>
+        {link ? (
+          <div className="cta-row">
+            <input value={link} readOnly aria-label="Your referral link" style={{ flex: 1 }} />
+            <button className="btn small" type="button" onClick={() => { void copyText(link); setCopied(true); }}>{copied ? 'Copied ✓' : 'Copy link'}</button>
+          </div>
+        ) : (
+          <p className="muted small">Your referral link appears once your workspace has loaded.</p>
+        )}
+      </div>
+
+      <div className="card wide">
+        <h2>Your referrals ({referrals.length})</h2>
+        {referrals.length === 0 ? (
+          <p className="muted">No referrals yet. Share your link with someone who wants to sell AI agents — their signup will appear here after the owner verifies their payment.</p>
+        ) : (
+          <ul className="list">
+            {referrals.map((r) => (
+              <li key={r.id}>
+                <strong>{r.referredEmail}</strong> · {r.status === 'paid' ? 'Paid' : 'Signed up'} · Commission: Rs. {r.commissionPkr.toLocaleString()} · {r.at}
+              </li>
+            ))}
+          </ul>
+        )}
+        {referrals.length > 0 && (
+          <p className="muted">Total commission recorded: Rs. {totalCommission.toLocaleString()}.</p>
+        )}
+      </div>
+
+      <div className="card wide">
+        <h2>Seller community</h2>
+        <p className="muted">
+          Training, the full playbook and seller meetups. The community opens in Phase 2 — join the
+          waitlist now and the owner will invite you when it opens.
+        </p>
+        {joined ? (
+          <p className="ok">You are on the waitlist. The owner will reach out when the community opens.</p>
+        ) : (
+          <button className="btn primary" type="button" onClick={() => { p.onJoinCommunity?.(); setJoined(true); }}>
+            Join the community waitlist
+          </button>
+        )}
+        {!p.onJoinCommunity && <p className="muted small">Waitlist signup is unavailable in this preview.</p>}
+      </div>
+    </>
+  );
+}
+
 function VideosTab() {
   const videos = [
     'Creating an Agent — Your First Agent with the Guided Builder',
@@ -1688,6 +2142,36 @@ function VideosTab() {
         'Copy the embed snippet and paste it before </body> on the client\u2019s website.',
         'The chat widget appears on the site and answers from the business knowledge.',
         'Full widget script arrives in Phase 2 — for now the test link is the working demo.',
+      ],
+    },
+    {
+      title: 'Seller playbook — find your first 10 clients',
+      steps: [
+        'Pick one niche you understand (salons, clinics, restaurants or gyms) and list 20 small, owner-run businesses near you.',
+        'For each one, find a real daily loss: missed calls after hours, no-shows, no online booking, orders lost in chat.',
+        'Message the owner directly (not the page inbox): one line about their loss, one line about the fix, then ask “Shall I build your demo?”',
+        'Build the demo from their website link (AI Home → Read website) and send the test link — never send a price before they try it.',
+        'Follow up once, only after they reply. No reply means move to the next business, not a second message.',
+      ],
+    },
+    {
+      title: 'Seller playbook — price it and close',
+      steps: [
+        'Set the monthly price per client in the Clients tab before you send the payment link.',
+        'Show the demo live on a call: let the owner speak to the agent and book an appointment themselves.',
+        'Offer a 14-day trial when they hesitate — the agent keeps working, and the trial ends with a payment link, not a new sales call.',
+        'Create the payment link (Payments tab), send it on WhatsApp, and verify it in the Payments tab when they tap “I Have Paid”.',
+        'After the first payment, add their Google Calendar email in Settings so bookings land on their calendar.',
+      ],
+    },
+    {
+      title: 'Seller playbook — onboard a client in one day',
+      steps: [
+        'Approve their signup (Clients tab) or add them yourself, then build their agent from their website link.',
+        'Publish the agent, run a test call, and confirm the booking lands in the Calendar tab.',
+        'Paste the widget snippet on their website (Studio → Connect) and test it from their homepage.',
+        'Send the portal link (Clients tab → WhatsApp/Email) and walk them through Calls, Leads and Billing once.',
+        'Set their monthly price and send the first payment link. Check their Usage after a week and share the numbers with them.',
       ],
     },
   ];

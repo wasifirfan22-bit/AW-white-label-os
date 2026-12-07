@@ -929,3 +929,182 @@ revoke execute on function public.insert_public_call(uuid, uuid, text, text, jso
 grant execute on function public.insert_public_call(uuid, uuid, text, text, jsonb, int) to anon, authenticated;
 
 alter table public.clients add column if not exists review_url text;
+
+-- ============ DELTA #7 — Fix Batch 6 (2026-12-07) ============
+-- Client self-signup, bookings, webhooks, referrals, recording_url,
+-- domain/WhatsApp branding columns, payment_requests referrer.
+-- Full file: ~/workspace/goals/aw-tech-seller-platform-ai-agents-resale/hidden_files/delta7_batch6.sql
+-- DELTA #7 — Fix Batch 6 (2026-12-07). Run ONCE in Supabase SQL Editor,
+-- after DELTA #5/#6. Idempotent: every statement is safe to re-run.
+-- Covers: client self-signup (Step 3), bookings (Step 5), call recordings
+-- column (Step 5), custom domain + WhatsApp columns (Steps 6/8),
+-- referrals (Step 7), webhooks (Step 9).
+
+-- ---------- 1) clients: 'pending' status for self-signup requests ----------
+alter table public.clients drop constraint if exists clients_status_check;
+alter table public.clients
+  add constraint clients_status_check check (status in ('active', 'suspended', 'pending'));
+
+-- ---------- 2) register_client: public self-signup RPC ----------
+-- SECURITY DEFINER so an anonymous visitor can request an account. The row
+-- is ALWAYS created as 'pending' — the seller must approve it in the
+-- Clients tab before the client can sign in (claim_client_profile still
+-- requires status = 'active'). A duplicate email for the same seller is
+-- rejected; user_id is the Auth id of the account just created on the
+-- signup page, so the portal claim matches on first sign-in.
+create or replace function public.register_client(
+  p_seller_id uuid,
+  p_business_name text,
+  p_business_type text,
+  p_contact_name text,
+  p_contact_email text,
+  p_contact_phone text,
+  p_city text,
+  p_website text
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+  v_seller_status text;
+begin
+  select status into v_seller_status from public.sellers where id = p_seller_id;
+  if v_seller_status is null then
+    raise exception 'Seller not found.';
+  end if;
+  if v_seller_status <> 'active' then
+    raise exception 'This seller is not accepting signups right now.';
+  end if;
+  if p_business_name is null or btrim(p_business_name) = '' then
+    raise exception 'Business name is required.';
+  end if;
+  if p_contact_email is null or btrim(p_contact_email) = '' then
+    raise exception 'Contact email is required.';
+  end if;
+  if exists (
+    select 1 from public.clients
+    where seller_id = p_seller_id and lower(contact_email) = lower(btrim(p_contact_email))
+  ) then
+    raise exception 'This business email is already registered with this seller.';
+  end if;
+  insert into public.clients (
+    seller_id, user_id, business_name, business_type, phone, city,
+    monthly_price_pkr, status, contact_name, contact_email, contact_phone
+  ) values (
+    p_seller_id,
+    auth.uid(),
+    btrim(p_business_name),
+    case when p_business_type in ('salon', 'clinic', 'restaurant', 'gym', 'other')
+      then p_business_type else 'other' end,
+    coalesce(nullif(btrim(coalesce(p_contact_phone, '')), ''), '—'),
+    nullif(btrim(coalesce(p_city, '')), ''),
+    0,
+    'pending',
+    nullif(btrim(coalesce(p_contact_name, '')), ''),
+    lower(btrim(p_contact_email)),
+    nullif(btrim(coalesce(p_contact_phone, '')), '')
+  ) returning id into v_id;
+  -- p_website is accepted by the signup form but has no column on clients
+  -- yet — it is not stored. The seller sees the business name + contact
+  -- details on the request; the website can be added after approval.
+  return v_id;
+end;
+$$;
+revoke execute on function public.register_client(uuid, text, text, text, text, text, text, text) from public;
+grant execute on function public.register_client(uuid, text, text, text, text, text, text, text) to anon, authenticated;
+
+-- ---------- 3) bookings: real appointment slots (Step 5) ----------
+create table if not exists public.bookings (
+  id uuid primary key default gen_random_uuid(),
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  client_id uuid not null references public.clients (id) on delete cascade,
+  agent_id uuid references public.agents (id) on delete set null,
+  lead_id uuid references public.leads (id) on delete set null,
+  name text not null,
+  phone text,
+  service text not null default '',
+  appointment text not null,
+  status text not null default 'booked' check (status in ('booked', 'confirmed', 'cancelled')),
+  source text not null default 'chat_widget' check (source in ('chat_widget', 'test_call')),
+  created_at timestamptz not null default now()
+);
+alter table public.bookings enable row level security;
+grant select, insert, update, delete on public.bookings to authenticated;
+drop policy if exists bookings_own on public.bookings;
+create policy bookings_own on public.bookings
+  for all to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+-- ---------- 4) webhooks: seller n8n/HTTP endpoints (Step 9) ----------
+create table if not exists public.webhooks (
+  id uuid primary key default gen_random_uuid(),
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  url text not null,
+  events text[] not null default '{}',
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+alter table public.webhooks enable row level security;
+grant select, insert, update, delete on public.webhooks to authenticated;
+drop policy if exists webhooks_own on public.webhooks;
+create policy webhooks_own on public.webhooks
+  for all to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+-- ---------- 5) referrals: seller-to-seller affiliate (Step 7) ----------
+-- commission_pkr stays 0 until the platform owner sets a rate. The row is
+-- written when the referred seller's payment is verified (Checkout ref=).
+create table if not exists public.referrals (
+  id uuid primary key default gen_random_uuid(),
+  referrer_seller_id uuid not null references public.sellers (id) on delete cascade,
+  referred_email text not null,
+  referred_seller_id uuid references public.sellers (id) on delete set null,
+  status text not null default 'signed_up' check (status in ('signed_up', 'paid')),
+  commission_pkr int not null default 0,
+  created_at timestamptz not null default now()
+);
+alter table public.referrals enable row level security;
+grant select, insert, update, delete on public.referrals to authenticated;
+drop policy if exists referrals_own on public.referrals;
+create policy referrals_own on public.referrals
+  for all to authenticated
+  using (referrer_seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (referrer_seller_id = public.my_seller_id() or public.is_platform_admin());
+
+-- ---------- 6) calls: recording URL hook (Step 5) ----------
+-- Real audio arrives with Phase 2 telephony. Until then the column stays
+-- NULL and the portal shows "Recording not available yet" — never a fake.
+alter table public.calls add column if not exists recording_url text;
+
+-- ---------- 7) seller_branding: custom domain + WhatsApp (Steps 6/8) ----------
+-- custom_domain already exists (schema). Domain stays 'pending' until a
+-- DNS check verifies it (Phase 2); WhatsApp stays 'not_connected' until
+-- the Business API number is verified (Phase 2).
+alter table public.seller_branding add column if not exists domain_status text not null default 'pending' check (domain_status in ('pending', 'verified'));
+alter table public.seller_branding add column if not exists whatsapp_number text;
+alter table public.seller_branding add column if not exists whatsapp_status text not null default 'not_connected' check (whatsapp_status in ('not_connected', 'pending', 'connected'));
+
+-- ---------- 8) payment_requests: affiliate referrer (Step 7) ----------
+-- Checkout captures ?ref=<sellerId>; the owner sees who referred the sale.
+alter table public.payment_requests add column if not exists referrer_seller_id uuid references public.sellers (id) on delete set null;
+
+-- DELTA #7 addendum (Batch 6, Step 6): Google Calendar email on seller_branding.
+alter table public.seller_branding add column if not exists google_calendar_email text;
+
+-- DELTA #7 addendum (Batch 6, Step 6): public widget/test-call booking inserts.
+drop policy if exists bookings_public_insert on public.bookings;
+create policy bookings_public_insert on public.bookings
+  for insert to anon
+  with check (
+    exists (
+      select 1 from public.agents a
+      where a.id = agent_id
+        and a.status = 'active'
+        and a.seller_id = seller_id
+        and a.client_id = client_id
+    )
+  );
+grant insert on public.bookings to anon;

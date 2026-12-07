@@ -4,8 +4,21 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 // VITE_SUPABASE_ANON_KEY are set; otherwise the app runs in demo mode
 // (localStorage seed data). Only the anon/publishable key belongs here —
 // never a service-role key.
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+// Env access that also works outside Vite (node tests): import.meta.env
+// does not exist in plain node, so fall back to process.env there.
+function readEnv(key: string): string | undefined {
+  try {
+    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    if (viteEnv && viteEnv[key]) return viteEnv[key];
+  } catch { /* not Vite — fall through */ }
+  try {
+    const nodeEnv = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    return nodeEnv?.[key];
+  } catch { return undefined; }
+}
+
+const url = readEnv('VITE_SUPABASE_URL');
+const anonKey = readEnv('VITE_SUPABASE_ANON_KEY');
 
 export const isSupabaseConfigured = Boolean(url && anonKey);
 
@@ -56,6 +69,7 @@ export interface PaymentRequestRow {
   status: 'pending' | 'verified' | 'rejected';
   note: string | null;
   whatsapp_notified_at: string | null;
+  referrer_seller_id: string | null;
   created_at: string;
 }
 

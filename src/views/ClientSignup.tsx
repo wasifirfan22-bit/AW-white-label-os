@@ -1,0 +1,123 @@
+// Client self-signup (Batch 6, Step 3): a business joins from the seller's
+// link #/join/<sellerId>. The business creates its own login, then the
+// request goes to the seller as 'pending' — the client can sign in to the
+// portal only after the seller approves it in the Clients tab. Nothing is
+// active on signup alone, so no one can self-activate a free account.
+
+import { useState, type FormEvent } from 'react';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { registerClient } from '../lib/data';
+import type { BusinessType } from '../lib/types';
+import { PLATFORM_NAME } from '../lib/config';
+
+export default function ClientSignup({ sellerId }: { sellerId: string }) {
+  const [businessName, setBusinessName] = useState('');
+  const [type, setType] = useState<BusinessType>('salon');
+  const [contactName, setContactName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+  const [website, setWebsite] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    if (!businessName.trim() || !contactName.trim()) {
+      setError('Business name and your name are required.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (!supabase) {
+      setError('Signup is not available right now — the platform is not connected. Please contact the seller directly.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const signUp = await supabase.auth.signUp({ email: email.trim(), password });
+      if (signUp.error) {
+        if (/already registered|already exists/i.test(signUp.error.message)) {
+          setError('An account with this email already exists. Please sign in instead — if your signup is still waiting, ask the seller to approve it.');
+        } else {
+          setError(signUp.error.message);
+        }
+        return;
+      }
+      await registerClient({
+        sellerId,
+        businessName: businessName.trim(),
+        type,
+        contactName: contactName.trim(),
+        contactEmail: email.trim(),
+        contactPhone: phone.trim(),
+        city: city.trim(),
+        website: website.trim() || undefined,
+      });
+      setDone(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Signup could not be saved. Please try again.';
+      setError(/already registered|duplicate/i.test(msg)
+        ? 'This business email is already registered with this seller. Please sign in instead.'
+        : msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login-wrap">
+      <div className="card login">
+        <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+        <h1>{PLATFORM_NAME}</h1>
+        <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Create your business account</p>
+        {!isSupabaseConfigured ? (
+          <p className="err">Client signup is available on the live platform — this preview is not connected, so signups cannot be saved here.</p>
+        ) : done ? (
+          <>
+            <p className="ok">Request sent. The seller will review and approve your account.</p>
+            <p className="muted">
+              Next steps: (1) confirm your email — check your inbox for the confirmation link;
+              (2) wait for the seller&apos;s approval; (3) then sign in to your portal with this
+              email and password. Your agents, calls and billing will appear there.
+            </p>
+            <button className="btn primary" type="button" onClick={() => { window.location.hash = ''; window.location.reload(); }}>
+              Back to home
+            </button>
+          </>
+        ) : (
+          <form onSubmit={submit}>
+            <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" required /></label>
+            <label>Industry
+              <select value={type} onChange={(e) => setType(e.target.value as BusinessType)}>
+                <option value="salon">Salon</option>
+                <option value="clinic">Clinic</option>
+                <option value="restaurant">Restaurant</option>
+                <option value="gym">Gym</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>Your name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Ayesha Khan" required /></label>
+            <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.pk" required autoComplete="email" /></label>
+            <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" required autoComplete="new-password" /></label>
+            <label>Phone / WhatsApp<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="03xx-xxxxxxx" /></label>
+            <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="Karachi" /></label>
+            <label>Website (optional)<input type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://yourwebsite.com" /></label>
+            {error && <p className="err">{error}</p>}
+            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Request account'}</button>
+            <p className="muted small">Your account starts as pending. The seller approves it before you can sign in — no payment is taken here.</p>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

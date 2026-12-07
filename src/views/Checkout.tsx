@@ -3,6 +3,7 @@ import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
 import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { submitPaymentRequest, validatePromo } from '../lib/realData';
+import { referralFromHash } from '../lib/clientShare';
 
 interface DemoSubmitInput {
   name: string;
@@ -13,6 +14,7 @@ interface DemoSubmitInput {
   amountPkr: number;
   method: CheckoutMethod;
   receiptName: string;
+  referrerSellerId?: string | null;
 }
 
 interface Props {
@@ -70,6 +72,10 @@ function CopyField({ label, value }: { label: string; value: string }) {
 export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
   const baseFee = settings.foundingFeePkr ?? settings.yearlyFeePkr;
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
+  // Affiliate (Step 7): a referral link (#/checkout?ref=<sellerId>) tags this
+  // signup so the referrer is credited on verify. The ref is never shown
+  // as a discount — it only records who referred the sale.
+  const [referrerSellerId] = useState<string | null>(() => referralFromHash(window.location.hash));
 
   const availableMethods = useMemo<CheckoutMethod[]>(() => {
     const list: CheckoutMethod[] = [];
@@ -212,6 +218,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         amountPkr: snapshotTotal,
         method: selectedMethod,
         file: receipt,
+        referrerSellerId,
       });
       setSubmitting(false);
       if (error) {
@@ -228,6 +235,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         amountPkr: snapshotTotal,
         method: selectedMethod,
         receiptName: receipt.name,
+        referrerSellerId,
       });
       setSubmitting(false);
     }
@@ -261,6 +269,9 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
       </aside>
 
       <main className="checkout-form">
+        {referrerSellerId && step !== 3 && (
+          <p className="muted small">You came through a seller&apos;s referral link — your signup will be linked to them.</p>
+        )}
         {step === 1 && (
           <>
             <p className="co-step">Step 1 of 2</p>

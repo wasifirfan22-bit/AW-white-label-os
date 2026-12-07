@@ -5,6 +5,7 @@ import WidgetDemo from './views/WidgetDemo';
 import TestCall from './views/TestCall';
 import TestLinkPage from './views/TestLinkPage';
 import ClientPortal from './views/ClientPortal';
+import ClientSignup from './views/ClientSignup';
 import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import Pricing from './views/Pricing';
@@ -27,6 +28,7 @@ import {
 import {
   incrementAgentCalls,
   insertPlatformLead,
+  insertPublicBooking,
   insertPublicLead,
   loadClientPortal,
   loadPlatformSettings,
@@ -36,8 +38,9 @@ import {
   type PortalBundle,
 } from './lib/realData';
 import { PLATFORM_NAME } from './lib/config';
+import { buildBookingFromCollected } from './lib/bookings';
 import { industryTemplate, suggestGoal } from './lib/industries';
-import type { Agent, AgentStatus, AppState, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage } from './lib/types';
+import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage, Webhook } from './lib/types';
 
 type Screen =
   | { kind: 'landing' }
@@ -49,6 +52,7 @@ type Screen =
   | { kind: 'widget'; clientId: string }
   | { kind: 'call'; clientId: string }
   | { kind: 'portal'; clientId: string }
+  | { kind: 'join'; sellerId: string }
   | { kind: 'pay'; token: string }
   | { kind: 'test'; agentId: string };
 
@@ -56,7 +60,9 @@ function screenFromHash(): Screen | null {
   // Owner access is only via this unlisted route — it is not linked anywhere in the UI.
   if (window.location.hash === '#/owner') return { kind: 'owner' };
   if (window.location.hash === '#/pricing') return { kind: 'pricing' };
-  if (window.location.hash === '#/checkout') return { kind: 'checkout' };
+  if (window.location.hash === '#/checkout' || window.location.hash.startsWith('#/checkout?')) return { kind: 'checkout' };
+  const join = window.location.hash.match(/^#\/join\/(.+)$/);
+  if (join) return { kind: 'join', sellerId: decodeURIComponent(join[1]) };
   const pay = window.location.hash.match(/^#\/pay\/(.+)$/);
   if (pay) return { kind: 'pay', token: decodeURIComponent(pay[1]) };
   const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
@@ -394,6 +400,28 @@ export default function App() {
     setState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, ...patch } : c)) }));
   }
 
+  function deleteClient(clientId: string) {
+    setState((s) => ({ ...s, clients: s.clients.filter((c) => c.id !== clientId) }));
+  }
+
+  function updateBookingStatus(id: string, status: Booking['status']) {
+    setState((s) => ({ ...s, bookings: s.bookings.map((b) => (b.id === id ? { ...b, status } : b)) }));
+  }
+
+  function addWebhook(w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) {
+    const webhook: Webhook = { ...w, id: uid(), createdAt: new Date().toISOString().slice(0, 10), demo: false };
+    setState((s) => ({ ...s, webhooks: [...s.webhooks, webhook] }));
+    return webhook.id;
+  }
+
+  function updateWebhook(id: string, patch: Partial<Webhook>) {
+    setState((s) => ({ ...s, webhooks: s.webhooks.map((w) => (w.id === id ? { ...w, ...patch } : w)) }));
+  }
+
+  function deleteWebhook(id: string) {
+    setState((s) => ({ ...s, webhooks: s.webhooks.filter((w) => w.id !== id) }));
+  }
+
   function addLead(clientId: string, agentId: string | undefined, name: string, phone: string, note: string, collectedData?: Record<string, string>) {
     const lead: Lead = {
       id: uid(),
@@ -407,6 +435,7 @@ export default function App() {
       demo: false,
     };
     setState((s) => ({ ...s, leads: [...s.leads, lead] }));
+    maybeBookFromCollected(clientId, agentId, lead.id, name, phone, collectedData, 'chat_widget');
     // Real mode: persist the lead when the agent came from the database.
     // (Look the agent up in the effective state — App state is empty in
     // real mode, so the dashboard-reported state carries the seller id.)
@@ -443,8 +472,7 @@ export default function App() {
     setState((s) => ({ ...s, settings }));
   }
 
-  function addPlatformLead(name: string, phone: string, interest: string) {
-    if (isRealMode) {
+  function addPlatformLead(name: string, phone: string, interest: string) {    if (isRealMode) {
       insertPlatformLead(name, phone, interest).then(({ error }) => {
         if (error) console.error('Platform lead insert failed:', error);
       });
@@ -463,6 +491,12 @@ export default function App() {
         ...s.platformLeads,
       ],
     }));
+  }
+
+  // Seller community waitlist (Step 7): the seller joins via a platform
+  // lead with interest 'Community waitlist'. The community opens in Phase 2.
+  function joinCommunity() {
+    addPlatformLead(sellerRow?.name ?? 'Seller', sellerRow?.phone ?? '', 'Community waitlist');
   }
 
   function toggleSeller(sellerId: string) {
@@ -489,6 +523,7 @@ export default function App() {
     amountPkr: number;
     method: CheckoutMethod;
     receiptName: string;
+    referrerSellerId?: string | null;
   }) {
     const request: PaymentRequest = {
       id: uid(),
@@ -503,6 +538,7 @@ export default function App() {
       status: 'pending',
       note: null,
       whatsappNotifiedAt: null,
+      referrerSellerId: input.referrerSellerId ?? null,
       at: new Date().toISOString().slice(0, 16).replace('T', ' '),
       demo: false,
     };
@@ -583,8 +619,51 @@ export default function App() {
 
   // Pay details are part of the brand: they are shown on the seller's
   // payment links. Merge, never replace — the old 3-arg call wiped them.
-  function setBrand(name: string, color: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) {
-    setState((s) => ({ ...s, brand: { ...s.brand, name, accent: color, logoUrl, ...pay } }));
+  function setBrand(name: string, color: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) {
+    setState((s) => ({ ...s, brand: { ...s.brand, name, accent: color, logoUrl, ...pay, ...extra } }));
+  }
+
+  // Booking from a chat booking or a test call (Step 6): the appointment
+  // the agent collected becomes a real booking row. Demo state always;
+  // real mode also persists via the public insert (ownership checked
+  // server-side) and mirrors into the dashboard-reported state.
+  function addBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {    const booking: Booking = { ...b, id: uid(), at: new Date().toLocaleString('en-GB'), demo: false };
+    setState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
+    if (isRealMode) {
+      const agent = b.agentId ? effState.agents.find((a) => a.id === b.agentId) : undefined;
+      if (agent?.sellerId && b.agentId) {
+        insertPublicBooking({
+          sellerId: agent.sellerId,
+          clientId: b.clientId,
+          agentId: b.agentId,
+          leadId: b.leadId,
+          name: b.name,
+          phone: b.phone,
+          service: b.service ?? '',
+          appointment: b.appointment,
+          source: b.source,
+        }).then(({ error }) => {
+          if (error) console.error('Booking insert failed:', error);
+        });
+      }
+      setSellerState((prev) => (prev ? { ...prev, bookings: [...prev.bookings, booking] } : prev));
+    }
+    return booking.id;
+  }
+
+  function maybeBookFromCollected(
+    clientId: string,
+    agentId: string | undefined,
+    leadId: string,
+    name: string,
+    phone: string,
+    collected: Record<string, string> | undefined,
+    source: 'chat_widget' | 'test_call',
+  ) {
+    if (!agentId) return;
+    const booking = buildBookingFromCollected({ leadId, clientId, agentId, name, phone, collected, source });
+    if (!booking) return;
+    addBooking(booking);
   }
 
   function setChats(clientId: string, msgs: ChatMessage[]) {
@@ -685,6 +764,7 @@ export default function App() {
       calls: [...s.calls, callRecord],
       leads: [...s.leads, leadRecord],
     }));
+    maybeBookFromCollected(clientId, agentId, leadRecord.id, name, phone, collectedData, 'test_call');
     // Batch 3 fix: in real mode the dashboard reads sellerState (the
     // Supabase snapshot reported up by Dashboard), NOT App-level state.
     // The old code only bumped App-level state, so the on-screen count
@@ -1146,6 +1226,10 @@ export default function App() {
 
   // ---- Screen rendering ----
 
+  if (screen.kind === 'join') {
+    return <ClientSignup sellerId={screen.sellerId} />;
+  }
+
   if (screen.kind === 'pay') {
     return (
       <PayPage
@@ -1333,6 +1417,12 @@ export default function App() {
       sellerEmail={sellerRow?.email ?? ''}
       onAddClient={addClient}
       onUpdateClient={updateClient}
+      onDeleteClient={deleteClient}
+      onAddBooking={addBooking}
+      onUpdateBookingStatus={updateBookingStatus}
+      onAddWebhook={addWebhook}
+      onUpdateWebhook={updateWebhook}
+      onDeleteWebhook={deleteWebhook}
       onSaveAgent={saveAgent}
       onSaveAgentFull={saveAgentFull}
       onSetAgentStatus={setAgentStatus}
@@ -1356,6 +1446,7 @@ export default function App() {
       onOpenLanding={() => setScreen({ kind: 'landing' })}
       onRealState={setSellerState}
       callSyncError={callSyncError || undefined}
+      onJoinCommunity={joinCommunity}
       onLogout={isRealMode ? handleSignOut : () => setScreen({ kind: 'landing' })}
     />
   );

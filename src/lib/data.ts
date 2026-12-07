@@ -15,6 +15,7 @@ import {
   type AgentStatus,
   type AgentType,
   type AppState,
+  type Booking,
   type Brand,
   type BusinessType,
   type Client,
@@ -27,8 +28,10 @@ import {
   type PlatformSettings,
   type Prospect,
   type ProspectStatus,
+  type Referral,
   type SupportMessage,
   type VoiceProvider,
+  type Webhook,
   type WidgetIcon,
   type WidgetSettings,
   type WidgetSize,
@@ -118,6 +121,9 @@ interface ClientRow {
   // DELTA #4 client claim: linked Auth user id, null until the client
   // signs in with the contact email.
   user_id: string | null;
+  // DELTA #7: client self-signup status — 'pending' until the seller
+  // approves the client in the Clients tab.
+  status: string | null;
   created_at: string;
 }
 
@@ -230,6 +236,7 @@ function clientFromRow(r: ClientRow): Client {
     contactPhone: r.contact_phone || undefined,
     reviewUrl: r.review_url || undefined,
     userId: r.user_id ?? null,
+    status: (['pending', 'active', 'suspended'].includes(r.status ?? '') ? r.status : 'active') as Client['status'],
     demo: false,
     createdAt: dateOnly(r.created_at),
   };
@@ -378,6 +385,7 @@ export async function createClient(client: Client): Promise<Client> {
       contact_email: client.contactEmail?.trim() || null,
       contact_phone: client.contactPhone?.trim() || null,
       review_url: client.reviewUrl?.trim() || null,
+      status: client.status ?? 'active',
     })
     .select()
     .single();
@@ -408,9 +416,52 @@ export async function updateClient(
   if (patch.contactEmail !== undefined) row.contact_email = patch.contactEmail.trim() || null;
   if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone.trim() || null;
   if (patch.reviewUrl !== undefined) row.review_url = patch.reviewUrl.trim() || null;
+  if (patch.status !== undefined) row.status = patch.status;
   if (Object.keys(row).length === 0) return;
   const { error } = await sb.from('clients').update(row).eq('id', clientId);
   fail(error);
+}
+
+export async function deleteClient(clientId: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('clients').delete().eq('id', clientId).eq('seller_id', sellerId);
+  fail(error);
+}
+
+export interface ClientSignupInput {
+  sellerId: string;
+  businessName: string;
+  type: BusinessType;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string;
+  city: string;
+  website?: string;
+}
+
+/**
+ * Client self-signup (DELTA #7, Step 3): a business signs itself up from
+ * the seller's join link. The SECURITY DEFINER RPC inserts the row with
+ * status 'pending' — the seller must approve it before the client can sign
+ * in to the portal. The Auth user id (from the sign-up just before this
+ * call) is stored as user_id so the portal claim matches on first sign-in.
+ */
+export async function registerClient(input: ClientSignupInput): Promise<string> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc('register_client', {
+    p_seller_id: input.sellerId,
+    p_business_name: input.businessName,
+    p_business_type: input.type,
+    p_contact_name: input.contactName,
+    p_contact_email: input.contactEmail,
+    p_contact_phone: input.contactPhone || null,
+    p_city: input.city || null,
+    p_website: input.website || null,
+  });
+  fail(error);
+  if (!data) throw new Error('Signup could not be saved. Please try again.');
+  return data as string;
 }
 
 // ---------- Agents + knowledge ----------
@@ -653,6 +704,7 @@ interface CallRow {
   summary: string | null;
   transcript: unknown;
   duration_sec: number;
+  recording_url?: string | null;
   created_at: string;
 }
 
@@ -671,6 +723,7 @@ function callFromRow(r: CallRow): DemoCall {
     at: formatAt(r.created_at),
     demo: false,
     transcript,
+    recordingUrl: r.recording_url ?? null,
   };
 }
 
@@ -737,7 +790,7 @@ export async function getBranding(): Promise<Brand> {
   const { data, error } = await sb.from('seller_branding').select('*').eq('seller_id', sellerId).maybeSingle();
   fail(error);
   if (!data) return { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' };
-  const row = data as { brand_name: string; accent_color: string; logo_url: string | null; pay_jazzcash: string | null; pay_easypaisa: string | null; pay_bank_name: string | null; pay_account_title: string | null; pay_account_number: string | null };
+  const row = data as { brand_name: string; accent_color: string; logo_url: string | null; pay_jazzcash: string | null; pay_easypaisa: string | null; pay_bank_name: string | null; pay_account_title: string | null; pay_account_number: string | null; custom_domain: string | null; domain_status: string | null; whatsapp_number: string | null; whatsapp_status: string | null; google_calendar_email: string | null };
   return {
     name: row.brand_name || PLATFORM_NAME,
     accent: MONO_SHADES.includes(row.accent_color) ? row.accent_color : '#111111',
@@ -747,6 +800,12 @@ export async function getBranding(): Promise<Brand> {
     payBankName: row.pay_bank_name ?? undefined,
     payAccountTitle: row.pay_account_title ?? undefined,
     payAccountNumber: row.pay_account_number ?? undefined,
+    customDomain: row.custom_domain ?? undefined,
+    domainStatus: row.domain_status === 'verified' ? 'verified' : 'pending',
+    whatsappNumber: row.whatsapp_number ?? undefined,
+    whatsappStatus:
+      row.whatsapp_status === 'connected' ? 'connected' : row.whatsapp_status === 'pending' ? 'pending' : 'not_connected',
+    googleCalendarEmail: row.google_calendar_email ?? undefined,
   };
 }
 
@@ -763,6 +822,11 @@ export async function saveBranding(brand: Brand): Promise<void> {
     pay_bank_name: brand.payBankName || null,
     pay_account_title: brand.payAccountTitle || null,
     pay_account_number: brand.payAccountNumber || null,
+    custom_domain: brand.customDomain?.trim() || null,
+    domain_status: brand.customDomain?.trim() ? (brand.domainStatus ?? 'pending') : 'pending',
+    whatsapp_number: brand.whatsappNumber?.trim() || null,
+    whatsapp_status: brand.whatsappNumber?.trim() ? (brand.whatsappStatus ?? 'pending') : 'not_connected',
+    google_calendar_email: brand.googleCalendarEmail?.trim() || null,
     updated_at: new Date().toISOString(),
   });
   fail(error);
@@ -948,9 +1012,183 @@ export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
 
 // ---------- Aggregate load for the seller workspace ----------
 
+// ---------- Bookings (DELTA #7, Step 5) ----------
+// A booking is a real appointment slot the agent created for a client
+// (chat widget or test call). Google Calendar write is Phase 2 — until
+// then the booking lives here and the Calendar tab shows it.
+
+interface BookingRow {
+  id: string;
+  seller_id: string;
+  client_id: string;
+  agent_id: string | null;
+  lead_id: string | null;
+  name: string;
+  phone: string | null;
+  service: string;
+  appointment: string;
+  status: string;
+  source: string;
+  created_at: string;
+}
+
+function bookingFromRow(r: BookingRow): Booking {
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    agentId: r.agent_id ?? '',
+    leadId: r.lead_id ?? undefined,
+    name: r.name,
+    phone: r.phone ?? '',
+    service: r.service,
+    appointment: r.appointment,
+    status: (['booked', 'confirmed', 'cancelled'].includes(r.status) ? r.status : 'booked') as Booking['status'],
+    source: (r.source === 'test_call' ? 'test_call' : 'chat_widget') as Booking['source'],
+    at: r.created_at,
+    demo: false,
+  };
+}
+
+export async function listBookings(): Promise<Booking[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('bookings').select('*').eq('seller_id', sellerId).order('appointment', { ascending: true });
+  fail(error);
+  return (data as BookingRow[]).map(bookingFromRow);
+}
+
+export async function createBooking(booking: Booking): Promise<Booking> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('bookings')
+    .insert({
+      id: booking.id,
+      seller_id: sellerId,
+      client_id: booking.clientId,
+      agent_id: booking.agentId || null,
+      lead_id: booking.leadId || null,
+      name: booking.name,
+      phone: booking.phone || null,
+      service: booking.service,
+      appointment: booking.appointment,
+      status: booking.status,
+      source: booking.source,
+    })
+    .select('*')
+    .single();
+  fail(error);
+  return bookingFromRow(data as BookingRow);
+}
+
+export async function updateBookingStatus(id: string, status: Booking['status']): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('bookings').update({ status }).eq('id', id).eq('seller_id', sellerId);
+  fail(error);
+}
+
+// ---------- Webhooks (DELTA #7, Step 9) ----------
+// The seller's own n8n/HTTP endpoint. Events fire server-side in Phase 2;
+// until then the URL + chosen events are stored and the Settings tab can
+// send a real test ping and report the honest result.
+
+interface WebhookRow {
+  id: string;
+  seller_id: string;
+  url: string;
+  events: string[];
+  active: boolean;
+  created_at: string;
+}
+
+function webhookFromRow(r: WebhookRow): Webhook {
+  return {
+    id: r.id,
+    url: r.url,
+    events: (r.events || []).filter((e) => ['call_ended', 'lead_captured', 'payment_paid'].includes(e)) as Webhook['events'],
+    active: r.active,
+    demo: false,
+    createdAt: r.created_at,
+  };
+}
+
+export async function listWebhooks(): Promise<Webhook[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('webhooks').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
+  fail(error);
+  return (data as WebhookRow[]).map(webhookFromRow);
+}
+
+export async function createWebhook(webhook: Webhook): Promise<Webhook> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('webhooks')
+    .insert({ id: webhook.id, seller_id: sellerId, url: webhook.url, events: webhook.events, active: webhook.active })
+    .select('*')
+    .single();
+  fail(error);
+  return webhookFromRow(data as WebhookRow);
+}
+
+export async function updateWebhook(id: string, patch: Partial<Webhook>): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const row: Record<string, unknown> = {};
+  if (patch.url !== undefined) row.url = patch.url;
+  if (patch.events !== undefined) row.events = patch.events;
+  if (patch.active !== undefined) row.active = patch.active;
+  if (Object.keys(row).length === 0) return;
+  const { error } = await sb.from('webhooks').update(row).eq('id', id).eq('seller_id', sellerId);
+  fail(error);
+}
+
+export async function deleteWebhook(id: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('webhooks').delete().eq('id', id).eq('seller_id', sellerId);
+  fail(error);
+}
+
+// ---------- Referrals (DELTA #7, Step 7) ----------
+// Affiliate: a seller refers another seller. The row is written at
+// checkout (ref= param) and the commission stays 0 until the owner sets a
+// rate — the UI never shows money as earned before that.
+
+interface ReferralRow {
+  id: string;
+  referrer_seller_id: string;
+  referred_email: string;
+  referred_seller_id: string | null;
+  status: string;
+  commission_pkr: number;
+  created_at: string;
+}
+
+function referralFromRow(r: ReferralRow): Referral {
+  return {
+    id: r.id,
+    referredEmail: r.referred_email,
+    status: (r.status === 'paid' ? 'paid' : 'signed_up') as Referral['status'],
+    commissionPkr: r.commission_pkr ?? 0,
+    at: r.created_at,
+    demo: false,
+  };
+}
+
+export async function listReferrals(): Promise<Referral[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('referrals').select('*').eq('referrer_seller_id', sellerId).order('created_at', { ascending: false });
+  fail(error);
+  return (data as ReferralRow[]).map(referralFromRow);
+}
+
 export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {
   await getSellerId();
-  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions] = await Promise.all([
+  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions, bookings, webhooks, referrals] = await Promise.all([
     listClients(),
     listAgents(),
     listSources(),
@@ -963,6 +1201,9 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
     getBranding(),
     getPlatformSettings(),
     listSubscriptions(),
+    listBookings(),
+    listWebhooks(),
+    listReferrals(),
   ]);
   return {
     state: {
@@ -982,6 +1223,9 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
       calls,
       leads,
       support,
+      bookings,
+      webhooks,
+      referrals,
     },
     subscriptions,
   };

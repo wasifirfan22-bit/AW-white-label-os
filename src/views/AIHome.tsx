@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { AgentType, Prospect } from '../lib/types';
 import { INDUSTRIES, industryTemplate, suggestGoal } from '../lib/industries';
+import { buildDemoFromUrl, buildDemoKnowledge } from '../lib/websiteDemo';
 
 export interface GuidedAgentInput {
   businessName: string;
@@ -9,6 +10,12 @@ export interface GuidedAgentInput {
   agentName: string;
   website: string;
   goal: string;
+  // Website facts the builder read (Step 2: URL → 30s demo). The agent's
+  // knowledge starts with these — the business's own words — then the goal
+  // and industry template. 'website' = fetched from the URL; 'pasted' =
+  // the seller pasted the site text because the fetch was blocked.
+  knowledge?: string[];
+  knowledgeSource?: 'website' | 'pasted';
 }
 
 export function typeLabel(t: AgentType): string {
@@ -38,7 +45,48 @@ export function GuidedBuilder(p: GuidedProps) {
   const [goal, setGoal] = useState('');
   const [createdName, setCreatedName] = useState('');
   const [err, setErr] = useState('');
+  // URL → 30s demo: read the website and turn it into agent knowledge.
+  const [webStatus, setWebStatus] = useState<'idle' | 'reading' | 'ready' | 'failed'>('idle');
+  const [webNote, setWebNote] = useState('');
+  const [webLines, setWebLines] = useState<string[]>([]);
+  const [webSource, setWebSource] = useState<'website' | 'pasted'>('website');
+  const [pasteText, setPasteText] = useState('');
+  const [showPaste, setShowPaste] = useState(false);
   const agentType = p.initialAgentType ?? 'both';
+
+  async function readWebsite() {
+    const site = website.trim();
+    if (!site) { setErr('Enter the website address first.'); return; }
+    setErr('');
+    setWebStatus('reading');
+    setWebNote('Reading your website… this usually takes a few seconds.');
+    const result = await buildDemoFromUrl(site, businessName.trim() || 'This business');
+    if (result.ok) {
+      setWebLines(result.lines);
+      setWebSource('website');
+      setWebStatus('ready');
+      setShowPaste(false);
+      setWebNote(
+        `${result.lines.length} facts read from ${result.url}${result.usedGemini ? ' — polished by AI' : ' (AI unavailable, used the site text as written)'}. Review them below; they become the agent's knowledge.`,
+      );
+    } else {
+      setWebStatus('failed');
+      setShowPaste(true);
+      setWebNote(result.reason);
+    }
+  }
+
+  async function usePastedText() {
+    if (pasteText.trim().length < 40) { setErr('Paste a bit more text from the website (at least a few sentences).'); return; }
+    setErr('');
+    setWebStatus('reading');
+    setWebNote('Turning the pasted text into agent knowledge…');
+    const built = await buildDemoKnowledge(pasteText, businessName.trim() || 'This business');
+    setWebLines(built.lines);
+    setWebSource('pasted');
+    setWebStatus('ready');
+    setWebNote(`${built.lines.length} facts taken from the text you pasted${built.usedGemini ? ' — polished by AI' : ''}. Review them below; they become the agent's knowledge.`);
+  }
 
   function pickIndustry(v: string) {
     setIndustry(v);
@@ -69,6 +117,8 @@ export function GuidedBuilder(p: GuidedProps) {
       agentName: agentName.trim(),
       website: site,
       goal: goal.trim(),
+      knowledge: webLines.length > 0 ? webLines : undefined,
+      knowledgeSource: webLines.length > 0 ? webSource : undefined,
     });
     setCreatedName(agentName.trim());
     setStep('done');
@@ -84,6 +134,11 @@ export function GuidedBuilder(p: GuidedProps) {
     setGoal('');
     setCreatedName('');
     setErr('');
+    setWebStatus('idle');
+    setWebNote('');
+    setWebLines([]);
+    setPasteText('');
+    setShowPaste(false);
   }
 
   return (
@@ -150,11 +205,43 @@ export function GuidedBuilder(p: GuidedProps) {
                 aria-label="Website (optional)"
               />
             </label>
-            <p className="muted small">We&apos;ll use your website to auto-generate knowledge for your agent.</p>
-            <p className="muted small">
-              Website knowledge is read automatically in Phase 2 — for now the agent uses your goal
-              and industry knowledge below.
-            </p>
+            <div className="cta-row">
+              <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
+                {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
+              </button>
+              <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
+            </div>
+            {webNote && <p className="muted small">{webNote}</p>}
+            {webStatus === 'ready' && webLines.length > 0 && (
+              <div className="card wide">
+                <strong className="small">KNOWLEDGE FROM {webSource === 'website' ? 'YOUR WEBSITE' : 'PASTED TEXT'} ({webLines.length} facts)</strong>
+                <ul className="small">
+                  {webLines.slice(0, 5).map((l) => (
+                    <li key={l}>{l}</li>
+                  ))}
+                </ul>
+                {webLines.length > 5 && <p className="muted small">+ {webLines.length - 5} more facts — saved with the agent.</p>}
+              </div>
+            )}
+            {showPaste && (
+              <label className="block">PASTE YOUR WEBSITE TEXT
+                <textarea
+                  rows={5}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="Copy the main text from the website homepage — services, prices, opening hours, address, phone number — and paste it here."
+                  aria-label="Paste your website text"
+                />
+              </label>
+            )}
+            {showPaste && (
+              <div className="cta-row">
+                <button className="btn small" type="button" onClick={usePastedText} disabled={webStatus === 'reading'}>
+                  Use pasted text
+                </button>
+                <span className="muted small">Same result — the agent learns from the text you paste.</span>
+              </div>
+            )}
             <label className="block">WHAT SHOULD THIS ASSISTANT DO?
               <textarea
                 rows={4}

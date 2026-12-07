@@ -24,6 +24,8 @@ interface PadNodes {
   master: GainNode;
   oscs: OscillatorNode[];
   lfos: OscillatorNode[];
+  // Slow chord-shift timer (cleared in stopPad).
+  timer?: number;
 }
 
 function SpeakerIcon({ on }: { on: boolean }) {
@@ -83,6 +85,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
     const pad = padRef.current;
     if (!pad) return;
     padRef.current = null;
+    if (pad.timer !== undefined) window.clearInterval(pad.timer);
     try {
       const t = pad.ctx.currentTime;
       pad.master.gain.cancelScheduledValues(t);
@@ -98,6 +101,15 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
     } catch { /* audio unavailable — voice/text still work */ }
   }, []);
 
+  // Background pad (Batch 6 music fix): soft, premium, calm ambience.
+  // Wasif said the old pad felt like a "vibration", not a soft tone. The
+  // causes were the triangle oscillator (harsh harmonics) and the volume
+  // LFO (the swell itself felt like buzzing). Fixed: pure sine waves only,
+  // a warm Cmaj7 chord at low levels, master gain 0.03 (was 0.05), a slow
+  // 4-second fade-in, NO gain LFO at all, and only a very light filter
+  // drift. The chord shifts very slowly (every ~25s, 6s crossfade) between
+  // Cmaj7 and Am7 so it stays alive without ever getting busy. Ducking
+  // (Ava speaks → pad drops further) still works.
   const startPad = useCallback(() => {
     if (padRef.current) return;
     try {
@@ -110,49 +122,55 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
       master.gain.value = 0;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 620;
-      filter.Q.value = 0.4;
+      filter.frequency.value = 520;
+      filter.Q.value = 0.3;
       filter.connect(master);
       master.connect(ctx.destination);
 
-      // Slow filter drift so the pad breathes instead of sitting flat.
+      // Very light filter drift only — no volume LFO: the old 0.07 Hz gain
+      // swell is what made the pad feel like a vibration.
       const filterLfo = ctx.createOscillator();
-      filterLfo.frequency.value = 0.05;
+      filterLfo.type = 'sine';
+      filterLfo.frequency.value = 0.04;
       const filterLfoGain = ctx.createGain();
-      filterLfoGain.gain.value = 180;
+      filterLfoGain.gain.value = 90;
       filterLfo.connect(filterLfoGain);
       filterLfoGain.connect(filter.frequency);
       filterLfo.start();
 
-      // Gentle volume swell.
-      const gainLfo = ctx.createOscillator();
-      gainLfo.frequency.value = 0.07;
-      const gainLfoGain = ctx.createGain();
-      gainLfoGain.gain.value = 0.008;
-      gainLfo.connect(gainLfoGain);
-      gainLfoGain.connect(master.gain);
-      gainLfo.start();
-
-      const notes: Array<{ freq: number; type: OscillatorType; level: number }> = [
-        { freq: 110, type: 'sine', level: 0.5 },
-        { freq: 164.81, type: 'sine', level: 0.34 },
-        { freq: 246.94, type: 'triangle', level: 0.2 },
-        { freq: 329.63, type: 'sine', level: 0.14 },
-      ];
-      const oscs = notes.map((n) => {
+      // Warm Cmaj7 voicing, pure sines, low levels (sum 0.90 × master 0.03).
+      const CHORD_A = [130.81, 164.81, 196.0, 246.94]; // C E G B
+      const CHORD_B = [110.0, 130.81, 164.81, 196.0]; // A C E G (Am7)
+      const levels = [0.32, 0.24, 0.2, 0.14];
+      const oscs = CHORD_A.map((freq, i) => {
         const osc = ctx.createOscillator();
-        osc.type = n.type;
-        osc.frequency.value = n.freq;
+        osc.type = 'sine';
+        osc.frequency.value = freq;
         const g = ctx.createGain();
-        g.gain.value = n.level;
+        g.gain.value = levels[i] ?? 0.14;
         osc.connect(g);
         g.connect(filter);
         osc.start();
         return osc;
       });
 
-      master.gain.linearRampToValueAtTime(0.05, ctx.currentTime + 2.2);
-      padRef.current = { ctx, master, oscs, lfos: [filterLfo, gainLfo] };
+      // Slow chord shift: every 25s, crossfade to the other chord over 6s.
+      let onA = true;
+      const timer = window.setInterval(() => {
+        try {
+          onA = !onA;
+          const target = onA ? CHORD_A : CHORD_B;
+          const t = ctx.currentTime;
+          oscs.forEach((osc, i) => {
+            osc.frequency.cancelScheduledValues(t);
+            osc.frequency.setValueAtTime(osc.frequency.value, t);
+            osc.frequency.linearRampToValueAtTime(target[i] ?? 130.81, t + 6);
+          });
+        } catch { /* audio unavailable — pad keeps playing */ }
+      }, 25000);
+
+      master.gain.linearRampToValueAtTime(0.03, ctx.currentTime + 4);
+      padRef.current = { ctx, master, oscs, lfos: [filterLfo], timer };
     } catch { /* audio unavailable — voice/text still work */ }
   }, []);
 
@@ -177,7 +195,8 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
       const t = pad.ctx.currentTime;
       pad.master.gain.cancelScheduledValues(t);
       pad.master.gain.setValueAtTime(pad.master.gain.value, t);
-      pad.master.gain.linearRampToValueAtTime(speaking ? 0.02 : 0.05, t + 0.4);
+      // Ava speaks → pad drops to 0.012; silent again → back to 0.03.
+      pad.master.gain.linearRampToValueAtTime(speaking ? 0.012 : 0.03, t + 0.4);
     } catch { /* ignore */ }
   }, []);
 

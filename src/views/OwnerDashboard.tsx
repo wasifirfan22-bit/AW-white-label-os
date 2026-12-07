@@ -957,6 +957,7 @@ export default function OwnerDashboard({
                   <div className="small">
                     PKR {r.amountPkr.toLocaleString()} · {METHOD_LABELS[r.method]}
                     {r.promoCode ? ` · Promo ${r.promoCode}${r.discountPercent !== null ? ` (−${r.discountPercent}%)` : ''}` : ''}
+                    {r.referrerSellerId ? ` · Referred by seller ${r.referrerSellerId.slice(0, 8)}…` : ''}
                   </div>
                   {r.status === 'rejected' && r.note && <div className="small">Rejection note: {r.note}</div>}
                   {r.whatsappNotifiedAt && <div className="small">WhatsApp opened {r.whatsappNotifiedAt}</div>}

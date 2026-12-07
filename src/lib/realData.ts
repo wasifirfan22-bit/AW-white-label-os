@@ -343,6 +343,37 @@ export async function insertPublicLead(args: {
   return { error: error ? error.message : null };
 }
 
+// Public widget/test-call booking: anonymous insert into bookings only for
+// an ACTIVE agent (bookings_public_insert policy checks ownership
+// server-side). Called from addLead/callDone when the visitor actually
+// booked an appointment — the booking then appears in the Calendar tab.
+export async function insertPublicBooking(args: {
+  sellerId: string;
+  clientId: string;
+  agentId: string;
+  leadId?: string;
+  name: string;
+  phone: string;
+  service: string;
+  appointment: string;
+  source: 'chat_widget' | 'test_call';
+}): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.from('bookings').insert({
+    seller_id: args.sellerId,
+    client_id: args.clientId,
+    agent_id: args.agentId,
+    lead_id: args.leadId ?? null,
+    name: args.name,
+    phone: args.phone || '—',
+    service: args.service,
+    appointment: args.appointment,
+    status: 'booked',
+    source: args.source,
+  });
+  return { error: error ? error.message : null };
+}
+
 // Test-call bookkeeping: bump the agent's call counter so the dashboard
 // reflects test calls made from the call screen.
 //
@@ -464,6 +495,12 @@ export interface PortalCall {
   caller: string;
   summary: string;
   at: string;
+  // Real duration from the calls table (Step 4 usage metering). 0 when the
+  // row predates duration tracking — never estimated.
+  durationSec: number;
+  // Recording audio URL when a real recording exists (Phase 2 telephony).
+  // Null until then — the portal says "not available yet", never faked.
+  recordingUrl?: string | null;
 }
 
 export interface PortalSubscription {
@@ -487,6 +524,8 @@ interface CallRow {
   id: string;
   caller_number: string | null;
   summary: string | null;
+  duration_sec: number | null;
+  recording_url: string | null;
   created_at: string;
 }
 
@@ -496,6 +535,8 @@ function mapCallRow(row: CallRow): PortalCall {
     caller: row.caller_number ?? '—',
     summary: row.summary ?? '',
     at: row.created_at.slice(0, 16).replace('T', ' '),
+    durationSec: row.duration_sec ?? 0,
+    recordingUrl: row.recording_url ?? null,
   };
 }
 
@@ -512,7 +553,7 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
     supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>(),
     supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>(),
     supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>(),
-    supabase.from('calls').select('id, caller_number, summary, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
+    supabase.from('calls').select('id, caller_number, summary, duration_sec, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
     supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
   ]);
   const agentRows = agentRes.data ?? [];
@@ -520,11 +561,26 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
   // so the portal never waits on extra reads.
   const agents = agentRows.map((r) => mapAgentRow(r, ''));
   const sub = subRes.data as { status: string; amount_pkr: number; period_end: string } | null;
+  const calls = (callRes.data ?? []).map(mapCallRow);
+  // Recording URLs (DELTA #7 column): read separately so the portal still
+  // shows calls when the column does not exist yet (DELTA #7 not run).
+  // Real audio arrives with Phase 2 telephony; until then URLs stay null.
+  try {
+    const recRes = await supabase
+      .from('calls')
+      .select('id, recording_url')
+      .eq('client_id', clientRow.id)
+      .not('recording_url', 'is', null);
+    if (!recRes.error && recRes.data) {
+      const byId = new Map((recRes.data as Array<{ id: string; recording_url: string | null }>).map((r) => [r.id, r.recording_url]));
+      calls.forEach((c) => { c.recordingUrl = byId.get(c.id) ?? null; });
+    }
+  } catch { /* column missing — recordings stay unavailable, calls unaffected */ }
   return {
     agents,
     leads: (leadRes.data ?? []).map(mapLeadRow),
     support: (supportRes.data ?? []).map(mapSupportRow),
-    calls: (callRes.data ?? []).map(mapCallRow),
+    calls,
     subscription: sub ? { status: sub.status, amountPkr: Number(sub.amount_pkr) || 0, periodEnd: sub.period_end } : null,
   };
 }
@@ -609,6 +665,7 @@ export async function submitPaymentRequest(args: {
   amountPkr: number;
   method: CheckoutMethod;
   file: File;
+  referrerSellerId?: string | null;
 }): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   const path = `receipts/${Date.now()}-${args.method}-${sanitizeFileName(args.file.name)}`;
@@ -623,6 +680,7 @@ export async function submitPaymentRequest(args: {
     amount_pkr: args.amountPkr,
     receipt_path: path,
     status: 'pending',
+    referrer_seller_id: args.referrerSellerId || null,
   });
   return { error: error ? error.message : null };
 }
@@ -641,6 +699,7 @@ export function mapPaymentRequestRow(row: PaymentRequestRow): PaymentRequest {
     status: row.status,
     note: row.note,
     whatsappNotifiedAt: row.whatsapp_notified_at ? row.whatsapp_notified_at.slice(0, 16).replace('T', ' ') : null,
+    referrerSellerId: row.referrer_seller_id ?? null,
     at: row.created_at.slice(0, 16).replace('T', ' '),
     demo: false,
   };
@@ -682,17 +741,40 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
     .select('id, phone')
     .ilike('email', req.email.trim())
     .maybeSingle();
+  let sellerId = (existing as { id: string } | null)?.id ?? null;
   if (!existing) {
-    const { error: insertError } = await supabase.from('sellers').insert({
+    const { data: inserted, error: insertError } = await supabase.from('sellers').insert({
       name: req.name.trim(),
       email: req.email.trim().toLowerCase(),
       phone: req.phone.trim() || null,
       status: 'active',
       user_id: null,
-    });
+    }).select('id').single();
     if (insertError) return { error: insertError.message };
+    sellerId = (inserted as { id: string } | null)?.id ?? null;
   } else if (!(existing as { phone: string | null }).phone && req.phone.trim()) {
     await supabase.from('sellers').update({ phone: req.phone.trim() }).eq('id', (existing as { id: string }).id);
+  }
+  // Affiliate (Step 7): the new seller came through a referral link — record
+  // it so the referrer sees the signup. Commission stays 0 until the owner
+  // sets a rate; this never creates money, only the record.
+  if (req.referrerSellerId && sellerId && req.referrerSellerId !== sellerId) {
+    const { data: dup } = await supabase
+      .from('referrals')
+      .select('id')
+      .eq('referrer_seller_id', req.referrerSellerId)
+      .eq('referred_seller_id', sellerId)
+      .maybeSingle();
+    if (!dup) {
+      const { error: refError } = await supabase.from('referrals').insert({
+        referrer_seller_id: req.referrerSellerId,
+        referred_email: req.email.trim().toLowerCase(),
+        referred_seller_id: sellerId,
+        status: 'signed_up',
+        commission_pkr: 0,
+      });
+      if (refError) console.error('Referral record failed:', refError.message);
+    }
   }
   const { error } = await supabase.from('payment_requests').update({ status: 'verified' }).eq('id', req.id);
   return { error: error ? error.message : null };

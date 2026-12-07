@@ -92,6 +92,11 @@ export interface Client {
   city: string;
   monthlyPrice: number; // PKR, seller sets this
   demo: boolean;
+  // Batch 6 client self-signup: a client who joins from the seller's signup
+  // link starts as 'pending' — the seller approves them in the Clients tab,
+  // and only then can their account claim the portal (claim matches on
+  // contact_email AND status = 'active').
+  status?: 'pending' | 'active' | 'suspended';
   createdAt: string;
 }
 
@@ -221,6 +226,9 @@ export interface DemoCall {
   // Full spoken transcript (test calls only; real-call audio recordings
   // arrive with Phase 2 telephony — transcripts are shown, never faked).
   transcript?: Array<{ who: 'agent' | 'caller'; text: string }>;
+  // Real call recording URL (Phase 2 telephony + calls.recording_url).
+  // Null until then — the UI says "not available yet", never faked.
+  recordingUrl?: string | null;
 }
 
 export interface Brand {
@@ -234,6 +242,20 @@ export interface Brand {
   payBankName?: string;
   payAccountTitle?: string;
   payAccountNumber?: string;
+  // Batch 6: custom domain + WhatsApp channel (seller branding, DELTA #7).
+  // domainStatus stays 'pending' until a DNS check verifies the domain
+  // (Phase 2) — the UI never claims a domain is live before that.
+  // whatsappStatus stays 'not_connected' until a WhatsApp Business API
+  // connection is verified (Phase 2); saving the number alone does not
+  // connect anything.
+  customDomain?: string;
+  domainStatus?: 'pending' | 'verified';
+  whatsappNumber?: string;
+  whatsappStatus?: 'not_connected' | 'pending' | 'connected';
+  // Google Calendar (Batch 6, Step 6): the seller's calendar email, so the
+  // agent knows which calendar a booking belongs to. Live calendar writes
+  // are Phase 2 (Google OAuth) — bookings are saved in the app until then.
+  googleCalendarEmail?: string;
 }
 
 // A direct payment link a seller creates for one client (seller dashboard →
@@ -319,6 +341,10 @@ export interface PaymentRequest {
   status: PaymentRequestStatus;
   note: string | null; // rejection note
   whatsappNotifiedAt: string | null; // when owner opened the WhatsApp notify link (opened, not delivered)
+  // Affiliate (Batch 6, Step 7): the seller whose referral link (#/checkout?ref=<sellerId>)
+  // brought this signup. Recorded on verify as a referral row; commission
+  // stays 0 until the owner sets a rate.
+  referrerSellerId?: string | null;
   at: string;
   demo: boolean;
 }
@@ -343,6 +369,52 @@ export interface PlatformLead {
   demo: boolean;
 }
 
+// A booking the agent collected (chat widget or test call). Bookings are
+// real records: they come from a lead's collected appointment/reservation,
+// never invented. Status is changed by the seller in the Calendar tab.
+// Google Calendar sync needs OAuth and arrives in Phase 2 — until then the
+// seller confirms/cancels here and messages the client on WhatsApp.
+export interface Booking {
+  id: string;
+  leadId?: string; // the lead this booking came from, when there is one
+  clientId: string;
+  agentId?: string;
+  name: string;
+  phone: string;
+  service?: string;
+  appointment: string; // as the caller said it, e.g. "Tomorrow at 4 PM"
+  status: 'booked' | 'confirmed' | 'cancelled';
+  source: 'chat_widget' | 'test_call';
+  at: string;
+  demo: boolean;
+}
+
+export type WebhookEvent = 'call_ended' | 'lead_captured' | 'payment_paid';
+
+export interface Webhook {
+  id: string;
+  url: string;
+  events: WebhookEvent[];
+  active: boolean;
+  demo: boolean;
+  createdAt: string;
+}
+
+// A seller who joined through another seller's referral link
+// (#/checkout?ref=<sellerId>). The referral is recorded when the new
+// seller's payment is verified; the commission rate is set by the platform
+// owner, so commissionPkr stays 0 until the owner sets it — it is never
+// shown as earned money before that.
+export interface Referral {
+  id: string;
+  referredEmail: string;
+  referredName?: string;
+  status: 'signed_up' | 'paid';
+  commissionPkr: number;
+  at: string;
+  demo: boolean;
+}
+
 export interface AppState {
   brand: Brand;
   settings: PlatformSettings;
@@ -356,6 +428,9 @@ export interface AppState {
   prospects: Prospect[];
   payments: PaymentRecord[];
   paymentLinks: PaymentLink[];
+  bookings: Booking[];
+  webhooks: Webhook[];
+  referrals: Referral[];
   chats: Record<string, ChatMessage[]>; // by clientId
   calls: DemoCall[];
   leads: Lead[];

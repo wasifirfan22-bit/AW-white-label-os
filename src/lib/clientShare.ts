@@ -22,6 +22,34 @@ export function portalInviteText(c: Client, link: string): string {
   return lines.join('\n');
 }
 
+/** Public client self-signup link for one seller: #/join/<sellerId>. */
+export function clientSignupLink(sellerId: string): string {
+  const base = typeof window !== 'undefined'
+    ? `${window.location.origin}${window.location.pathname}`
+    : 'https://app.awtech.solutions';
+  return `${base}#/join/${sellerId}`;
+}
+
+/** Seller checkout link, optionally carrying a referral (?ref=<sellerId>).
+ *  The referred signup is linked to the referrer on verify. */
+export function checkoutLink(referrerSellerId?: string | null): string {
+  const base = typeof window !== 'undefined'
+    ? `${window.location.origin}${window.location.pathname}`
+    : 'https://app.awtech.solutions';
+  return referrerSellerId ? `${base}#/checkout?ref=${encodeURIComponent(referrerSellerId)}` : `${base}#/checkout`;
+}
+
+/** Read the ?ref=<sellerId> referral from a #/checkout?ref=… hash. */
+export function referralFromHash(hash: string): string | null {
+  const m = hash.match(/^#\/checkout\?(.+)$/);
+  if (!m) return null;
+  try {
+    return new URLSearchParams(m[1]).get('ref');
+  } catch {
+    return null;
+  }
+}
+
 /** Prepared demo message for a prospect test link. */
 export function demoInviteText(businessName: string, link: string): string {
   return [

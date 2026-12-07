@@ -824,6 +824,13 @@ export default function AgentStudio(p: Props) {
                         <strong>{c.caller}</strong>
                         <div className="muted">{c.summary}</div>
                         <div className="muted small">{c.at} · {c.durationSec}s · Test call</div>
+                        {c.recordingUrl ? (
+                          <audio controls src={c.recordingUrl} preload="none" style={{ width: '100%', marginTop: 6 }}>
+                            Your browser cannot play this recording.
+                          </audio>
+                        ) : (
+                          <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Phase 2 telephony).</div>
+                        )}
                         {c.transcript && c.transcript.length > 0 && (
                           <>
                             <button className="btn small" onClick={() => setExpandedCall(expandedCall === c.id ? null : c.id)}>

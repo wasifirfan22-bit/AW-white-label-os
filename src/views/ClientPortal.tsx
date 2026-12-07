@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Agent, AppState, Client, DemoCall } from '../lib/types';
 import type { PortalCall, PortalSubscription } from '../lib/realData';
 import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
+import { formatMinutes } from '../lib/usage';
 
 interface Props {
   client: Client;
@@ -35,6 +36,13 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
   const testCallLeads = leads.filter((l) => l.note.startsWith('Lead from test call'));
   const totalCalls = allAgents.reduce((sum, a) => sum + (a.callsCount || 0), 0);
   const totalChats = allAgents.reduce((sum, a) => sum + (a.chatsCount || 0), 0);
+  // Usage (Step 4): real minutes from saved call rows only — never
+  // estimated. In real mode the rows arrive via the `calls` prop; in demo
+  // mode they live in state.calls.
+  const usageCallRows = calls ?? localCalls;
+  const usageCallSec = usageCallRows.reduce((n, c) => n + Math.max(0, c.durationSec || 0), 0);
+  const usageCalls = Math.max(totalCalls, usageCallRows.length);
+  const usageChats = Math.max(totalChats, chatCount);
 
   return (
     <div className="portal">
@@ -87,6 +95,14 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
       </div>
 
       <div className="card wide">
+        <h2>Usage</h2>
+        <p>
+          <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chats · <strong>{leads.length}</strong> leads
+        </p>
+        <p className="muted small">Counted from your real calls and chats only — nothing here is estimated. Call minutes come from the saved call records.</p>
+      </div>
+
+      <div className="card wide">
         <h2>Calls</h2>
         {calls && calls.length > 0 ? (
           <ul className="list">
@@ -94,6 +110,14 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
               <li key={c.id}>
                 <strong>{c.caller}</strong> · {c.at}
                 {c.summary && <div className="muted">{c.summary}</div>}
+                {c.durationSec > 0 && <div className="muted small">Duration: {formatMinutes(c.durationSec)}</div>}
+                {c.recordingUrl ? (
+                  <audio controls src={c.recordingUrl} preload="none" style={{ width: '100%', marginTop: 6 }}>
+                    Your browser cannot play this recording.
+                  </audio>
+                ) : (
+                  <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Phase 2 telephony).</div>
+                )}
               </li>
             ))}
           </ul>
