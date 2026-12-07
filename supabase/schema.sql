@@ -755,3 +755,45 @@ end;
 $$;
 revoke execute on function public.increment_agent_calls(uuid) from public;
 grant execute on function public.increment_agent_calls(uuid) to authenticated;
+
+-- ============ DELTA 2026-12-06 #4 (Batch 4: client portal access) ============
+-- Gap found live: a seller could create a client, but the client could
+-- NEVER sign in or see a portal. clients.user_id was never set anywhere —
+-- no invite, no claim, no link — so resolveClient() always returned null
+-- and every client landed on "pending approval". The seller's own
+-- "Client portal" button hit the same dead end, because the portal screen
+-- only checked the signed-in user's own client link.
+-- This delta mirrors the seller claim (claim_seller_profile): when a
+-- client signs in with the contact email the seller stored, the client
+-- row is claimed by matching contact_email. Idempotent. Run after DELTA #3f.
+-- The seller must store the client's contact email first (Clients tab);
+-- without it there is nothing to match, and the Clients tab says so.
+
+create or replace function public.claim_client_profile()
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_client_id uuid;
+  v_email text;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select id into v_client_id from public.clients where user_id = auth.uid() limit 1;
+  if v_client_id is not null then
+    return v_client_id;
+  end if;
+  v_email := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if v_email = '' then
+    return null;
+  end if;
+  update public.clients
+     set user_id = auth.uid()
+   where lower(contact_email) = v_email and user_id is null and status = 'active'
+   returning id into v_client_id;
+  return v_client_id;
+end;
+$$;
+revoke execute on function public.claim_client_profile() from public, anon;
+grant execute on function public.claim_client_profile() to authenticated;

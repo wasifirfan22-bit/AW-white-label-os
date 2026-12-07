@@ -1,9 +1,15 @@
 import { useState } from 'react';
-import type { Agent, AppState, Client } from '../lib/types';
+import type { Agent, AppState, Client, DemoCall } from '../lib/types';
+import type { PortalCall, PortalSubscription } from '../lib/realData';
+import { testLinkFor } from '../components/AgentStudio';
 
 interface Props {
   client: Client;
   agent: Agent | undefined;
+  agents?: Agent[];
+  calls?: PortalCall[];
+  subscription?: PortalSubscription | null;
+  preview?: boolean;
   state: AppState;
   accent: string;
   onBack: () => void;
@@ -14,14 +20,21 @@ interface Props {
   onSignOut?: () => void;
 }
 
-export default function ClientPortal({ client, agent, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut }: Props) {
+export default function ClientPortal({ client, agent, agents, calls, subscription, preview, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut }: Props) {
+  const allAgents = agents && agents.length > 0 ? agents : agent ? [agent] : [];
   const chats = state.chats[client.id] ?? [];
-  const calls = state.calls.filter((c) => c.clientId === client.id);
+  const localCalls = state.calls.filter((c) => c.clientId === client.id);
   const leads = state.leads.filter((l) => l.clientId === client.id);
   const support = state.support.filter((s) => s.clientId === client.id);
   const chatCount = chats.filter((m) => m.role === 'user').length;
   const [supportDraft, setSupportDraft] = useState('');
   const [supportMsg, setSupportMsg] = useState('');
+
+  // Test-call leads are the visible call activity until real telephony
+  // writes rows to the calls table (Phase 2). Show both, honestly labelled.
+  const testCallLeads = leads.filter((l) => l.note.startsWith('Lead from test call'));
+  const totalCalls = allAgents.reduce((sum, a) => sum + (a.callsCount || 0), 0);
+  const totalChats = allAgents.reduce((sum, a) => sum + (a.chatsCount || 0), 0);
 
   return (
     <div className="portal">
@@ -29,27 +42,86 @@ export default function ClientPortal({ client, agent, state, onBack, onToggleAge
         <button className="btn ghost" onClick={onBack}>{backLabel ?? '← Seller dashboard'}</button>
         {onSignOut && <button className="btn ghost" onClick={onSignOut}>Sign out</button>}
       </div>
+      {preview && (
+        <div className="card wide">
+          <p className="muted" style={{ margin: 0 }}>
+            <strong>Preview — you are viewing this portal as the seller.</strong> This is exactly what {client.businessName} sees
+            after signing in. Changes here are disabled in preview.
+          </p>
+        </div>
+      )}
       <h1>{client.businessName}</h1>
       <p className="muted">{client.city} · {client.phone}</p>
 
       <div className="card wide">
-        <h2>Your AI agent</h2>
-        {agent ? (
-          <>
-            <p>
-              <strong>{agent.name}</strong> · {agent.status === 'active' ? 'ON' : agent.status === 'paused' ? 'Paused' : 'Draft'}
-            </p>
-            <p className="muted">Chats (from widget): {agent.chatsCount} · Test calls: {agent.callsCount}</p>
-            <button className="btn small" onClick={() => onToggleAgent(agent.id)}>
-              {agent.active ? 'Turn agent off' : 'Turn agent on'}
-            </button>
-            {toggleError && <p className="err">{toggleError}</p>}
-          </>
+        <h2>Your AI agents ({allAgents.length})</h2>
+        {allAgents.length === 0 ? (
+          <p className="muted">No agent created yet. Your seller will set one up for you.</p>
         ) : (
-          <>
-            <p className="muted">No agent created yet. Your seller will set one up for you.</p>
-            <p className="muted">Chats (from widget): {chatCount} · Test calls: {calls.length}</p>
-          </>
+          <ul className="list">
+            {allAgents.map((a) => (
+              <li key={a.id} className="client-row">
+                <div className="client-main">
+                  <strong>{a.name}</strong> · {a.status === 'active' ? 'ON' : a.status === 'paused' ? 'Paused' : 'Draft'}
+                  <div className="muted small">
+                    {a.agentType === 'both' ? 'Call agent + Chatbot' : a.agentType === 'voice' ? 'Call agent' : 'Chatbot'} · {a.industry}
+                  </div>
+                  <div className="muted">Chats: {a.chatsCount} · Calls: {a.callsCount}</div>
+                  {a.status === 'active' && (
+                    <div className="row-actions">
+                      <a className="btn small" href={testLinkFor(a.id)} target="_blank" rel="noreferrer">Test my agent</a>
+                    </div>
+                  )}
+                </div>
+                {!preview && (
+                  <button className="btn small" onClick={() => onToggleAgent(a.id)}>
+                    {a.active ? 'Turn agent off' : 'Turn agent on'}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="muted">Total chats: {totalChats || chatCount} · Total calls: {totalCalls || localCalls.length}</p>
+        {toggleError && <p className="err">{toggleError}</p>}
+      </div>
+
+      <div className="card wide">
+        <h2>Calls</h2>
+        {calls && calls.length > 0 ? (
+          <ul className="list">
+            {calls.map((c) => (
+              <li key={c.id}>
+                <strong>{c.caller}</strong> · {c.at}
+                {c.summary && <div className="muted">{c.summary}</div>}
+              </li>
+            ))}
+          </ul>
+        ) : testCallLeads.length > 0 ? (
+          <ul className="list">
+            {testCallLeads.map((l) => (
+              <li key={l.id}>
+                <strong>{l.name}</strong> · {l.phone} · {l.at}
+                <div className="muted">Test call — {l.note.replace(/^Lead from test call: /, '')}</div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No calls yet. When someone calls your agent, the call will appear here. Real phone calls arrive with telephony in Phase 2; test calls appear here as soon as they happen.</p>
+        )}
+      </div>
+
+      <div className="card wide">
+        <h2>Billing</h2>
+        <p>
+          <strong>Monthly price: Rs. {client.monthlyPrice.toLocaleString('en-PK')}</strong>
+        </p>
+        {subscription ? (
+          <p className="muted">
+            Subscription: {subscription.status} · Rs. {subscription.amountPkr.toLocaleString('en-PK')} · valid until {subscription.periodEnd}
+          </p>
+        ) : (
+          <p className="muted">No subscription record yet — your seller manages billing. Ask them in Support below if you need an invoice.</p>
         )}
       </div>
 
@@ -86,23 +158,25 @@ export default function ClientPortal({ client, agent, state, onBack, onToggleAge
             </div>
           ))}
         </div>
-        <form
-          className="widget-input inline"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!supportDraft.trim()) return;
-            const ok = await onSupportSend(client.id, supportDraft.trim());
-            if (!ok) {
-              setSupportMsg('Message could not be sent. Please try again.');
-              return;
-            }
-            setSupportDraft('');
-            setSupportMsg('Message sent to your seller. It will appear in the Support tab of the seller dashboard.');
-          }}
-        >
-          <input value={supportDraft} onChange={(e) => setSupportDraft(e.target.value)} placeholder="e.g. I would like to change the agent's hours…" aria-label="Support message" />
-          <button type="submit">Send</button>
-        </form>
+        {!preview && (
+          <form
+            className="widget-input inline"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!supportDraft.trim()) return;
+              const ok = await onSupportSend(client.id, supportDraft.trim());
+              if (!ok) {
+                setSupportMsg('Message could not be sent. Please try again.');
+                return;
+              }
+              setSupportDraft('');
+              setSupportMsg('Message sent to your seller. It will appear in the Support tab of the seller dashboard.');
+            }}
+          >
+            <input value={supportDraft} onChange={(e) => setSupportDraft(e.target.value)} placeholder="e.g. I would like to change the agent's hours…" aria-label="Support message" />
+            <button type="submit">Send</button>
+          </form>
+        )}
         {supportMsg && <p className="ok">{supportMsg}</p>}
       </div>
     </div>

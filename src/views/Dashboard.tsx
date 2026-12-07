@@ -22,7 +22,8 @@ import {
   upsertSource,
   type SubscriptionRecord,
 } from '../lib/data';
-import AgentStudio, { copyText, testLinkFor } from '../components/AgentStudio';
+import AgentStudio, { copyText, portalLinkFor, testLinkFor } from '../components/AgentStudio';
+import { portalInviteText, waDigits } from '../lib/clientShare';
 import Dialer from '../components/Dialer';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 
@@ -286,6 +287,9 @@ export default function Dashboard(p: Props) {
       phone: '—',
       city: '—',
       monthlyPrice: 0,
+      // Keep the prospect's email on the client row: it is the address
+      // portal access is sent to, and the claim matches on it.
+      contactEmail: prospect.email,
       demo: false,
       createdAt: todayStr(),
     };
@@ -808,6 +812,7 @@ function ClientsTab(p: Props) {
                   <button className="btn small" disabled={!agent} onClick={() => p.onOpenCall(c.id)}>Test call</button>
                   <button className="btn small" onClick={() => p.onOpenPortal(c.id)}>Client portal</button>
                 </div>
+                <ClientAccessBox client={c} dataMode={p.dataMode} />
               </li>
             );
           })}
@@ -834,6 +839,40 @@ function PriceEditor({ price, onSave }: { price: number; onSave: (v: number) => 
 
 function statusBadge(a: Agent): string {
   return a.status === 'active' ? 'Active' : a.status === 'paused' ? 'Paused' : 'Draft';
+}
+
+function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: string }) {
+  const [msg, setMsg] = useState('');
+  const link = portalLinkFor(client.id);
+  const realMode = dataMode === 'supabase';
+  const linked = realMode && Boolean(client.userId);
+  const canSend = Boolean(client.contactEmail);
+  const waTo = client.contactPhone || client.phone;
+  const invite = portalInviteText(client, link);
+  return (
+    <div className="client-access">
+      <div className="muted small">
+        <strong>Client access: </strong>
+        {!realMode
+          ? 'Demo mode — the portal opens in this browser.'
+          : linked
+            ? `Linked — ${client.contactEmail ?? 'client'} can sign in and see their portal.`
+            : canSend
+              ? 'Not linked yet — send portal access below. The client creates an account with the contact email, then signs in.'
+              : 'Add a contact email first (Edit above) — portal access is sent to that email.'}
+      </div>
+      <div className="row-actions">
+        <button className="btn small" onClick={async () => setMsg((await copyText(link)) ? 'Portal link copied.' : 'Copy failed.')}>Copy Portal Link</button>
+        {canSend && (
+          <a className="btn small" href={`https://wa.me/${waDigits(waTo)}?text=${encodeURIComponent(invite)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+        )}
+        {canSend && (
+          <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(invite)}`}>Send by Email</a>
+        )}
+      </div>
+      {msg && <p className="ok">{msg}</p>}
+    </div>
+  );
 }
 
 function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
@@ -960,7 +999,7 @@ function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreat
                     <button className="btn small" onClick={() => setMenuFor(menuFor === a.id ? null : a.id)} aria-label={`More actions for ${a.name}`} aria-expanded={menuFor === a.id}>…</button>
                     {menuFor === a.id && (
                       <div className="menu-pop">
-                        <button onClick={async () => { setCopied((await copyText(testLinkFor(a.id))) ? `${a.name} test link copied.` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
+                        <button onClick={async () => { setCopied((await copyText(testLinkFor(a.id))) ? `${a.name} test link copied.${a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
                         <button onClick={() => { p.onOpenWidget(a.clientId); setMenuFor(null); }}>Widget demo</button>
                         <button onClick={() => { p.onOpenCall(a.clientId); setMenuFor(null); }}>Test call</button>
                         {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId); setMenuFor(null); }}>Dialer</button>}
@@ -1172,6 +1211,7 @@ function ProspectsTab(p: Props) {
                       <span className="row-actions">
                         <a href={testLinkFor(pr.testAgentId)} target="_blank" rel="noreferrer">Test link</a>
                         <button className="btn small" onClick={async () => setMsg((await copyText(testLinkFor(pr.testAgentId))) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
+                        <a className="btn small" href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${testLinkFor(pr.testAgentId)}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
                       </span>
                     ) : (
                       <span className="muted">Not created yet</span>

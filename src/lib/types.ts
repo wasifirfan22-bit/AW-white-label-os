@@ -84,6 +84,9 @@ export interface Client {
   contactName?: string;
   contactEmail?: string;
   contactPhone?: string;
+  // Linked client login (real mode): the Auth user id claimed by the client
+  // when they sign in with the contact email. Null = no client login yet.
+  userId?: string | null;
   website?: string; // business website (demo mode; no clients.website column in Phase 1)
   city: string;
   monthlyPrice: number; // PKR, seller sets this

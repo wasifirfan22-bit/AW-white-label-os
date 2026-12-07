@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Agent, AgentStatus, ChatMessage, Client, DataField, DemoCall, KnowledgeSource, Lead, SmsAction, TransferAction, VoiceProvider, WidgetIcon, WidgetSize, WidgetThemeName } from '../lib/types';
 import { WIDGET_THEMES, widgetThemeColor } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
+import { portalInviteText, waDigits } from '../lib/clientShare';
 import { WidgetIconMark } from './ChatWidget';
 
 interface Props {
@@ -932,10 +933,22 @@ export default function AgentStudio(p: Props) {
               <div className="card">
                 <h3>Agent Access</h3>
                 <p className="muted">Share the portal link with the client — there they can view chats, calls, and leads.</p>
+                {a.status !== 'active' && (
+                  <p className="err">This agent is {a.status === 'draft' ? 'a draft' : 'paused'} — publish it first so the client can open the portal and test the agent.</p>
+                )}
+                {p.client && !p.client.contactEmail && (
+                  <p className="muted">Add the client's contact email in the Clients tab first — portal access is sent to that email.</p>
+                )}
                 <div className="cta-row">
                   <button className="btn small" onClick={() => doCopy('Portal link', portalLinkFor(a.clientId))}>Copy Portal Link</button>
                   <button className="btn small" onClick={() => p.onOpenPortal(a.clientId)}>Open Portal</button>
                 </div>
+                {p.client && p.client.contactEmail && (
+                  <div className="cta-row">
+                    <a className="btn small" href={`https://wa.me/${waDigits(p.client.contactPhone || p.client.phone)}?text=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                    <a className="btn small" href={`mailto:${p.client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`}>Send by Email</a>
+                  </div>
+                )}
               </div>
             </div>
           </div>

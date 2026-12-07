@@ -73,11 +73,16 @@ export async function resolveSeller(): Promise<SellerRow | null> {
   return (row as SellerRow | null) ?? null;
 }
 
-/** Resolve the signed-in user's client (business) profile, if any. */
+/** Resolve the signed-in user's client (business) profile, if any.
+ * Claims the client row first: a client created by their seller has
+ * user_id null until the client signs in with the contact email — the
+ * claim RPC links the row by matching contact_email, exactly like the
+ * seller claim. Without the claim, no client could ever reach a portal. */
 export async function resolveClient(): Promise<ClientRow | null> {
   if (!supabase) return null;
   const session = await getSession();
   if (!session) return null;
+  await supabase.rpc('claim_client_profile');
   const { data: row } = await supabase
     .from('clients')
     .select('*')

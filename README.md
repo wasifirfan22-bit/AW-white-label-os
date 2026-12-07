@@ -153,6 +153,35 @@ Seed fee PKR 69,900 hai; final fee Wasif apne hisaab se rakhega.
 - Seller training/playbook content + community
 - Urdu/English multi-language voices, WhatsApp agent channel (hamari edge)
 
+## Client onboarding — seller to client, end to end (Batch 4)
+
+The client flow was broken in real mode: a client could never sign in or see a
+portal, and the seller had nothing to send them. Fixed:
+
+1. **Seller adds the client** (Clients tab) with a contact email — portal access
+   is sent to that email, and the client claim matches on it.
+2. **Seller sends access** from the client's "Client access" box: Copy Portal
+   Link, Send on WhatsApp, or Send by Email — each carries a prepared message
+   with the portal link and sign-up instructions.
+3. **Client creates an account** with the same contact email and signs in.
+   On first sign-in the `claim_client_profile` RPC links the client row to
+   their Auth user (same pattern as the seller claim). Then Sign in routes
+   them straight to their portal.
+4. **Client portal** shows all their agents (status, calls, chats), a Test my
+   agent link per active agent, Calls history, Leads, Billing (monthly price +
+   subscription), and Support chat with the seller.
+5. **Seller preview:** "Client portal" in the Clients tab (or "Open Portal" in
+   Studio → Connect) opens the client's portal read-only, exactly as the
+   client sees it.
+6. **Prospects:** "Email demo" sends the test link by email in one tap. A
+   demo agent's test link only opens once the agent is Published (Active) —
+   copying the link for a Draft/Paused agent now warns about this. Prospect
+   demo clients keep the prospect's email on the client row so portal access
+   can be sent later.
+
+SQL: run DELTA #4 at the end of `supabase/schema.sql` (the
+`claim_client_profile` function) — idempotent, safe to re-run.
+
 ## Feature gap checklist
 
 Har feature ka hisaab `gap_checklist.md` (goal files) mein hai —

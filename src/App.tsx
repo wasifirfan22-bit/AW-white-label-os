@@ -27,6 +27,7 @@ import {
   insertPublicLead,
   loadClientPortal,
   loadPlatformSettings,
+  loadSellerClientPortal,
   sendClientSupport,
   setAgentActive,
   type PortalBundle,
@@ -139,6 +140,11 @@ export default function App() {
   const [clientRow, setClientRow] = useState<ClientRow | null>(null);
   const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
   const [portalBundle, setPortalBundle] = useState<PortalBundle | null>(null);
+  // Seller preview of a client's portal (Batch 4): a seller opening
+  // #/portal/<clientId> from their dashboard sees the client's portal
+  // read-only, instead of the old "Ask your provider" dead end.
+  const [previewBundle, setPreviewBundle] = useState<PortalBundle | null>(null);
+  const [previewGate, setPreviewGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
   const [toggleError, setToggleError] = useState('');
   // Last test-call database sync failure, if any — shown on the dashboard
   // so a failed count save is visible instead of silently lost.
@@ -259,6 +265,25 @@ export default function App() {
       cancelled = true;
     };
   }, [screen.kind, session, clientGate, clientRow]);
+
+  // Real mode: seller/admin preview of a client's portal. Only when the
+  // signed-in user is a seller or admin AND the URL names a client — the
+  // client branch below still uses the client's own linked row.
+  useEffect(() => {
+    if (!isRealMode || screen.kind !== 'portal' || !session) return;
+    if (role !== 'seller' && role !== 'admin') return;
+    let cancelled = false;
+    setPreviewGate('unknown');
+    setPreviewBundle(null);
+    loadSellerClientPortal(screen.clientId).then((bundle) => {
+      if (cancelled) return;
+      setPreviewBundle(bundle);
+      setPreviewGate(bundle ? 'ready' : 'none');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen.kind, session, role]);
 
   const accent = state.brand.accent;
 
@@ -740,6 +765,9 @@ export default function App() {
         phone: '—',
         city: '—',
         monthlyPrice: 0,
+        // Keep the prospect's email on the client row: portal access is
+        // sent to it, and the client claim matches on it.
+        contactEmail: prospect.email,
         demo: false,
         createdAt: new Date().toISOString().slice(0, 10),
       };
@@ -949,6 +977,49 @@ export default function App() {
   function renderPortalGate() {
     if (session === undefined) return <LoadingCard text="Loading…" />;
     if (!session) return renderAuthForm();
+    // Seller/admin preview: show the named client's portal read-only.
+    // (Before Batch 4 this fell through to "Ask your provider for access"
+    // for every seller — the portal was unreachable in real mode.)
+    if (role === 'seller' || role === 'admin') {
+      if (previewGate === 'unknown') return <LoadingCard text="Loading client portal…" />;
+      if (previewGate === 'none' || !previewBundle) {
+        return (
+          <div className="card wide">
+            <h2>Client portal not found</h2>
+            <p className="muted">No client with this link exists under your account.</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+            </div>
+          </div>
+        );
+      }
+      const portalState: AppState = {
+        ...emptyState(),
+        clients: [previewBundle.client],
+        agents: previewBundle.agents,
+        leads: previewBundle.leads,
+        support: previewBundle.support,
+      };
+      return (
+        <ClientPortal
+          client={previewBundle.client}
+          agent={previewBundle.agent}
+          agents={previewBundle.agents}
+          calls={previewBundle.calls}
+          subscription={previewBundle.subscription}
+          preview
+          state={portalState}
+          accent={accent}
+          onBack={() => setScreen({ kind: 'dashboard' })}
+          onToggleAgent={portalToggleAgent}
+          onSupportSend={portalSupportSend}
+          toggleError={toggleError}
+          backLabel="← Seller dashboard"
+          onSignOut={handleSignOut}
+        />
+      );
+    }
     if (portalGate === 'unknown') return <LoadingCard text="Loading your portal…" />;
     if (portalGate === 'none' || !portalBundle) {
       return (
@@ -956,12 +1027,10 @@ export default function App() {
           <h2>Ask your provider for access</h2>
           <p className="muted">
             This account is not linked to a business portal yet. Please ask your provider — the agency
-            that set up your AI agent — to link this email to your business.
+            that set up your AI agent — to send you portal access. They send it to the contact email
+            they have for your business; create your account with that same email, then sign in here.
           </p>
           <div className="cta-row">
-            {(role === 'seller' || role === 'admin') && (
-              <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
-            )}
             <button className="btn" onClick={handleSignOut}>Sign out</button>
             <button className="btn ghost" onClick={goHome}>Back to home</button>
           </div>
@@ -971,7 +1040,7 @@ export default function App() {
     const portalState: AppState = {
       ...emptyState(),
       clients: [portalBundle.client],
-      agents: portalBundle.agent ? [portalBundle.agent] : [],
+      agents: portalBundle.agents,
       leads: portalBundle.leads,
       support: portalBundle.support,
     };
@@ -979,6 +1048,9 @@ export default function App() {
       <ClientPortal
         client={portalBundle.client}
         agent={portalBundle.agent}
+        agents={portalBundle.agents}
+        calls={portalBundle.calls}
+        subscription={portalBundle.subscription}
         state={portalState}
         accent={accent}
         onBack={goHome}
@@ -1105,6 +1177,7 @@ export default function App() {
       <ClientPortal
         client={client}
         agent={agent}
+        agents={state.agents.filter((a) => a.clientId === client.id)}
         state={state}
         accent={accent}
         onBack={() => setScreen({ kind: 'dashboard' })}

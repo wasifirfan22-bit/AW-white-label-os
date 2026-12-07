@@ -115,6 +115,7 @@ export function mapClientRow(row: ClientRow): Client {
     contactName: row.contact_name ?? undefined,
     contactEmail: row.contact_email ?? undefined,
     contactPhone: row.contact_phone ?? undefined,
+    userId: row.user_id ?? null,
     city: row.city ?? '—',
     monthlyPrice: row.monthly_price_pkr,
     demo: false,
@@ -375,48 +376,99 @@ export async function incrementAgentCalls(
 
 // ---- Client portal (signed-in client) ----
 
+export interface PortalCall {
+  id: string;
+  caller: string;
+  summary: string;
+  at: string;
+}
+
+export interface PortalSubscription {
+  status: string;
+  amountPkr: number;
+  periodEnd: string;
+}
+
 export interface PortalBundle {
   client: Client;
   clientRow: ClientRow;
   agent: Agent | undefined;
+  agents: Agent[];
   leads: Lead[];
   support: SupportMessage[];
+  calls: PortalCall[];
+  subscription: PortalSubscription | null;
+}
+
+interface CallRow {
+  id: string;
+  caller_number: string | null;
+  summary: string | null;
+  created_at: string;
+}
+
+function mapCallRow(row: CallRow): PortalCall {
+  return {
+    id: row.id,
+    caller: row.caller_number ?? '—',
+    summary: row.summary ?? '',
+    at: row.created_at.slice(0, 16).replace('T', ' '),
+  };
+}
+
+async function loadPortalData(clientRow: ClientRow): Promise<{
+  agents: Agent[];
+  leads: Lead[];
+  support: SupportMessage[];
+  calls: PortalCall[];
+  subscription: PortalSubscription | null;
+}> {
+  const empty = { agents: [] as Agent[], leads: [] as Lead[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null };
+  if (!supabase) return empty;
+  const [agentRes, leadRes, supportRes, callRes, subRes] = await Promise.all([
+    supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>(),
+    supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>(),
+    supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>(),
+    supabase.from('calls').select('id, caller_number, summary, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
+    supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  const agentRows = agentRes.data ?? [];
+  // Agent knowledge text is not needed for the portal summary; keep it empty
+  // so the portal never waits on extra reads.
+  const agents = agentRows.map((r) => mapAgentRow(r, ''));
+  const sub = subRes.data as { status: string; amount_pkr: number; period_end: string } | null;
+  return {
+    agents,
+    leads: (leadRes.data ?? []).map(mapLeadRow),
+    support: (supportRes.data ?? []).map(mapSupportRow),
+    calls: (callRes.data ?? []).map(mapCallRow),
+    subscription: sub ? { status: sub.status, amountPkr: Number(sub.amount_pkr) || 0, periodEnd: sub.period_end } : null,
+  };
 }
 
 export async function loadClientPortal(clientRow: ClientRow): Promise<PortalBundle> {
   const client = mapClientRow(clientRow);
-  if (!supabase) return { client, clientRow, agent: undefined, leads: [], support: [] };
+  const data = await loadPortalData(clientRow);
+  return { client, clientRow, agent: data.agents[0], ...data };
+}
 
-  const { data: agentData } = await supabase
-    .from('agents')
-    .select('*')
-    .eq('client_id', clientRow.id)
-    .order('created_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  const agentRow = agentData as AgentRow | null;
-
-  const { data: leadRows } = await supabase
-    .from('leads')
-    .select('*')
-    .eq('client_id', clientRow.id)
-    .order('created_at', { ascending: false })
-    .returns<LeadRow[]>();
-
-  const { data: supportRows } = await supabase
-    .from('support_messages')
-    .select('*')
-    .eq('client_id', clientRow.id)
-    .order('created_at', { ascending: true })
-    .returns<SupportMessageRow[]>();
-
-  return {
-    client,
-    clientRow,
-    agent: agentRow ? mapAgentRow(agentRow, '') : undefined,
-    leads: (leadRows ?? []).map(mapLeadRow),
-    support: (supportRows ?? []).map(mapSupportRow),
-  };
+/**
+ * Seller preview of a client's portal: the seller opens the portal from
+ * their own dashboard and sees exactly what the client sees (read-only).
+ * Before this, the portal screen only checked the SIGNED-IN user's own
+ * client link, so a seller clicking "Client portal" landed on an
+ * "Ask your provider for access" dead end — the portal was unreachable
+ * in real mode for everyone. RLS allows this read: sellers read their
+ * own clients, agents, leads and support rows.
+ */
+export async function loadSellerClientPortal(clientId: string): Promise<PortalBundle | null> {
+  if (!supabase) return null;
+  const { data: row } = await supabase.from('clients').select('*').eq('id', clientId).maybeSingle();
+  const clientRow = row as ClientRow | null;
+  if (!clientRow) return null;
+  const client = mapClientRow(clientRow);
+  const data = await loadPortalData(clientRow);
+  return { client, clientRow, agent: data.agents[0], ...data };
 }
 
 export async function sendClientSupport(clientRow: ClientRow, text: string): Promise<{ error: string | null }> {

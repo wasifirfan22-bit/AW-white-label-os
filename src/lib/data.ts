@@ -111,6 +111,9 @@ interface ClientRow {
   contact_name: string | null;
   contact_email: string | null;
   contact_phone: string | null;
+  // DELTA #4 client claim: linked Auth user id, null until the client
+  // signs in with the contact email.
+  user_id: string | null;
   created_at: string;
 }
 
@@ -220,6 +223,7 @@ function clientFromRow(r: ClientRow): Client {
     contactName: r.contact_name || undefined,
     contactEmail: r.contact_email || undefined,
     contactPhone: r.contact_phone || undefined,
+    userId: r.user_id ?? null,
     demo: false,
     createdAt: dateOnly(r.created_at),
   };
