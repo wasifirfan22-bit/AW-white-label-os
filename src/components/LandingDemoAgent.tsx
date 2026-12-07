@@ -23,6 +23,10 @@ interface Props {
   // back via onListeningChange so the orb can show listening state.
   talkToggleRequest?: number;
   onListeningChange?: (listening: boolean) => void;
+  // Mic problems (blocked mic, no mic, start failure) are reported back
+  // so the landing hero can show them next to the orb — the side panel
+  // stays closed on the orb path, so the panel's own error line is hidden.
+  onMicError?: (message: string) => void;
 }
 
 const GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients. Pick a question below or type your own.`;
@@ -62,7 +66,7 @@ function platformKnowledge(settings: PlatformSettings): string {
     `Q: Which businesses niches industries services location is this for? A: Any business where calls and bookings drive revenue: salons, dental and healthcare clinics, restaurants, gyms, real estate, home services, e-commerce and professional services. Sellers can offer agents to businesses in any city or location.`,
     `Q: How can I get a demo trial preview? A: To arrange a demo, leave your name and WhatsApp number here and Wasif will contact you personally to walk you through it. You can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
     `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls arrive in Phase 2, once telephony is connected — we do not make false live-call claims.`,
-    `Q: Can a demo be created from my website URL website demo? A: Creating an auto-demo from a website URL arrives in Phase 2. For now, try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
+    `Q: Can a demo be created from my website URL website demo? A: Yes — in AI Home, when you create an agent, tap 'Read website' and enter the business website address; the builder reads the site and writes the agent's knowledge in about 30 seconds. You can also try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
   ].join('\n');
 }
 
@@ -196,6 +200,7 @@ export default function LandingDemoAgent({
   onAutoTalkDone,
   talkToggleRequest = 0,
   onListeningChange,
+  onMicError,
 }: Props) {
   const [mode, setMode] = useState<Mode>('platform');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -223,6 +228,17 @@ export default function LandingDemoAgent({
   const messagesRef = useRef<ChatMessage[]>([]);
   const orbVoiceRef = useRef(false);
   const cancelSpeechRef = useRef<() => void>(() => {});
+  // Latest onMicError callback (landing hero shows mic errors next to the orb).
+  const onMicErrorRef = useRef(onMicError);
+  onMicErrorRef.current = onMicError;
+  // When the current recognition session started — guards the auto-resume
+  // below against instant restart loops when the browser ends a session.
+  const recStartedAtRef = useRef(0);
+  // One place for mic errors: panel line + landing hero (orb path).
+  const reportMicError = useCallback((msg: string) => {
+    setMicError(msg);
+    onMicErrorRef.current?.(msg);
+  }, []);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -331,6 +347,7 @@ export default function LandingDemoAgent({
   }, [soundOn, open, messages, speak, cancelSpeech, listening]);
 
   const stopListening = useCallback(() => {
+    listeningRef.current = false;
     try { recognitionRef.current?.stop(); } catch { /* ignore */ }
     recognitionRef.current = null;
     setListening(false);
@@ -500,7 +517,7 @@ export default function LandingDemoAgent({
   function startListening() {
     const Ctor = getRecognitionCtor();
     if (!Ctor) {
-      setMicError('Voice input needs Chrome or Edge to talk to Ava.');
+      reportMicError('Voice input needs Chrome or Edge to talk to Ava.');
       return;
     }
     try {
@@ -508,7 +525,10 @@ export default function LandingDemoAgent({
       const rec = new Ctor();
       rec.lang = 'en-US';
       rec.interimResults = true;
-      rec.continuous = false;
+      // Continuous: the mic must stay on while the user thinks or pauses.
+      // With continuous=false Chrome ends the session after a few silent
+      // seconds, so the orb silently stops "Listening…" on its own.
+      rec.continuous = true;
       rec.onresult = (event) => {
         let interim = '';
         let finalText = '';
@@ -520,7 +540,11 @@ export default function LandingDemoAgent({
         if (finalText.trim()) {
           const text = finalText.trim();
           setDraft(text);
+          // Stop the mic before answering: in continuous mode the session
+          // would otherwise keep listening while Ava speaks.
+          listeningRef.current = false;
           setListening(false);
+          try { rec.stop(); } catch { /* already stopped */ }
           void sendRef.current(text);
         } else if (interim) {
           setDraft(interim);
@@ -531,23 +555,36 @@ export default function LandingDemoAgent({
         const code = event?.error ?? '';
         if (code === 'aborted' || code === 'no-speech') return;
         if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicError(`Microphone is blocked — allow mic access for this site, then tap the mic again. (error: ${code})`);
+          reportMicError(`Microphone is blocked — allow mic access for this site, then tap the mic again. (error: ${code})`);
         } else if (code === 'audio-capture') {
-          setMicError(`No microphone was found on this device. (error: ${code})`);
+          reportMicError(`No microphone was found on this device. (error: ${code})`);
         } else if (code === 'network') {
-          setMicError(`Voice input is unavailable right now — check your connection and tap the mic again. (error: ${code})`);
+          reportMicError(`Voice input is unavailable right now — check your connection and tap the mic again. (error: ${code})`);
         } else {
-          setMicError(`Voice input could not start — tap the mic again. (error: ${code || 'unknown'})`);
+          reportMicError(`Voice input could not start — tap the mic again. (error: ${code || 'unknown'})`);
         }
       };
-      rec.onend = () => setListening(false);
+      rec.onend = () => {
+        // Chrome can end a session after a long silence even in continuous
+        // mode. While the user has not tapped stop, resume so the mic
+        // stays on. A session that dies at once is a real failure, not a
+        // pause — stop and show it instead of looping restarts.
+        if (!listeningRef.current) { setListening(false); return; }
+        if (Date.now() - recStartedAtRef.current > 4000) {
+          try { startListening(); } catch { setListening(false); }
+        } else {
+          setListening(false);
+          reportMicError('Voice input stopped unexpectedly — tap the mic again to keep talking.');
+        }
+      };
       recognitionRef.current = rec;
-      setMicError('');
+      reportMicError('');
       setListening(true);
+      recStartedAtRef.current = Date.now();
       rec.start();
     } catch {
       setListening(false);
-      setMicError('Microphone could not be started — allow mic access for this site and tap the mic again. (error: start-failed)');
+      reportMicError('Microphone could not be started — allow mic access for this site and tap the mic again. (error: start-failed)');
     }
   }
 
@@ -565,7 +602,7 @@ export default function LandingDemoAgent({
     }
     if (!soundOn && onToggleSound) onToggleSound();
     if (!micAvailable) {
-      setMicError('Voice input needs Chrome or Edge to talk to Ava.');
+      reportMicError('Voice input needs Chrome or Edge to talk to Ava.');
       return;
     }
     startListening();

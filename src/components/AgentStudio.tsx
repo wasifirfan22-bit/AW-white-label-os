@@ -652,7 +652,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'knowledge' && (
           <div className="card wide">
             <h2>Knowledge Base</h2>
-            <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. URL sources will be read automatically in Phase 2.</p>
+            <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. URL sources added here are read automatically in Phase 2. To teach the agent from a website right now, use &lsquo;Read website&rsquo; in AI Home when you create the agent.</p>
             <input
               value={kbSearch}
               onChange={(e) => setKbSearch(e.target.value)}
@@ -662,7 +662,7 @@ export default function AgentStudio(p: Props) {
             <div className="grid2" style={{ marginTop: 14 }}>
               <button className="card kb-add-card" onClick={() => setKbMode('url')}>
                 <h3>Add URL</h3>
-                <p className="muted">Add a page from the business website — the agent will read it automatically in Phase 2.</p>
+                <p className="muted">Add a page from the business website — it will be read automatically in Phase 2. To use a website now, use &lsquo;Read website&rsquo; in AI Home.</p>
               </button>
               <button className="card kb-add-card" onClick={() => setKbMode('files')}>
                 <h3>Add Files</h3>
@@ -686,7 +686,7 @@ export default function AgentStudio(p: Props) {
                   <label>URL<input value={srcUrl} onChange={(e) => setSrcUrl(e.target.value)} placeholder="https://…" /></label>
                 </div>
                 <div className="cta-row">
-                  <button className="btn small" onClick={() => { if (!srcUrl.trim()) { setMsg('A URL is required.'); return; } p.onAddSource({ agentId: a.id, kind: 'url', title: srcUrlTitle.trim() || 'URL source', content: '', url: srcUrl.trim(), enabled: true }); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('URL source saved — it will be read automatically in Phase 2; answers will not use it yet.'); }}>Add URL Source</button>
+                  <button className="btn small" onClick={() => { if (!srcUrl.trim()) { setMsg('A URL is required.'); return; } p.onAddSource({ agentId: a.id, kind: 'url', title: srcUrlTitle.trim() || 'URL source', content: '', url: srcUrl.trim(), enabled: true }); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('URL source saved — it will be read automatically in Phase 2; answers will not use it yet. To use a website now, use "Read website" in AI Home.'); }}>Add URL Source</button>
                   <button className="btn small ghost" onClick={() => setKbMode('list')}>Cancel</button>
                 </div>
               </div>
@@ -745,7 +745,7 @@ export default function AgentStudio(p: Props) {
                   <li key={s.id} className="client-row">
                     <div className="client-main">
                       <strong>{s.title}</strong> <span className="tag">{s.kind === 'text' ? 'Text' : s.kind === 'url' ? 'URL' : 'File'}</span> {s.demo && <span className="tag">Demo</span>}
-                      <div className="muted">{s.kind === 'url' ? `${s.url} — will be read automatically in Phase 2` : s.content.slice(0, 120)}</div>
+                      <div className="muted">{s.kind === 'url' ? `${s.url} — read automatically in Phase 2; use "Read website" in AI Home to use a site now` : s.content.slice(0, 120)}</div>
                     </div>
                     <div className="row-actions">
                       <button className="btn small" onClick={() => p.onToggleSource(s.id)}>{s.enabled ? 'ON — Turn Off' : 'OFF — Turn On'}</button>

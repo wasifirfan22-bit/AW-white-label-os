@@ -65,6 +65,9 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   // request counter; the demo agent reports mic state back.
   const [orbListening, setOrbListening] = useState(false);
   const [orbTalkRequest, setOrbTalkRequest] = useState(0);
+  // Mic errors from the orb path: the side panel stays closed on orb taps,
+  // so without this the user would see nothing when the mic fails.
+  const [orbError, setOrbError] = useState('');
   const soundRef = useRef(false);
   const padRef = useRef<PadNodes | null>(null);
 
@@ -283,6 +286,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               <span className="cine-greet-2">Talk to me — I&rsquo;ll show you how it works.</span>
               <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — or tap here to chat'}</span>
             </button>
+            {orbError && <p className="voice-error" role="alert">{orbError}</p>}
           </div>
         </div>
       </section>
@@ -346,6 +350,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             onAutoTalkDone={() => setAutoTalk(false)}
             talkToggleRequest={orbTalkRequest}
             onListeningChange={setOrbListening}
+            onMicError={setOrbError}
           />
         </div>
       </div>

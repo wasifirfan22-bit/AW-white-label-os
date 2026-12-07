@@ -159,6 +159,7 @@ export function GuidedBuilder(p: GuidedProps) {
           </button>
         ))}
       </div>
+      <p className="muted small">Tip: after the business name, you can paste the business website — the builder reads it and writes the agent&apos;s knowledge in about 30 seconds.</p>
 
       {step !== 'industry' && (
         <>
@@ -174,6 +175,25 @@ export function GuidedBuilder(p: GuidedProps) {
                 aria-label="Business name"
               />
               <button className="btn primary" onClick={submitBusiness}>Next</button>
+            </div>
+          )}
+          {step === 'business' && (
+            <div className="card wide ai-agent-form" style={{ marginTop: 10 }}>
+              <label className="block">WEBSITE (optional) — the builder can read it for you
+                <input
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  placeholder="https://yourwebsite.com"
+                  aria-label="Website (optional)"
+                />
+              </label>
+              <div className="cta-row">
+                <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
+                  {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
+                </button>
+                <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
+              </div>
+              {webNote && <p className="muted small">{webNote}</p>}
             </div>
           )}
         </>
@@ -411,6 +431,9 @@ interface AIHomeProps {
   agentCount: number;
   leadCount: number;
   clientCount: number;
+  // Real usage numbers (same as the Advanced Dashboard card), shown on
+  // the first screen so usage is visible without opening the overview tab.
+  usageSummary?: string;
   sellerName: string;
   brandName: string;
   prospects: Prospect[];
@@ -624,6 +647,12 @@ export default function AIHome(p: AIHomeProps) {
             <p className="muted small" style={{ marginTop: 22 }}>
               {plural(p.agentCount, 'agent')} · {plural(p.leadCount, 'lead')} · {plural(p.clientCount, 'client')}
             </p>
+            {p.usageSummary && (
+              <p className="muted small">
+                Usage — all clients: {p.usageSummary}.{' '}
+                <button type="button" className="btn small ghost" onClick={p.onOpenAdvanced}>See Usage in Advanced Dashboard</button>
+              </p>
+            )}
           </>
         ) : active.kind === 'finder' ? (
           <>

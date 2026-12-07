@@ -555,6 +555,13 @@ export default function Dashboard(p: Props) {
   const chatTotal = eff.state.agents.reduce((n, a) => n + a.chatsCount, 0);
   const callTotal = eff.state.agents.reduce((n, a) => n + a.callsCount, 0);
   const monthlyRevenue = eff.state.clients.reduce((n, c) => n + c.monthlyPrice, 0);
+  // Usage summary for AI Home (first screen): same real numbers as the
+  // "Usage — all clients" card on Advanced Dashboard, so the seller sees
+  // usage without hunting for the overview tab.
+  const usageSummary = (() => {
+    const u = computeUsage(eff.state);
+    return `${u.totalCalls} calls · ${formatMinutes(u.totalCallSec)} · ${u.totalChats} chats · ${u.totalLeads} leads across ${eff.state.clients.length} client${eff.state.clients.length === 1 ? '' : 's'}`;
+  })();
   const dialerClient = dialerClientId ? eff.state.clients.find((c) => c.id === dialerClientId) : undefined;
   // Seller display name: real mode gets it from the signed-in seller row
   // (App resolves it via resolveSeller); demo mode uses the seeded seller.
@@ -710,6 +717,7 @@ export default function Dashboard(p: Props) {
                       agentCount={eff.state.agents.length}
                       leadCount={eff.state.leads.length}
                       clientCount={eff.state.clients.length}
+                      usageSummary={usageSummary}
                       sellerName={sellerName}
                       brandName={eff.state.brand.name}
                       prospects={eff.state.prospects}
@@ -920,6 +928,29 @@ function ClientsTab(p: Props) {
 
   return (
     <>
+      {/* Client self-signup (Step 3): share this link and businesses sign
+          themselves up. Requests land here as 'pending' — approve before
+          the client can sign in to the portal. The link is rendered as
+          plain text as well as in the copy field: browser find does not
+          match text inside an <input>, so an input-only link is
+          effectively invisible when a seller searches for it. */}
+      <div className="card wide">
+        <h2>Client signup link</h2>
+        <p className="muted">Share this link with a business — they create their own account and you approve it below. No one can sign in before approval.</p>
+        {p.signupLink ? (
+          <>
+            <p className="small" style={{ wordBreak: 'break-all' }}>{p.signupLink}</p>
+            <div className="cta-row">
+              <input value={p.signupLink} readOnly aria-label="Client signup link" style={{ flex: 1 }} />
+              <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy signup link</button>
+            </div>
+          </>
+        ) : (
+          <p className="muted small">The signup link appears once your workspace has loaded.</p>
+        )}
+        {msg && <p className="ok">{msg}</p>}
+      </div>
+
       <form className="card wide" onSubmit={submit}>
         <h2>{editingId ? 'Edit Client' : 'Add New Client'}</h2>
         <p className="muted">Contact details help you reach the client later — they are visible to you and the platform owner.</p>
@@ -951,23 +982,6 @@ function ClientsTab(p: Props) {
         {err && <p className="err">{err}</p>}
         {msg && <p className="ok">{msg}</p>}
       </form>
-
-      {/* Client self-signup (Step 3): share this link and businesses sign
-          themselves up. Requests land here as 'pending' — approve before
-          the client can sign in to the portal. */}
-      <div className="card wide">
-        <h2>Client signup link</h2>
-        <p className="muted">Share this link with a business — they create their own account and you approve it below. No one can sign in before approval.</p>
-        {p.signupLink ? (
-          <div className="cta-row">
-            <input value={p.signupLink} readOnly aria-label="Client signup link" style={{ flex: 1 }} />
-            <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy link</button>
-          </div>
-        ) : (
-          <p className="muted small">The signup link appears once your workspace has loaded.</p>
-        )}
-        {msg && <p className="ok">{msg}</p>}
-      </div>
 
       {p.state.clients.some((c) => c.status === 'pending') && (
         <div className="card wide">
