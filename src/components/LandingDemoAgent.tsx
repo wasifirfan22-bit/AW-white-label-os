@@ -124,12 +124,15 @@ interface RecognitionEventLike {
   resultIndex: number;
   results: ArrayLike<RecognitionResultLike>;
 }
+interface RecognitionErrorLike {
+  error: string;
+}
 interface RecognitionLike {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
   onresult: ((event: RecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: RecognitionErrorLike) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -199,18 +202,13 @@ export default function LandingDemoAgent({
   const [userCount, setUserCount] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
+  const [micError, setMicError] = useState('');
   const [micAvailable] = useState(() => getRecognitionCtor() !== null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<RecognitionLike | null>(null);
   const spokenCountRef = useRef(0);
   const prevSoundRef = useRef(soundOn);
-  // Set by a one-tap "Talk to Ava" while voice is off: Ava greets by voice
-  // first (existing speak effects), then the mic opens when her line ends,
-  // so the mic never hears Ava's own voice. Cleared after 20s as a safety net.
-  const listenAfterSpeechRef = useRef(false);
-  const listenAfterSpeechTimerRef = useRef<number | undefined>(undefined);
-  const startListeningRef = useRef<() => void>(() => {});
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
   // Voice-only on the landing panel: the greeting invites a tap on the mic.
@@ -255,17 +253,6 @@ export default function LandingDemoAgent({
       const done = () => {
         setSpeaking(false);
         onSpeakingChange?.(false);
-        // One-tap talk flow: Ava's line just ended — open the mic now, so
-        // the visitor can answer. Skip while another line is still speaking
-        // (a cancelled line's error fires first); that line's end retries.
-        if (listenAfterSpeechRef.current) {
-          try {
-            if (window.speechSynthesis?.speaking) return;
-          } catch { /* ignore */ }
-          listenAfterSpeechRef.current = false;
-          window.clearTimeout(listenAfterSpeechTimerRef.current);
-          if (micAvailable) startListeningRef.current();
-        }
       };
       utter.onend = done;
       utter.onerror = done;
@@ -300,11 +287,13 @@ export default function LandingDemoAgent({
     spokenCountRef.current = messages.length;
   }, [messages, soundOn, speak]);
 
-  // Turning sound on mid-chat speaks the latest agent line once; turning it off silences Ava.
+  // Turning sound on mid-chat speaks the latest agent line once — unless
+  // the mic is already open (tap-to-talk): then Ava stays silent so the
+  // mic never hears her own voice. Turning it off silences Ava.
   useEffect(() => {
     const was = prevSoundRef.current;
     prevSoundRef.current = soundOn;
-    if (soundOn && !was && open) {
+    if (soundOn && !was && open && !listening) {
       const lastAgent = [...messages].reverse().find((m) => m.role === 'agent');
       if (lastAgent) {
         spokenCountRef.current = messages.length;
@@ -312,7 +301,7 @@ export default function LandingDemoAgent({
       }
     }
     if (!soundOn && was) cancelSpeech();
-  }, [soundOn, open, messages, speak, cancelSpeech]);
+  }, [soundOn, open, messages, speak, cancelSpeech, listening]);
 
   const stopListening = useCallback(() => {
     try { recognitionRef.current?.stop(); } catch { /* ignore */ }
@@ -479,7 +468,10 @@ export default function LandingDemoAgent({
 
   function startListening() {
     const Ctor = getRecognitionCtor();
-    if (!Ctor) return;
+    if (!Ctor) {
+      setMicError('Voice input needs Chrome or Edge to talk to Ava.');
+      return;
+    }
     try {
       cancelSpeech();
       const rec = new Ctor();
@@ -503,39 +495,46 @@ export default function LandingDemoAgent({
           setDraft(interim);
         }
       };
-      rec.onerror = () => setListening(false);
+      rec.onerror = (event) => {
+        setListening(false);
+        const code = event?.error ?? '';
+        if (code === 'aborted' || code === 'no-speech') return;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setMicError('Microphone is blocked — allow mic access for this site, then tap the mic again.');
+        } else if (code === 'audio-capture') {
+          setMicError('No microphone was found on this device.');
+        } else if (code === 'network') {
+          setMicError('Voice input is unavailable right now — check your connection and tap the mic again.');
+        } else {
+          setMicError('Voice input could not start — tap the mic again.');
+        }
+      };
       rec.onend = () => setListening(false);
       recognitionRef.current = rec;
+      setMicError('');
       setListening(true);
       rec.start();
     } catch {
       setListening(false);
+      setMicError('Microphone could not be started — allow mic access for this site and tap the mic again.');
     }
   }
 
-  startListeningRef.current = startListening;
-
-  // One tap: voice on + mic listening. The spoken question flows through
-  // the same send() -> answerQuestionAsync() brain as typed questions, and the
-  // reply is spoken via the existing TTS path (messages effect above).
-  // When voice was off, Ava greets by voice first and the mic opens when
-  // her line ends (listenAfterSpeechRef) — the mic never hears her own
-  // voice. When the mic is unavailable, the tap still turns voice on so
-  // replies are spoken aloud; the visitor types instead.
+  // One tap: voice on + mic listening, right away. The spoken question
+  // flows through the same send() -> answerQuestionAsync() brain as typed
+  // questions, and the reply is spoken via the existing TTS path (messages
+  // effect above). The mic is NOT gated on Ava's greeting finishing:
+  // starting recognition stops any greeting still playing, so the mic
+  // never hears Ava's own voice. A failed start shows a visible message
+  // instead of silently doing nothing.
   function talkToAva() {
     if (listening) {
       stopListening();
       return;
     }
-    if (!soundOn && onToggleSound) {
-      onToggleSound();
-      if (micAvailable) {
-        listenAfterSpeechRef.current = true;
-        window.clearTimeout(listenAfterSpeechTimerRef.current);
-        listenAfterSpeechTimerRef.current = window.setTimeout(() => {
-          listenAfterSpeechRef.current = false;
-        }, 20000);
-      }
+    if (!soundOn && onToggleSound) onToggleSound();
+    if (!micAvailable) {
+      setMicError('Voice input needs Chrome or Edge to talk to Ava.');
       return;
     }
     startListening();
@@ -610,7 +609,6 @@ export default function LandingDemoAgent({
             type="button"
             className={`talk-btn${listening ? ' listening' : ''}`}
             onClick={talkToAva}
-            disabled={!micAvailable}
             aria-pressed={listening}
             aria-label={listening ? 'Stop listening' : micAvailable ? 'Talk to Ava — tap and speak' : 'Talk to Ava needs Chrome or Edge'}
             title={micAvailable ? 'Talk to Ava — tap and speak' : 'Voice input needs Chrome or Edge'}
@@ -623,6 +621,7 @@ export default function LandingDemoAgent({
               ? 'Tap the mic and ask Ava — voice only.'
               : 'Voice input needs Chrome or Edge to talk to Ava.'}
           </p>
+          {micError && <p className="voice-error" role="alert">{micError}</p>}
         </>
       )}
       <div className="widget-body" ref={scrollRef}>
@@ -644,7 +643,6 @@ export default function LandingDemoAgent({
               type="button"
               className={`mic-btn${listening ? ' listening' : ''}`}
               onClick={() => (listening ? stopListening() : startListening())}
-              disabled={!micAvailable}
               aria-pressed={listening}
               aria-label={listening ? 'Stop listening' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge'}
               title={listening ? 'Listening… tap to stop' : micAvailable ? 'Speak to Ava' : 'Voice input needs Chrome or Edge — you can type instead'}
@@ -661,6 +659,7 @@ export default function LandingDemoAgent({
             />
             <button type="button" className="send-btn" onClick={() => send()}>Send</button>
           </div>
+          {micError && <p className="voice-error" role="alert">{micError}</p>}
         </>
       )}
       <a className="wa-cta" href={`https://wa.me/${SUPPORT_WHATSAPP}`} target="_blank" rel="noreferrer">

@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestion, buildKnowledge, demoCallerAnswer, demoCallerValue, enabledFields, fieldPrompt } from '../lib/chatbot';
-import type { Agent, Client, KnowledgeSource } from '../lib/types';
+import {
+  answerQuestionAsync,
+  buildKnowledge,
+  enabledFields,
+  fieldPrompt,
+  isBookingIntent,
+  validateField,
+} from '../lib/chatbot';
+import type { Agent, Client, DataField, KnowledgeSource } from '../lib/types';
 
 interface Props {
   client: Client;
@@ -17,13 +24,82 @@ interface Turn {
   text: string;
 }
 
+// Minimal Web Speech recognition typing (webkit-prefixed in Chromium).
+interface RecognitionResultLike {
+  isFinal: boolean;
+  0: { transcript: string };
+}
+interface RecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<RecognitionResultLike>;
+}
+interface RecognitionErrorLike {
+  error: string;
+}
+interface RecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: RecognitionEventLike) => void) | null;
+  onerror: ((event: RecognitionErrorLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+type RecognitionCtor = new () => RecognitionLike;
+
+function getRecognitionCtor(): RecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: RecognitionCtor;
+    webkitSpeechRecognition?: RecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+interface Collecting {
+  fields: DataField[];
+  index: number;
+}
+
+// A real interactive test call. The agent speaks ONLY its greeting, then
+// the mic opens and the visitor speaks. Every caller turn in the transcript
+// is the visitor's real spoken words; the agent answers each real question
+// with its own brain (Gemini first, keyword fallback) and speaks the reply.
+// If the visitor says they want to book, the agent asks for the enabled
+// booking fields one by one and records the visitor's actual spoken
+// answers. If nobody speaks, no answers appear — nothing is scripted.
 export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel }: Props) {
   const [stage, setStage] = useState<'ringing' | 'live' | 'ended'>('ringing');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [seconds, setSeconds] = useState(0);
-  const [voiceOn, setVoiceOn] = useState(false);
-  const timers = useRef<number[]>([]);
+  // Voice defaults ON: the agent speaks its replies unless the seller
+  // turns it off. Speaking is triggered by the Answer-call click, a user
+  // gesture, so autoplay rules do not block it.
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [speaking, setSpeaking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [interim, setInterim] = useState('');
+  const [micError, setMicError] = useState('');
+  const [micAvailable] = useState(() => getRecognitionCtor() !== null);
+
+  const stageRef = useRef(stage);
+  const voiceOnRef = useRef(voiceOn);
+  const micErrorRef = useRef('');
+  const timersRef = useRef<number[]>([]);
+  const restartTimerRef = useRef<number | undefined>(undefined);
+  const recognitionRef = useRef<RecognitionLike | null>(null);
+  const collectingRef = useRef<Collecting | null>(null);
+  const collectedRef = useRef<Record<string, string>>({});
   const doneRef = useRef(false);
+
+  useEffect(() => {
+    voiceOnRef.current = voiceOn;
+    if (!voiceOn) {
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+      setSpeaking(false);
+    }
+  }, [voiceOn]);
 
   useEffect(() => {
     if (stage !== 'live') return;
@@ -32,63 +108,239 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   }, [stage]);
 
   useEffect(() => () => {
-    timers.current.forEach((t) => window.clearTimeout(t));
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    timersRef.current.forEach((t) => window.clearTimeout(t));
+    window.clearTimeout(restartTimerRef.current);
+    stopRecognition();
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function speak(text: string) {
-    if (!voiceOn || !('speechSynthesis' in window)) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.02;
-    window.speechSynthesis.speak(u);
+  function setMicErrorMsg(msg: string) {
+    micErrorRef.current = msg;
+    setMicError(msg);
   }
 
-  function push(who: Turn['who'], text: string, delay: number) {
-    const t = window.setTimeout(() => {
-      setTurns((prev) => [...prev, { who, text }]);
-      if (who === 'agent') speak(text);
+  function clearTimers() {
+    timersRef.current.forEach((t) => window.clearTimeout(t));
+    timersRef.current = [];
+    window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = undefined;
+  }
+
+  function stopRecognition() {
+    try { recognitionRef.current?.stop(); } catch { /* ignore */ }
+    recognitionRef.current = null;
+    setListening(false);
+  }
+
+  // Speak one agent line via browser TTS, then call onDone. When voice is
+  // off (or TTS is missing) onDone runs at once. A safety timer covers
+  // embedded previews where the utterance 'end' event never fires, so the
+  // mic still opens instead of waiting forever.
+  function speak(text: string, onDone?: () => void) {
+    if (!voiceOnRef.current || !('speechSynthesis' in window)) {
+      onDone?.();
+      return;
+    }
+    try {
+      const synth = window.speechSynthesis;
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.02;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        setSpeaking(false);
+        onDone?.();
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      setSpeaking(true);
+      synth.speak(u);
+      const words = text.split(/\s+/).filter(Boolean).length;
+      const est = Math.min(15000, Math.max(4000, words * 450 + 2000));
+      timersRef.current.push(window.setTimeout(finish, est));
+    } catch {
+      setSpeaking(false);
+      onDone?.();
+    }
+  }
+
+  function pushTurn(who: Turn['who'], text: string) {
+    setTurns((prev) => [...prev, { who, text }]);
+  }
+
+  // Say one agent line (text + voice), then open the mic for the reply.
+  function agentSay(text: string) {
+    pushTurn('agent', text);
+    speak(text, () => {
+      if (stageRef.current === 'live') startListening();
+    });
+  }
+
+  // Reopen the mic a moment later (single pending timer, so a no-speech
+  // error followed by an 'end' event cannot double-schedule it).
+  function scheduleRestart(delay: number) {
+    window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = undefined;
+      if (stageRef.current === 'live' && !micErrorRef.current) startListening();
     }, delay);
-    timers.current.push(t);
+  }
+
+  function startListening() {
+    if (stageRef.current !== 'live') return;
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      setMicErrorMsg('Voice input needs Chrome or Edge to talk on a test call.');
+      setListening(false);
+      return;
+    }
+    window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = undefined;
+    try { recognitionRef.current?.stop(); } catch { /* ignore */ }
+    recognitionRef.current = null;
+    try {
+      const rec = new Ctor();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      let gotFinal = false;
+      rec.onresult = (event) => {
+        let interimText = '';
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          if (result.isFinal) finalText += result[0].transcript;
+          else interimText += result[0].transcript;
+        }
+        if (interimText) setInterim(interimText);
+        if (finalText.trim()) {
+          gotFinal = true;
+          const text = finalText.trim();
+          setInterim('');
+          stopRecognition();
+          void handleCaller(text);
+        }
+      };
+      rec.onerror = (event) => {
+        const code = event?.error ?? '';
+        if (code === 'aborted') return;
+        if (code === 'no-speech') {
+          // Visitor did not speak in time — listen again, no error shown.
+          setListening(false);
+          scheduleRestart(700);
+          return;
+        }
+        setListening(false);
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setMicErrorMsg('Microphone is blocked — allow mic access for this site, then tap “Try mic again”.');
+        } else if (code === 'audio-capture') {
+          setMicErrorMsg('No microphone was found on this device.');
+        } else if (code === 'network') {
+          setMicErrorMsg('Voice input is unavailable right now — check your connection and tap “Try mic again”.');
+        } else {
+          setMicErrorMsg('Voice input could not start — tap “Try mic again”.');
+        }
+      };
+      rec.onend = () => {
+        // Recognition ends after a pause; reopen so the visitor can keep
+        // talking. Skip when a final result was already handled, the call
+        // ended, or a hard mic error is showing.
+        recognitionRef.current = null;
+        if (gotFinal) return;
+        setListening(false);
+        if (stageRef.current !== 'live' || micErrorRef.current) return;
+        scheduleRestart(350);
+      };
+      recognitionRef.current = rec;
+      setMicErrorMsg('');
+      setInterim('');
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+      setMicErrorMsg('Microphone could not be started — allow mic access for this site and tap “Try mic again”.');
+    }
+  }
+
+  async function handleCaller(text: string) {
+    if (stageRef.current !== 'live') return;
+    pushTurn('caller', text);
+    const knowledge = buildKnowledge(agent, sources);
+    const collecting = collectingRef.current;
+    if (collecting) {
+      const field = collecting.fields[collecting.index];
+      const problem = validateField(field, text);
+      if (problem) {
+        agentSay(`${problem} ${fieldPrompt(field)}`);
+        return;
+      }
+      collectedRef.current[field.key] = text.trim();
+      const nextIndex = collecting.index + 1;
+      if (nextIndex < collecting.fields.length) {
+        collectingRef.current = { fields: collecting.fields, index: nextIndex };
+        agentSay(fieldPrompt(collecting.fields[nextIndex]));
+      } else {
+        collectingRef.current = null;
+        agentSay('Thank you! Your booking has been noted. Our team will confirm shortly. Is there anything else I can help with?');
+      }
+      return;
+    }
+    if (isBookingIntent(text)) {
+      const fields = enabledFields(agent);
+      collectingRef.current = { fields, index: 0 };
+      agentSay(`Of course! I'll take a few details to complete your booking. ${fieldPrompt(fields[0])}`);
+      return;
+    }
+    const reply = await answerQuestionAsync(text, knowledge, client.businessName);
+    if (stageRef.current !== 'live') return;
+    agentSay(reply);
   }
 
   function answer() {
+    if (stageRef.current !== 'ringing') return;
+    stageRef.current = 'live';
     setStage('live');
     setSeconds(0);
-    const knowledge = buildKnowledge(agent, sources);
-    const fields = enabledFields(agent);
-    push('agent', agent.firstMessage || agent.greeting, 600);
-    let d = 2600;
-    push('caller', 'Hello, I would like to know your prices.', d);
-    d += 2200;
-    push('agent', answerQuestion('What is the price?', knowledge, client.businessName), d);
-    d += 2600;
-    push('caller', 'Great, I would like to make a booking.', d);
-    d += 2200;
-    push('agent', 'Certainly! I just need a few details to complete your booking.', d);
-    d += 2200;
-    const collected: Record<string, string> = {};
-    for (const f of fields) {
-      push('agent', fieldPrompt(f), d);
-      d += 2000;
-      push('caller', demoCallerAnswer(f), d);
-      collected[f.key] = demoCallerValue(f);
-      d += 2200;
-    }
-    push('agent', 'Thank you! Your booking has been noted. Our team will confirm shortly. Goodbye.', d);
-    const finishAt = d + 800;
-    const t = window.setTimeout(() => {
-      if (!doneRef.current) {
-        doneRef.current = true;
-        onCallDone?.(collected);
-      }
-    }, finishAt);
-    timers.current.push(t);
+    // The greeting is the ONLY scripted agent line: speak it, then open
+    // the mic. Everything after that is the visitor's real speech.
+    const greeting = agent.firstMessage || agent.greeting;
+    pushTurn('agent', greeting);
+    speak(greeting, () => {
+      if (stageRef.current === 'live') startListening();
+    });
+  }
+
+  // Record the call exactly once — on manual End, on closing the screen
+  // mid-call, or not at all when the call was never answered.
+  function finishCall() {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onCallDone?.(collectedRef.current);
   }
 
   function end() {
-    timers.current.forEach((t) => window.clearTimeout(t));
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    setStage('ended');
+    if (stageRef.current !== 'live') return;
+    finishCall();
+    clearTimers();
+    stopRecognition();
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    setSpeaking(false);
+    setStageBoth('ended');
+  }
+
+  function setStageBoth(next: 'ringing' | 'live' | 'ended') {
+    stageRef.current = next;
+    setStage(next);
+  }
+
+  function close() {
+    if (stageRef.current === 'live') finishCall();
+    clearTimers();
+    stopRecognition();
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    onClose();
   }
 
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -102,7 +354,9 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
       <p className="call-status">
         {stage === 'ringing' && 'Incoming test call…'}
-        {stage === 'live' && `Call in progress · ${mm}:${ss}`}
+        {stage === 'live' && listening && 'Listening… speak now'}
+        {stage === 'live' && !listening && speaking && 'Agent speaking…'}
+        {stage === 'live' && !listening && !speaking && `Call in progress · ${mm}:${ss}`}
         {stage === 'ended' && `Call ended · ${mm}:${ss}`}
       </p>
 
@@ -111,8 +365,21 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
         Enable browser voice (optional)
       </label>
 
+      {stage === 'live' && listening && interim && (
+        <p className="muted">Hearing: “{interim}”</p>
+      )}
+
+      {micError && (
+        <div>
+          <p className="voice-error" role="alert">{micError}</p>
+          {stage === 'live' && micAvailable && (
+            <button className="btn small" type="button" onClick={() => startListening()}>Try mic again</button>
+          )}
+        </div>
+      )}
+
       <div className="transcript">
-        {turns.length === 0 && <p className="muted">Answer the call and the transcript will appear here. The agent will ask for the enabled booking data fields.</p>}
+        {turns.length === 0 && <p className="muted">Answer the call and the transcript will appear here. Speak, and the agent will answer your real question.</p>}
         {turns.map((t, i) => (
           <div key={i} className={`bubble ${t.who === 'agent' ? 'agent' : 'user'}`}>
             <strong>{t.who === 'agent' ? agent.name : 'Caller'}:</strong> {t.text}
@@ -127,7 +394,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
         {stage === 'live' && (
           <button className="btn big" onClick={end}>End call</button>
         )}
-        <button className="btn" onClick={onClose}>{closeLabel ?? 'Back to dashboard'}</button>
+        <button className="btn" onClick={close}>{closeLabel ?? 'Back to dashboard'}</button>
       </div>
     </div>
   );

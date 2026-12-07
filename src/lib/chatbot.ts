@@ -24,6 +24,13 @@ const BOOKING_WORDS = [
   'book karna', 'appointment chahiye',
 ];
 
+// Shared booking-intent check (test call + chatbot): does this message ask
+// to book, reserve or place an order?
+export function isBookingIntent(text: string): boolean {
+  const lower = text.toLowerCase();
+  return BOOKING_WORDS.some((w) => lower.includes(w));
+}
+
 const PRICE_WORDS = [
   'price', 'prices', 'cost', 'costs', 'charges', 'charge', 'rate', 'rates',
   'fee', 'fees', 'pricing', 'amount', 'rupees', 'rs', 'pkr',

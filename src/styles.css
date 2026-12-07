@@ -581,6 +581,13 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   margin: 8px 16px 0; font-size: 13px; color: #6b7280; text-align: center;
 }
 
+/* Visible mic failure note (black/white, like the rest): a tap that cannot
+   open the mic must say so in the panel instead of silently doing nothing. */
+.voice-error {
+  margin: 8px 16px 0; font-size: 13px; color: #111; background: #f5f5f5;
+  border: 1px solid #111; border-radius: 8px; padding: 8px 10px; text-align: center;
+}
+
 @media (max-width: 920px) {
   .cine-hero { padding-bottom: 84px; }
   .cine-main { grid-template-columns: 1fr; gap: 36px; padding-top: 30px; min-height: 0; }
