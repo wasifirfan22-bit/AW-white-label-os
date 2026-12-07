@@ -96,7 +96,7 @@ create table if not exists public.agents (
   personality_default boolean not null default true,
   timezone text not null default 'Asia/Karachi',
   language text not null default 'English+Urdu mix',
-  llm_model text not null default 'GPT-4.1 (recommended)',
+  llm_model text not null default 'gemini-2.5-flash',
   responsiveness int not null default 50 check (responsiveness between 0 and 100),
   voice_provider text not null default 'OpenAI' check (voice_provider in ('OpenAI', 'ElevenLabs')),
   voice_name text not null default 'Alloy',
@@ -1108,3 +1108,166 @@ create policy bookings_public_insert on public.bookings
     )
   );
 grant insert on public.bookings to anon;
+-- ============ DELTA 2026-12-07 #9 (Batch 9: owner expiry/renewal + audit log + seller pause) ============
+-- Owner A–Z spec items 1 + 4 + 6: a seller's yearly access has a paid date
+-- and an expiry; the owner sees who is expiring soon and renews; an expired
+-- or suspended seller is blocked, and their public test links + client
+-- portals are paused. Every owner money/status action is written to the
+-- owner audit log.
+--
+-- SECURITY (Batch 9 gate):
+-- * owner_audit_log: RLS enabled, NO direct insert/update/delete for any
+--   client role. The ONLY write path is the SECURITY DEFINER function
+--   log_owner_action, which refuses non-admins. Reads are admin-only.
+-- * owner_set_seller_status / owner_renew_seller: SECURITY DEFINER, refuse
+--   non-admins inside the function (RLS alone is not trusted for these —
+--   the check is in the function body, so a stolen seller token cannot
+--   suspend another seller or renew itself).
+-- * seller_pause_status: SECURITY DEFINER, read-only, granted to anon +
+--   authenticated. It returns ONE boolean (paused or not) — never a seller
+--   row, never an expiry date, never a reason. Test links and client
+--   portals call it before showing anything.
+-- * No LLM/voice key storage is created here. Keys are NEVER stored in a
+--   table the frontend can read (Batch 9 security correction); seller-key
+--   storage is Phase 2, encrypted server-side behind an Edge Function.
+-- * Idempotent. Run after DELTA #7. Do NOT run from the app — run in the
+--   Supabase SQL editor.
+
+-- ---- 1. Seller paid date + expiry (yearly access) ----
+alter table public.sellers add column if not exists paid_at timestamptz;
+alter table public.sellers add column if not exists expires_at timestamptz;
+
+-- Backfill: existing sellers paid when they joined; access runs 1 year
+-- from the join date (or from now when the join date is already >1y ago,
+-- so nobody is silently expired by this migration).
+update public.sellers
+   set paid_at = coalesce(paid_at, created_at),
+       expires_at = coalesce(expires_at,
+         greatest(created_at + interval '365 days', now() + interval '365 days'))
+ where expires_at is null;
+
+-- ---- 2. Owner audit log (admin reads only; writes only via RPC) ----
+create table if not exists public.owner_audit_log (
+  id uuid primary key default gen_random_uuid(),
+  actor_user_id uuid,
+  action text not null check (action in (
+    'verify_payment', 'reject_payment', 'seller_added', 'suspend_seller', 'activate_seller',
+    'renew_seller', 'fee_change', 'promo_change', 'promo_create', 'promo_delete'
+  )),
+  target_type text not null check (target_type in ('seller', 'payment_request', 'promo', 'settings')),
+  target_id text,
+  detail text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.owner_audit_log enable row level security;
+
+drop policy if exists owner_audit_log_admin_read on public.owner_audit_log;
+create policy owner_audit_log_admin_read on public.owner_audit_log
+  for select to authenticated
+  using (public.is_platform_admin());
+
+-- No direct writes for anyone: insert/update/delete have no policy, so
+-- they are denied even for authenticated users. The RPC below is the
+-- only writer (SECURITY DEFINER bypasses RLS by design).
+revoke all on public.owner_audit_log from anon;
+revoke all on public.owner_audit_log from authenticated;
+grant select on public.owner_audit_log to authenticated;
+
+-- ---- 3. Audit write path (admin-only, SECURITY DEFINER) ----
+create or replace function public.log_owner_action(
+  p_action text, p_target_type text, p_target_id text, p_detail text
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  if not public.is_platform_admin() then
+    raise exception 'not a platform admin';
+  end if;
+  insert into public.owner_audit_log (actor_user_id, action, target_type, target_id, detail)
+  values (auth.uid(), p_action, p_target_type, p_target_id, nullif(btrim(coalesce(p_detail, '')), ''))
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+revoke execute on function public.log_owner_action(text, text, text, text) from public;
+grant execute on function public.log_owner_action(text, text, text, text) to authenticated;
+
+-- ---- 4. Owner suspend/activate (admin-only, audited, one call) ----
+-- Replaces the app's direct sellers UPDATE for status changes: the check
+-- lives in the function, so a non-admin caller cannot flip any seller.
+create or replace function public.owner_set_seller_status(p_seller_id uuid, p_status text)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_platform_admin() then
+    raise exception 'not a platform admin';
+  end if;
+  if p_status not in ('active', 'suspended') then
+    raise exception 'invalid seller status';
+  end if;
+  update public.sellers set status = p_status where id = p_seller_id;
+  if not found then
+    return false;
+  end if;
+  insert into public.owner_audit_log (actor_user_id, action, target_type, target_id, detail)
+  values (auth.uid(),
+    case when p_status = 'suspended' then 'suspend_seller' else 'activate_seller' end,
+    'seller', p_seller_id::text, 'status -> ' || p_status);
+  return true;
+end;
+$$;
+revoke execute on function public.owner_set_seller_status(uuid, text) from public;
+grant execute on function public.owner_set_seller_status(uuid, text) to authenticated;
+
+-- ---- 5. Owner renew (admin-only, audited) ----
+-- Extends access by 365 days from the later of now / current expiry, so a
+-- renewal never shortens a still-valid year. Sets paid_at to now.
+-- Returns the new expiry, or null when the seller does not exist.
+create or replace function public.owner_renew_seller(p_seller_id uuid)
+returns timestamptz
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_new_expiry timestamptz;
+begin
+  if not public.is_platform_admin() then
+    raise exception 'not a platform admin';
+  end if;
+  update public.sellers
+     set paid_at = now(),
+         expires_at = greatest(coalesce(expires_at, now()), now()) + interval '365 days'
+   where id = p_seller_id
+  returning expires_at into v_new_expiry;
+  if v_new_expiry is null then
+    return null;
+  end if;
+  insert into public.owner_audit_log (actor_user_id, action, target_type, target_id, detail)
+  values (auth.uid(), 'renew_seller', 'seller', p_seller_id::text,
+    'renewed 1 year, expires ' || to_char(v_new_expiry, 'YYYY-MM-DD'));
+  return v_new_expiry;
+end;
+$$;
+revoke execute on function public.owner_renew_seller(uuid) from public;
+grant execute on function public.owner_renew_seller(uuid) to authenticated;
+
+-- ---- 6. Seller pause check for public test links + client portals ----
+-- Read-only, one boolean, no seller data leaked. True when the seller is
+-- suspended, expired, or does not exist — the caller shows the same
+-- "paused" card in all three cases, so the reason is not leaked either.
+create or replace function public.seller_pause_status(p_seller_id uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(
+    (select (status <> 'active'
+            or (expires_at is not null and expires_at < now()))
+       from public.sellers where id = p_seller_id),
+    true);
+$$;
+revoke execute on function public.seller_pause_status(uuid) from public;
+grant execute on function public.seller_pause_status(uuid) to anon, authenticated;

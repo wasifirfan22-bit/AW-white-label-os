@@ -12,6 +12,9 @@ import {
   type SellerRow,
   type SupportMessageRow,
 } from './supabase';
+import { resolveGeminiModel } from './gemini';
+import { addYear, expiryStatus } from './expiry';
+import { type AuditAction, type AuditEntry, newAuditEntry } from './audit';
 import {
   DEFAULT_DATA_FIELDS,
   DEFAULT_WIDGET,
@@ -90,7 +93,7 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     personalityDefault: row.personality_default,
     timezone: row.timezone,
     language: row.language,
-    llmModel: row.llm_model,
+    llmModel: resolveGeminiModel(row.llm_model),
     responsiveness: row.responsiveness,
     voiceProvider: row.voice_provider,
     voiceName: row.voice_name,
@@ -227,14 +230,108 @@ export async function loadSellersWithCounts(): Promise<{ sellers: SellerWithCoun
 
 export async function addSeller(name: string, email: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('sellers').insert({ name: name.trim(), email: email.trim(), status: 'active' });
-  return { error: error ? error.message : null };
+  const now = new Date();
+  // Batch 9: a new seller's yearly access starts today.
+  const { data, error } = await supabase.from('sellers').insert({
+    name: name.trim(),
+    email: email.trim(),
+    status: 'active',
+    paid_at: now.toISOString(),
+    expires_at: addYear(now).toISOString(),
+  }).select('id').single();
+  if (error) return { error: error.message };
+  await logOwnerAction('seller_added', 'seller', (data as { id: string } | null)?.id ?? null, `${name.trim()} (${email.trim()}), access 1 year`);
+  return { error: null };
 }
 
 export async function setSellerStatus(id: string, status: 'active' | 'suspended'): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
+  // Batch 9: server-side, admin-only RPC (DELTA #9) — the admin check lives
+  // inside the function and it writes the audit row itself. Fall back to
+  // the direct update (still admin-RLS-gated) when DELTA #9 is not run yet.
+  const { error: rpcError } = await supabase.rpc('owner_set_seller_status', { p_seller_id: id, p_status: status });
+  if (!rpcError) return { error: null };
+  if (!/function .* does not exist|relation .* does not exist/i.test(rpcError.message)) {
+    return { error: rpcError.message };
+  }
   const { error } = await supabase.from('sellers').update({ status }).eq('id', id);
-  return { error: error ? error.message : null };
+  if (error) return { error: error.message };
+  await logOwnerAction(status === 'suspended' ? 'suspend_seller' : 'activate_seller', 'seller', id, `status -> ${status} (direct update, DELTA #9 not run yet)`);
+  return { error: null };
+}
+
+/** Renew one seller's yearly access by 1 year (owner only, DELTA #9 RPC). */
+export async function renewSellerPayment(id: string): Promise<{ expiresAt: string | null; error: string | null }> {
+  if (!supabase) return { expiresAt: null, error: 'Real mode is not configured.' };
+  const { data, error: rpcError } = await supabase.rpc('owner_renew_seller', { p_seller_id: id });
+  if (!rpcError) return { expiresAt: typeof data === 'string' ? data : null, error: null };
+  if (!/function .* does not exist|relation .* does not exist/i.test(rpcError.message)) {
+    return { expiresAt: null, error: rpcError.message };
+  }
+  // Fallback when DELTA #9 is not run yet: extend from max(now, expiry).
+  const { data: row } = await supabase.from('sellers').select('expires_at').eq('id', id).maybeSingle();
+  const current = (row as { expires_at: string | null } | null)?.expires_at ?? null;
+  const base = current && new Date(current) > new Date() ? new Date(current) : new Date();
+  const next = addYear(base).toISOString();
+  const { error } = await supabase.from('sellers').update({ paid_at: new Date().toISOString(), expires_at: next }).eq('id', id);
+  if (error) return { expiresAt: null, error: error.message };
+  await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
+  return { expiresAt: next, error: null };
+}
+
+// ---- Batch 9: owner audit log ----
+// Real mode: rows come from owner_audit_log (admin-only RLS read); writes
+// go through the log_owner_action RPC (admin-only, SECURITY DEFINER).
+// Demo mode: the local audit store in audit.ts (see OwnerDashboard).
+
+export async function logOwnerAction(
+  action: AuditAction,
+  targetType: AuditEntry['targetType'],
+  targetId: string | null,
+  detail: string,
+): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.rpc('log_owner_action', {
+      p_action: action,
+      p_target_type: targetType,
+      p_target_id: targetId,
+      p_detail: detail,
+    });
+  } catch { /* audit is best-effort — never break the owner action itself */ }
+}
+
+export async function loadOwnerAuditLog(): Promise<{ entries: AuditEntry[]; error: string | null }> {
+  if (!supabase) return { entries: [], error: 'Real mode is not configured.' };
+  const { data, error } = await supabase
+    .from('owner_audit_log')
+    .select('id, actor_user_id, action, target_type, target_id, detail, created_at')
+    .order('created_at', { ascending: false })
+    .limit(200)
+    .returns<Array<{ id: string; actor_user_id: string | null; action: string; target_type: string; target_id: string | null; detail: string | null; created_at: string }>>();
+  if (error) return { entries: [], error: error.message };
+  return {
+    entries: (data ?? []).map((r) => ({
+      id: r.id,
+      action: r.action as AuditAction,
+      targetType: r.target_type as AuditEntry['targetType'],
+      targetId: r.target_id ?? '',
+      detail: r.detail ?? '',
+      actor: r.actor_user_id ?? 'owner',
+      at: r.created_at,
+    })),
+    error: null,
+  };
+}
+
+/** Demo-mode audit append (real mode writes through the RPC above). */
+export function demoAuditEntry(
+  action: AuditAction,
+  targetType: AuditEntry['targetType'],
+  targetId: string | null,
+  detail: string,
+): AuditEntry {
+  return newAuditEntry(action, targetType, targetId ?? '', detail, 'owner');
 }
 
 export async function loadPlatformLeads(): Promise<{ leads: PlatformLeadRow[]; error: string | null }> {
@@ -261,6 +358,9 @@ export interface PublicAgentBundle {
   client: Client;
   sources: KnowledgeSource[];
   sellerId: string;
+  /** Batch 9: true when the seller is suspended or expired (DELTA #9 RPC).
+   *  The test-link page shows a "paused" card instead of the agent. */
+  sellerPaused: boolean;
 }
 
 function deriveBusinessName(row: AgentRow): string {
@@ -280,6 +380,16 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     .maybeSingle();
   const row = data as AgentRow | null;
   if (error || !row) return null;
+
+  // Batch 9: a suspended/expired seller's public test links are paused.
+  // The RPC returns one boolean and leaks no seller data; when DELTA #9
+  // is not run yet, fall back to the agent's own status (paused agent =
+  // paused link) so the link never opens for a paused agent either way.
+  let sellerPaused = row.status === 'paused';
+  try {
+    const { data: paused } = await supabase.rpc('seller_pause_status', { p_seller_id: row.seller_id });
+    if (typeof paused === 'boolean') sellerPaused = paused;
+  } catch { /* DELTA #9 not run — agent-status fallback above applies */ }
 
   const { data: knowledgeRows } = await supabase
     .from('agent_knowledge')
@@ -316,7 +426,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     createdAt: row.created_at.slice(0, 10),
   };
 
-  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id };
+  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id, sellerPaused };
 }
 
 export async function insertPublicLead(args: {
@@ -518,6 +628,9 @@ export interface PortalBundle {
   support: SupportMessage[];
   calls: PortalCall[];
   subscription: PortalSubscription | null;
+  /** Batch 9: true when the seller is suspended or expired — the portal
+   *  shows a "paused" card instead of the client's data. */
+  sellerPaused: boolean;
 }
 
 interface CallRow {
@@ -588,7 +701,8 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
 export async function loadClientPortal(clientRow: ClientRow): Promise<PortalBundle> {
   const client = mapClientRow(clientRow);
   const data = await loadPortalData(clientRow);
-  return { client, clientRow, agent: data.agents[0], ...data };
+  const sellerPaused = await isSellerPaused(clientRow.seller_id);
+  return { client, clientRow, agent: data.agents[0], sellerPaused, ...data };
 }
 
 /**
@@ -607,7 +721,21 @@ export async function loadSellerClientPortal(clientId: string): Promise<PortalBu
   if (!clientRow) return null;
   const client = mapClientRow(clientRow);
   const data = await loadPortalData(clientRow);
-  return { client, clientRow, agent: data.agents[0], ...data };
+  const sellerPaused = await isSellerPaused(clientRow.seller_id);
+  return { client, clientRow, agent: data.agents[0], sellerPaused, ...data };
+}
+
+/** Batch 9: one-boolean pause check (DELTA #9 RPC). False when the RPC is
+ *  unavailable (DELTA #9 not run) — the portal then stays open, and the
+ *  seller gate in App.tsx is the backstop for expired sign-ins. */
+async function isSellerPaused(sellerId: string): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data } = await supabase.rpc('seller_pause_status', { p_seller_id: sellerId });
+    return data === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function sendClientSupport(clientRow: ClientRow, text: string): Promise<{ error: string | null }> {
@@ -738,10 +866,17 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
   if (!supabase) return { error: 'Real mode is not configured.' };
   const { data: existing } = await supabase
     .from('sellers')
-    .select('id, phone')
+    .select('id, phone, expires_at')
     .ilike('email', req.email.trim())
     .maybeSingle();
   let sellerId = (existing as { id: string } | null)?.id ?? null;
+  // Batch 9: verifying a payment (re)starts the yearly access — 1 year
+  // from the later of now / current expiry, so a renewal never shortens
+  // a still-valid year. A first payment starts the year today.
+  const now = new Date();
+  const currentExpiry = (existing as { expires_at: string | null } | null)?.expires_at ?? null;
+  const base = currentExpiry && new Date(currentExpiry) > now ? new Date(currentExpiry) : now;
+  const newExpiry = addYear(base).toISOString();
   if (!existing) {
     const { data: inserted, error: insertError } = await supabase.from('sellers').insert({
       name: req.name.trim(),
@@ -749,11 +884,15 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
       phone: req.phone.trim() || null,
       status: 'active',
       user_id: null,
+      paid_at: now.toISOString(),
+      expires_at: newExpiry,
     }).select('id').single();
     if (insertError) return { error: insertError.message };
     sellerId = (inserted as { id: string } | null)?.id ?? null;
   } else if (!(existing as { phone: string | null }).phone && req.phone.trim()) {
-    await supabase.from('sellers').update({ phone: req.phone.trim() }).eq('id', (existing as { id: string }).id);
+    await supabase.from('sellers').update({ phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry }).eq('id', (existing as { id: string }).id);
+  } else {
+    await supabase.from('sellers').update({ paid_at: now.toISOString(), expires_at: newExpiry }).eq('id', (existing as { id: string }).id);
   }
   // Affiliate (Step 7): the new seller came through a referral link — record
   // it so the referrer sees the signup. Commission stays 0 until the owner
@@ -777,6 +916,9 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
     }
   }
   const { error } = await supabase.from('payment_requests').update({ status: 'verified' }).eq('id', req.id);
+  if (!error) {
+    await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), PKR ${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
+  }
   return { error: error ? error.message : null };
 }
 
@@ -786,6 +928,9 @@ export async function rejectPaymentRequest(id: string, note: string): Promise<{ 
     .from('payment_requests')
     .update({ status: 'rejected', note: note.trim() || null })
     .eq('id', id);
+  if (!error) {
+    await logOwnerAction('reject_payment', 'payment_request', id, note.trim() || 'rejected');
+  }
   return { error: error ? error.message : null };
 }
 
@@ -815,27 +960,34 @@ export async function loadPromoCodes(): Promise<{ codes: PromoCode[]; error: str
 
 export async function addPromoCode(code: string, percentOff: number): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('promo_codes')
-    .insert({ code: code.trim().toUpperCase(), percent_off: percentOff, active: true });
-  return { error: error ? error.message : null };
+    .insert({ code: code.trim().toUpperCase(), percent_off: percentOff, active: true })
+    .select('id')
+    .single();
+  if (error) return { error: error.message };
+  await logOwnerAction('promo_create', 'promo', (data as { id: string } | null)?.id ?? null, `${code.trim().toUpperCase()} — ${percentOff}% off`);
+  return { error: null };
 }
 
 export async function setPromoActive(id: string, active: boolean): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   const { error } = await supabase.from('promo_codes').update({ active }).eq('id', id);
+  if (!error) await logOwnerAction('promo_change', 'promo', id, active ? 'activated' : 'deactivated');
   return { error: error ? error.message : null };
 }
 
 export async function deletePromoCode(id: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   const { error } = await supabase.from('promo_codes').delete().eq('id', id);
+  if (!error) await logOwnerAction('promo_delete', 'promo', id, 'deleted');
   return { error: error ? error.message : null };
 }
 
 export async function updatePromoPercent(id: string, percentOff: number): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   const { error } = await supabase.from('promo_codes').update({ percent_off: percentOff }).eq('id', id);
+  if (!error) await logOwnerAction('promo_change', 'promo', id, `discount -> ${percentOff}%`);
   return { error: error ? error.message : null };
 }
 
@@ -868,6 +1020,10 @@ export interface OversightSeller {
   status: 'active' | 'suspended';
   userId: string | null;
   joinedAt: string;
+  /** Batch 9: yearly access window (DELTA #9). Null = no expiry recorded. */
+  paidAt: string | null;
+  expiresAt: string | null;
+  expiryStatus: 'none' | 'active' | 'expiring-soon' | 'expired';
   clientsCount: number;
   agentsCount: number;
   leadsCount: number;
@@ -931,7 +1087,7 @@ export interface OwnerOversight {
   leads: OversightLead[];
   subscriptions: OversightSubscription[];
   hasSubscriptions: boolean;
-  totals: { sellers: number; activeSellers: number; clients: number; pendingPayments: number };
+  totals: { sellers: number; activeSellers: number; clients: number; pendingPayments: number; expiringSoon: number; revenueCollectedPkr: number };
 }
 
 const EMPTY_OVERSIGHT: OwnerOversight = {
@@ -941,7 +1097,7 @@ const EMPTY_OVERSIGHT: OwnerOversight = {
   leads: [],
   subscriptions: [],
   hasSubscriptions: false,
-  totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0 },
+  totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0, expiringSoon: 0, revenueCollectedPkr: 0 },
 };
 
 function maxDate(values: Array<string | null | undefined>): string | null {
@@ -959,8 +1115,8 @@ function maxDate(values: Array<string | null | undefined>): string | null {
  */
 export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight; error: string | null }> {
   if (!supabase) return { oversight: EMPTY_OVERSIGHT, error: 'Real mode is not configured.' };
-  const [sellersRes, clientsRes, agentsRes, leadsRes, prospectsRes, subsRes, pendingRes, reqPhonesRes] = await Promise.all([
-    supabase.from('sellers').select('id, user_id, name, email, phone, status, created_at').returns<SellerRow[]>(),
+  const [sellersRes, clientsRes, agentsRes, leadsRes, prospectsRes, subsRes, pendingRes, reqPhonesRes, verifiedRes] = await Promise.all([
+    supabase.from('sellers').select('id, user_id, name, email, phone, status, paid_at, expires_at, created_at').returns<SellerRow[]>(),
     supabase.from('clients').select('id, seller_id, business_name, business_type, phone, contact_name, contact_email, contact_phone, status, created_at').returns<Array<{ id: string; seller_id: string; business_name: string; business_type: string; phone: string; contact_name: string | null; contact_email: string | null; contact_phone: string | null; status: string; created_at: string }>>(),
     supabase.from('agents').select('id, seller_id, client_id, name, agent_type, status, industry, calls_count, chats_count, created_at').returns<Array<{ id: string; seller_id: string; client_id: string; name: string; agent_type: string; status: string; industry: string; calls_count: number; chats_count: number; created_at: string }>>(),
     supabase.from('leads').select('id, seller_id, client_id, name, phone, collected_data, created_at').order('created_at', { ascending: false }).returns<Array<{ id: string; seller_id: string; client_id: string; name: string; phone: string; collected_data: Record<string, unknown> | null; created_at: string }>>(),
@@ -968,8 +1124,10 @@ export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight;
     supabase.from('subscriptions').select('id, seller_id, client_id, kind, amount_pkr, period_end, status').returns<Array<{ id: string; seller_id: string | null; client_id: string | null; kind: string; amount_pkr: number; period_end: string; status: string }>>(),
     supabase.from('payment_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
     supabase.from('payment_requests').select('email, phone, created_at').order('created_at', { ascending: false }).returns<Array<{ email: string; phone: string; created_at: string }>>(),
+    // Batch 9: revenue collected = verified payment requests, summed.
+    supabase.from('payment_requests').select('amount_pkr').eq('status', 'verified').returns<Array<{ amount_pkr: number }>>(),
   ]);
-  const firstError = sellersRes.error || clientsRes.error || agentsRes.error || leadsRes.error || prospectsRes.error || subsRes.error || pendingRes.error || reqPhonesRes.error;
+  const firstError = sellersRes.error || clientsRes.error || agentsRes.error || leadsRes.error || prospectsRes.error || subsRes.error || pendingRes.error || reqPhonesRes.error || verifiedRes.error;
   if (firstError) return { oversight: EMPTY_OVERSIGHT, error: firstError.message };
 
   const clientRows = clientsRes.data ?? [];
@@ -1040,6 +1198,9 @@ export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight;
       status: s.status,
       userId: s.user_id,
       joinedAt: s.created_at.slice(0, 10),
+      paidAt: s.paid_at ?? null,
+      expiresAt: s.expires_at ?? null,
+      expiryStatus: expiryStatus(s.expires_at ?? null),
       clientsCount: sellerClients.length,
       agentsCount: sellerAgents.length,
       leadsCount: sellerLeads.length,
@@ -1073,6 +1234,10 @@ export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight;
         activeSellers: sellers.filter((s) => s.status === 'active').length,
         clients: clients.length,
         pendingPayments: pendingRes.count ?? 0,
+        // Batch 9: sellers whose access ends within 30 days, or already
+        // expired — the owner's renewal list. Revenue = verified payments.
+        expiringSoon: sellers.filter((s) => s.expiryStatus === 'expiring-soon' || s.expiryStatus === 'expired').length,
+        revenueCollectedPkr: (verifiedRes.data ?? []).reduce((sum, r) => sum + (Number(r.amount_pkr) || 0), 0),
       },
     },
     error: null,

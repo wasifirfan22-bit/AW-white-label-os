@@ -120,8 +120,11 @@ export interface Agent {
   greeting: string;
   knowledge: string; // one fact per line, or "Q: ... A: ..." lines
   voice: string;
-  llmKey: string; // demo only, localStorage
-  voiceKey: string; // demo only, localStorage
+  llmKey: string; // SECURITY (Batch 9): ALWAYS '' — never set, never stored,
+  // never sent anywhere. A seller's own key lives only in encrypted
+  // server-side storage behind a server proxy (Phase 2, not built yet).
+  // Kept only so older saved state still parses; scrubbed on load.
+  voiceKey: string; // SECURITY (Batch 9): ALWAYS '' — same rule as llmKey.
   active: boolean; // legacy mirror of status === 'active'
   demo: boolean;
   // Phase 1.1 studio fields
@@ -135,7 +138,7 @@ export interface Agent {
   personalityDefault: boolean;
   timezone: string;
   language: string;
-  llmModel: string; // stored setting only — no real API call in demo
+  llmModel: string; // Gemini model actually called for this agent (Batch 9: only real Gemini models are offered)
   responsiveness: number; // 0 Fast … 100 Thoughtful
   voiceProvider: VoiceProvider;
   voiceName: string;
@@ -198,6 +201,8 @@ export interface PaymentRecord {
   method: 'JazzCash' | 'Bank' | 'Cash' | 'Other';
   status: 'Paid' | 'Pending';
   at: string;
+  /** Batch 9: payment-link id this record verifies (double-verify guard). */
+  linkId?: string;
   demo: boolean;
 }
 
@@ -357,6 +362,9 @@ export interface SellerAccount {
   status: 'active' | 'suspended';
   clientCountDemo: number; // demo seed count; real count comes from clients table in Phase 2
   joinedAt: string;
+  /** Batch 9: yearly access window (demo dates are YYYY-MM-DD). */
+  paidAt?: string | null;
+  expiresAt?: string | null;
   demo: boolean;
 }
 

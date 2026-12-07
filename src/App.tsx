@@ -8,6 +8,7 @@ import ClientPortal from './views/ClientPortal';
 import ClientSignup from './views/ClientSignup';
 import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
+import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
 import Pricing from './views/Pricing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
@@ -54,7 +55,8 @@ type Screen =
   | { kind: 'portal'; clientId: string }
   | { kind: 'join'; sellerId: string }
   | { kind: 'pay'; token: string }
-  | { kind: 'test'; agentId: string };
+  | { kind: 'test'; agentId: string }
+  | { kind: 'notfound' };
 
 function screenFromHash(): Screen | null {
   // Owner access is only via this unlisted route — it is not linked anywhere in the UI.
@@ -66,8 +68,12 @@ function screenFromHash(): Screen | null {
   const pay = window.location.hash.match(/^#\/pay\/(.+)$/);
   if (pay) return { kind: 'pay', token: decodeURIComponent(pay[1]) };
   const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
-  if (!m) return null;
-  return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
+  if (m) return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
+  // Batch 9 (no-404 rule): an empty hash is the landing page, but any other
+  // unknown hash is an in-app "not found" page with a working back button —
+  // never a bare browser 404 and never a silent stay on the old screen.
+  if (window.location.hash) return { kind: 'notfound' };
+  return null;
 }
 
 function friendlyAuthError(message: string): string {
@@ -146,7 +152,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [adminGate, setAdminGate] = useState<'unknown' | 'admin' | 'denied'>('unknown');
-  const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'pending'>('unknown');
+  const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'expired' | 'pending'>('unknown');
   const [sellerRow, setSellerRow] = useState<SellerRow | null>(null);
   const [clientGate, setClientGate] = useState<'unknown' | 'client' | 'none'>('unknown');
   const [clientRow, setClientRow] = useState<ClientRow | null>(null);
@@ -211,7 +217,9 @@ export default function App() {
       if (!cancelled) setAdminGate(ok ? 'admin' : 'denied');
     });
     resolveSeller().then((row) => {
-      if (!cancelled) { setSellerGate(row ? row.status : 'pending'); setSellerRow(row); }
+      // Batch 9: expiry is computed, not a DB status — an 'active' seller
+      // whose yearly access ended is 'expired' and blocked until renewed.
+      if (!cancelled) { setSellerGate(row ? (isSellerExpired(row.expires_at) ? 'expired' : row.status) : 'pending'); setSellerRow(row); }
     });
     resolveClient().then((row) => {
       if (cancelled) return;
@@ -224,7 +232,7 @@ export default function App() {
   }, [session]);
 
   // Unified role: resolved only when every gate is known (avoids wrong-route flicker).
-  type Role = 'unknown' | 'admin' | 'seller' | 'suspended' | 'client' | 'none';
+  type Role = 'unknown' | 'admin' | 'seller' | 'suspended' | 'expired' | 'client' | 'none';
   const role: Role =
     !isRealMode || !session
       ? 'unknown'
@@ -234,11 +242,13 @@ export default function App() {
           ? 'admin'
           : sellerGate === 'active'
             ? 'seller'
-            : sellerGate === 'suspended'
-              ? 'suspended'
-              : clientGate === 'client'
-                ? 'client'
-                : 'none';
+            : sellerGate === 'expired'
+              ? 'expired'
+              : sellerGate === 'suspended'
+                ? 'suspended'
+                : clientGate === 'client'
+                  ? 'client'
+                  : 'none';
 
   // Real mode: after sign-in on the login screen, route by role.
   useEffect(() => {
@@ -508,6 +518,21 @@ export default function App() {
     }));
   }
 
+  // Batch 9 (demo): renew a seller's yearly access by 1 year from the
+  // later of now / current expiry, so a renewal never shortens a valid year.
+  function renewDemoSeller(sellerId: string) {
+    setState((s) => ({
+      ...s,
+      sellers: s.sellers.map((x) => {
+        if (x.id !== sellerId) return x;
+        const now = new Date();
+        const base = x.expiresAt && new Date(x.expiresAt) > now ? new Date(x.expiresAt) : now;
+        const next = addYear(base);
+        return { ...x, paidAt: now.toISOString().slice(0, 10), expiresAt: next.toISOString().slice(0, 10) };
+      }),
+    }));
+  }
+
   // ---- Demo-mode checkout equivalents (real mode uses Supabase tables) ----
 
   function savePromoCodes(codes: PromoCode[]) {
@@ -549,13 +574,22 @@ export default function App() {
     setState((s) => {
       const req = s.paymentRequests.find((r) => r.id === id);
       if (!req) return s;
+      // Batch 9 (demo): verifying a payment (re)starts the yearly access —
+      // 1 year from the later of now / current expiry.
+      const now = new Date();
+      const extend = (current?: string | null) => {
+        const base = current && new Date(current) > now ? new Date(current) : now;
+        return { paidAt: now.toISOString().slice(0, 10), expiresAt: addYear(base).toISOString().slice(0, 10) };
+      };
       const exists = s.sellers.some((x) => x.email.trim().toLowerCase() === req.email.trim().toLowerCase());
       return {
         ...s,
         paymentRequests: s.paymentRequests.map((r) => (r.id === id ? { ...r, status: 'verified' as const } : r)),
         sellers: exists
           ? s.sellers.map((x) =>
-              x.email.trim().toLowerCase() === req.email.trim().toLowerCase() && !x.phone ? { ...x, phone: req.phone } : x,
+              x.email.trim().toLowerCase() === req.email.trim().toLowerCase()
+                ? { ...x, phone: x.phone ?? req.phone, ...extend(x.expiresAt) }
+                : x,
             )
           : [
               {
@@ -566,6 +600,7 @@ export default function App() {
                 status: 'active' as const,
                 clientCountDemo: 0,
                 joinedAt: new Date().toISOString().slice(0, 10),
+                ...extend(null),
                 demo: false,
               },
               ...s.sellers,
@@ -952,7 +987,10 @@ export default function App() {
   // The seller verifies a payment that arrived through a link: it becomes
   // a normal Paid payment record; the link stays 'paid' as its receipt.
   function verifyPaymentLink(link: PaymentLink) {
-    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid' });
+    // Batch 9: linkId ties the record to this link — the Payments tab
+    // hides Verify once a record with this linkId exists, so a link can
+    // never be verified (and counted) twice.
+    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', linkId: link.id });
   }
 
   // Public pay page: the client tapped "I Have Paid". In demo mode this
@@ -1080,6 +1118,24 @@ export default function App() {
           </div>
         );
       }
+      // Batch 9: yearly access ended. Blocked with a clear message and a
+      // way back in — renew at checkout, the owner verifies, access resumes.
+      if (role === 'expired') {
+        return (
+          <div className="card wide">
+            <h2>Your yearly access has ended</h2>
+            <p className="muted">
+              {expiryLabel(sellerRow?.expires_at ?? null)}. Your dashboard, test links and client portals are paused until you renew.
+              Renew at checkout with the same email — once the owner verifies your payment, your access runs for another year.
+            </p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={goCheckout}>Renew — go to checkout</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+              <button className="btn ghost" onClick={goHome}>Back to home</button>
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="card wide">
           <h2>Account pending approval</h2>
@@ -1129,6 +1185,7 @@ export default function App() {
         onVerifyPaymentRequest={verifyDemoPaymentRequest}
         onRejectPaymentRequest={rejectDemoPaymentRequest}
         onMarkWhatsAppNotified={markDemoWhatsAppNotified}
+        onRenewSeller={renewDemoSeller}
         onBack={goHome}
         onSignOut={handleSignOut}
       />
@@ -1148,6 +1205,20 @@ export default function App() {
           <div className="card wide">
             <h2>Client portal not found</h2>
             <p className="muted">No client with this link exists under your account.</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+            </div>
+          </div>
+        );
+      }
+      // Batch 9: this client's seller is suspended or expired — the preview
+      // shows the same paused card the client sees, not the portal data.
+      if (previewBundle.sellerPaused) {
+        return (
+          <div className="card wide">
+            <h2>This portal is paused</h2>
+            <p className="muted">This seller's account is paused, so the client portal is temporarily unavailable. Renew or reactivate the seller in the owner dashboard to restore it.</p>
             <div className="cta-row">
               <button className="btn primary" onClick={goDashboardByRole}>Go to my dashboard</button>
               <button className="btn" onClick={handleSignOut}>Sign out</button>
@@ -1198,6 +1269,20 @@ export default function App() {
         </div>
       );
     }
+    // Batch 9: the seller behind this portal is suspended or expired — the
+    // portal is paused instead of showing the client's data.
+    if (portalBundle.sellerPaused) {
+      return (
+        <div className="card wide">
+          <h2>This portal is paused</h2>
+          <p className="muted">Your provider's account is paused, so this portal is temporarily unavailable. Please contact your provider — they can renew or reactivate their account to restore access.</p>
+          <div className="cta-row">
+            <button className="btn" onClick={handleSignOut}>Sign out</button>
+            <button className="btn ghost" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
     const portalState: AppState = {
       ...emptyState(),
       clients: [portalBundle.client],
@@ -1225,6 +1310,21 @@ export default function App() {
   }
 
   // ---- Screen rendering ----
+
+  // Batch 9 (no-404 rule): unknown hash routes land here — a proper in-app
+  // page with working buttons, never a bare browser 404.
+  if (screen.kind === 'notfound') {
+    return (
+      <div className="card wide">
+        <h2>Page not found</h2>
+        <p className="muted">This link does not exist in {PLATFORM_NAME}. It may have been typed wrong, or the page was removed.</p>
+        <div className="cta-row">
+          <button className="btn primary" onClick={goHome}>Back to home</button>
+          {session && <button className="btn" onClick={goDashboardByRole}>Go to my dashboard</button>}
+        </div>
+      </div>
+    );
+  }
 
   if (screen.kind === 'join') {
     return <ClientSignup sellerId={screen.sellerId} />;
@@ -1309,6 +1409,7 @@ export default function App() {
         onVerifyPaymentRequest={verifyDemoPaymentRequest}
         onRejectPaymentRequest={rejectDemoPaymentRequest}
         onMarkWhatsAppNotified={markDemoWhatsAppNotified}
+        onRenewSeller={renewDemoSeller}
         onBack={goHome}
       />
     );

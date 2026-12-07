@@ -6,6 +6,7 @@
 // calls these functions when dataMode === 'supabase'.
 
 import { supabase } from './supabase';
+import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME } from './config';
 import {
   DEFAULT_DATA_FIELDS,
@@ -303,7 +304,7 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     personalityDefault: r.personality_default !== false,
     timezone: r.timezone || 'Asia/Karachi',
     language: r.language || 'English',
-    llmModel: r.llm_model === 'GPT-4.1 (recommended)' ? 'GPT-4.1' : r.llm_model || 'GPT-4.1',
+    llmModel: resolveGeminiModel(r.llm_model),
     responsiveness: r.responsiveness ?? 50,
     voiceProvider: (r.voice_provider === 'ElevenLabs' ? 'ElevenLabs' : 'OpenAI') as VoiceProvider,
     voiceName: r.voice_name || 'Alloy',
@@ -535,8 +536,10 @@ export async function createAgent(agent: Agent): Promise<Agent> {
 export async function updateAgent(agent: Agent): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  // An empty key field means "not re-entered this session", not "remove the
-  // key" — preserve the saved-key flags instead of overwriting them.
+  // SECURITY (Batch 9): llmKey/voiceKey are always '' — keys are never
+  // stored in the browser or the database. Only the has_*_key flags are
+  // written, and they are always false in this batch (seller-key storage
+  // is Phase 2, server-side only).
   const fields: Record<string, unknown> = { ...agentEditableFields(agent) };
   if (!agent.llmKey) delete fields.has_llm_key;
   if (!agent.voiceKey) delete fields.has_voice_key;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  answerQuestionAsync,
+  answerQuestionDetailed,
+  answerSourceLabel,
   buildKnowledge,
   enabledFields,
   fieldPrompt,
@@ -72,6 +73,10 @@ interface Collecting {
 export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel }: Props) {
   const [stage, setStage] = useState<'ringing' | 'live' | 'ended'>('ringing');
   const [turns, setTurns] = useState<Turn[]>([]);
+  // Batch 9: which brain answered last (AI platform key / keyword) — shown
+  // to the seller only, never to the end caller. Voice is honestly labelled
+  // below: browser speech until ElevenLabs is wired in Phase 2.
+  const [answerSource, setAnswerSource] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(0);
   // Voice defaults ON: the agent speaks its replies unless the seller
   // turns it off. Speaking is triggered by the Answer-call click, a user
@@ -295,9 +300,14 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       agentSay(`Of course! I'll take a few details to complete your booking. ${fieldPrompt(fields[0])}`);
       return;
     }
-    const reply = await answerQuestionAsync(text, knowledge, client.businessName);
+    // Batch 9: the agent's own prompt + the last turns go to Gemini with
+    // the question, so answers follow the conversation instead of starting
+    // fresh every time. Keyword matcher stays the fallback.
+    const history = turnsRef.current.slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
+    const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history });
     if (stageRef.current !== 'live') return;
-    agentSay(reply);
+    setAnswerSource(answerSourceLabel(result.source));
+    agentSay(result.text);
   }
 
   function answer() {
@@ -354,6 +364,8 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       <div className="call-avatar" style={{ background: accent }}>{client.businessName.slice(0, 1)}</div>
       <h2>{client.businessName}</h2>
       <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
+      <p className="muted small">Voice: browser speech — the {agent.voiceProvider} voice runs in Phase 2 with a server-side key, not from this browser.</p>
+      {answerSource && <p className="muted small">Last answer: {answerSource}</p>}
       <p className="call-status">
         {stage === 'ringing' && 'Incoming test call…'}
         {stage === 'live' && listening && 'Listening… speak now'}

@@ -500,7 +500,10 @@ export default function LandingDemoAgent({
     }
 
     const knowledge = mode === 'platform' ? platformKnowledge(settings) : BUSINESS_DEMOS[mode].knowledge;
-    const reply = await answerQuestionAsync(text, knowledge, business);
+    // Batch 9: last turns go to Gemini with the question, so Ava follows
+    // the conversation. No source label here — this is the public demo.
+    const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+    const reply = await answerQuestionAsync(text, knowledge, business, { history });
 
     // 3 exchanges ke baad demo offer (ek dafa).
     if (mode === 'platform' && count >= 3 && !leadDone) {

@@ -1,8 +1,22 @@
 // Simple, honest chatbot brain: keyword matching over the agent's knowledge
-// lines plus enabled knowledge sources. Phase 2 replaces this with the
-// seller's own LLM API key.
+// lines plus enabled knowledge sources. Batch 9: Gemini (the platform key
+// only) answers first when a key is configured; the keyword matcher below
+// is the fallback, never the AI.
+//
+// SECURITY (Batch 9 correction, Wasif's rule — hard security, not
+// convenience): NO seller LLM/voice key is ever stored in this browser,
+// in localStorage, in a Supabase table the frontend can read, or in any
+// log. A seller's own key may only live in encrypted server-side storage
+// behind a server proxy (Supabase Edge Function) that attaches the key
+// server-side — that proxy does not exist yet, so seller-key storage is
+// NOT shipped in this batch: it is OPEN / Phase 2. Until then every agent
+// answers from the platform key (VITE_GEMINI_API_KEY) or the keyword
+// matcher. The browser never sees a seller key, so there is nothing in
+// localStorage, network traffic or devtools to steal.
 
 import type { Agent, DataField, KnowledgeSource } from './types';
+import type { ChatTurn } from './gemini';
+import { getPlatformGeminiKey, isGeminiApiKey } from './gemini';
 
 const STOP = new Set([
   'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
@@ -92,10 +106,12 @@ export function parseKnowledge(knowledge: string): KnowledgeEntry[] {
   return entries;
 }
 
-// Base knowledge + enabled text/file sources (URL sources join in Phase 2).
+// Base knowledge + enabled text/file sources, plus URL sources that have
+// actually been read (their fetched facts live in `content`). A URL source
+// with empty content was never read, so it still contributes nothing.
 export function buildKnowledge(agent: Agent, sources: KnowledgeSource[]): string {
   const extra = sources
-    .filter((s) => s.agentId === agent.id && s.enabled && s.kind !== 'url' && s.content.trim())
+    .filter((s) => s.agentId === agent.id && s.enabled && s.content.trim())
     .map((s) => s.content.trim())
     .join('\n');
   return extra ? `${agent.knowledge}\n${extra}` : agent.knowledge;
@@ -136,36 +152,113 @@ export function answerQuestion(
   return `I do not have the answer to that yet. You can call ${businessName}, or leave your name and number for a booking — the team will get back to you shortly.`;
 }
 
+// ---- LLM key precedence + agent prompt (Batch 9, LLM A–Z gaps 4, 5) ----
+// SECURITY: only the platform key exists in this batch (see header). A
+// seller's own key must arrive through a server proxy in Phase 2 — never
+// from the browser, never from localStorage, never from a table row.
+
+export type AnswerSource = 'ai-platform' | 'keyword';
+
+export interface AnswerContext {
+  agent?: Agent;
+  /** Reserved for the Phase 2 server proxy (seller id, never a key). */
+  sellerId?: string;
+  /** Last turns of this conversation, oldest first. */
+  history?: ChatTurn[];
+}
+
+export interface AnswerResult {
+  text: string;
+  source: AnswerSource;
+  /** Gemini model actually called, when the answer came from the LLM. */
+  model?: string;
+}
+
+export function answerSourceLabel(source: AnswerSource): string {
+  if (source === 'ai-platform') return 'AI answer — platform key';
+  return 'Keyword answer (no AI key, or AI unavailable)';
+}
+
+/**
+ * Which Gemini key answers this agent. Batch 9 (secure): the platform env
+ * key ONLY. Seller keys are not read from anywhere in the browser — the
+ * agent's llmKey field is always '' (never stored, see AgentStudio) and
+ * there is no seller-key store. Returns null when no platform key is set.
+ */
+export function resolveLlmKey(
+  _agent?: Agent | null,
+  _sellerId?: string,
+): { key: string; source: 'platform' } | null {
+  const platformKey = getPlatformGeminiKey();
+  if (isGeminiApiKey(platformKey)) return { key: platformKey, source: 'platform' };
+  return null;
+}
+
+/** The agent's own builder settings as one system-prompt block for the LLM. */
+export function buildAgentSystemPrompt(agent: Agent): string {
+  const lines: string[] = [];
+  if (agent.systemPrompt?.trim()) lines.push(`System prompt: ${agent.systemPrompt.trim()}`);
+  const goals = [agent.voiceGoal, agent.chatbotGoal, agent.botGoal].map((g) => (g ?? '').trim()).filter(Boolean);
+  if (goals.length) lines.push(`Primary objective: ${goals.join(' / ')}`);
+  lines.push(agent.personalityDefault
+    ? 'Personality: polite default personality.'
+    : 'Personality: follow the system prompt only, no added default personality.');
+  if (agent.language?.trim()) lines.push(`Language: ${agent.language.trim()}.`);
+  if (agent.timezone?.trim()) lines.push(`Timezone: ${agent.timezone.trim()}.`);
+  return lines.join('\n');
+}
+
 // One-time config note (visible in the AI Studio debug panel) so a test
 // can tell at a glance whether this build has a Gemini key at all.
 let loggedGeminiConfig: boolean | null = null;
 
-export async function answerQuestionAsync(
+export async function answerQuestionDetailed(
   question: string,
   knowledge: string,
   businessName: string,
-): Promise<string> {
-  // LLM first (grounded in the same knowledge); keyword matcher is the
-  // fallback when no Gemini key is configured or the call fails, so the
-  // chat always answers.
+  ctx: AnswerContext = {},
+): Promise<AnswerResult> {
+  // LLM first (grounded in the same knowledge, with the agent's own prompt
+  // and the last turns for context); keyword matcher is the fallback when
+  // no Gemini key is configured or the call fails, so the chat always answers.
   try {
-    const { askGemini, isGeminiConfigured } = await import('./gemini');
-    const configured = isGeminiConfigured();
+    const { askGeminiDetailed, isGeminiConfigured, resolveGeminiModel } = await import('./gemini');
+    const resolved = resolveLlmKey(ctx.agent, ctx.sellerId);
+    const configured = Boolean(resolved) || isGeminiConfigured();
     if (loggedGeminiConfig !== configured) {
       loggedGeminiConfig = configured;
       console.info(
         `[Gemini] API key configured: ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
       );
     }
-    if (configured) {
-      const ai = await askGemini(question, knowledge, businessName);
-      if (ai) return ai;
+    if (resolved) {
+      const agent = ctx.agent;
+      const temperature = agent ? 0.1 + ((agent.responsiveness ?? 50) / 100) * 0.6 : undefined;
+      const ai = await askGeminiDetailed(question, knowledge, businessName, {
+        apiKey: resolved.key,
+        model: resolveGeminiModel(agent?.botLlmModel || agent?.llmModel),
+        systemPrompt: agent ? buildAgentSystemPrompt(agent) : undefined,
+        history: ctx.history,
+        temperature,
+      });
+      if (ai) {
+        return { text: ai.text, source: 'ai-platform', model: ai.model };
+      }
       console.info('[Gemini] no AI answer — using keyword answers');
     }
   } catch {
     // Fall through to the keyword matcher below.
   }
-  return answerQuestion(question, knowledge, businessName);
+  return { text: answerQuestion(question, knowledge, businessName), source: 'keyword' };
+}
+
+export async function answerQuestionAsync(
+  question: string,
+  knowledge: string,
+  businessName: string,
+  ctx: AnswerContext = {},
+): Promise<string> {
+  return (await answerQuestionDetailed(question, knowledge, businessName, ctx)).text;
 }
 
 // ---- Data-collection schema helpers (Phase 1.1) ----

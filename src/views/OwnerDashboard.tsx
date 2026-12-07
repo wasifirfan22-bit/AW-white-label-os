@@ -6,15 +6,19 @@ import {
   addPromoCode,
   addSeller,
   deletePromoCode,
+  demoAuditEntry,
   getReceiptSignedUrl,
+  loadOwnerAuditLog,
   loadOwnerOversight,
   loadPaymentRequests,
   loadPlatformLeads,
   loadPlatformSettings,
   loadPromoCodes,
   loadPromoUsageCounts,
+  logOwnerAction,
   markWhatsAppNotified,
   rejectPaymentRequest,
+  renewSellerPayment,
   savePlatformSettings,
   setPromoActive,
   setSellerStatus,
@@ -24,6 +28,8 @@ import {
   type OwnerOversight,
   type OversightSeller,
 } from '../lib/realData';
+import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } from '../lib/audit';
+import { addYear, expiryLabel, expiryStatus } from '../lib/expiry';
 
 interface Props {
   state: AppState;
@@ -34,6 +40,7 @@ interface Props {
   onVerifyPaymentRequest: (id: string) => void;
   onRejectPaymentRequest: (id: string, note: string) => void;
   onMarkWhatsAppNotified: (id: string) => void;
+  onRenewSeller: (sellerId: string) => void;
   onBack: () => void;
   onSignOut?: () => void;
 }
@@ -67,6 +74,7 @@ export default function OwnerDashboard({
   onVerifyPaymentRequest,
   onRejectPaymentRequest,
   onMarkWhatsAppNotified,
+  onRenewSeller,
   onBack,
   onSignOut,
 }: Props) {
@@ -100,13 +108,24 @@ export default function OwnerDashboard({
   const [newSellerEmail, setNewSellerEmail] = useState('');
   const [sellerMsg, setSellerMsg] = useState('');
 
+  // Batch 9: owner audit log. Real mode loads rows from owner_audit_log;
+  // demo mode keeps the same entries in this browser (audit.ts).
+  const [realAudit, setRealAudit] = useState<AuditEntry[]>([]);
+  const [demoAudit, setDemoAudit] = useState<AuditEntry[]>(() => loadDemoAudit());
+  const auditEntries = realMode ? realAudit : demoAudit;
+
+  function appendAudit(entry: AuditEntry) {
+    if (realMode) return; // real mode writes through the RPC, then reloads
+    setDemoAudit(appendDemoAudit(entry));
+  }
+
   // Promo manager form state.
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoPercentInput, setPromoPercentInput] = useState('10');
   const [promoMsg, setPromoMsg] = useState('');
   const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
   const [requestMsg, setRequestMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'settings'>('requests');
+  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'settings' | 'audit'>('requests');
 
   const promos = realMode ? realPromos : state.promoCodes;
   const requests = realMode ? realRequests : sortPaymentRequests(state.paymentRequests);
@@ -120,13 +139,14 @@ export default function OwnerDashboard({
 
   async function loadReal() {
     setLoading(true);
-    const [settings, oversightRes, leadsRes, promosRes, usageRes, requestsRes] = await Promise.all([
+    const [settings, oversightRes, leadsRes, promosRes, usageRes, requestsRes, auditRes] = await Promise.all([
       loadPlatformSettings(),
       loadOwnerOversight(),
       loadPlatformLeads(),
       loadPromoCodes(),
       loadPromoUsageCounts(),
       loadPaymentRequests(),
+      loadOwnerAuditLog(),
     ]);
     if (settings) {
       setFee(String(settings.yearlyFeePkr));
@@ -147,7 +167,8 @@ export default function OwnerDashboard({
     setRealPromos(promosRes.codes);
     setPromoUsage(usageRes.counts);
     setRealRequests(requestsRes.requests);
-    const firstError = oversightRes.error || leadsRes.error || promosRes.error || requestsRes.error;
+    setRealAudit(auditRes.entries);
+    const firstError = oversightRes.error || leadsRes.error || promosRes.error || requestsRes.error || auditRes.error;
     if (firstError) setError(`Could not load owner data: ${firstError}`);
     setLoading(false);
   }
@@ -182,6 +203,15 @@ export default function OwnerDashboard({
       }
     }
     onSaveSettings(settings);
+    // Batch 9: a fee change leaves an audit record (who + when + new fee).
+    if (settings.yearlyFeePkr !== state.settings.yearlyFeePkr) {
+      const detail = `yearly fee PKR ${state.settings.yearlyFeePkr.toLocaleString()} -> PKR ${settings.yearlyFeePkr.toLocaleString()}`;
+      if (realMode) {
+        void logOwnerAction('fee_change', 'settings', '1', detail);
+      } else {
+        appendAudit(demoAuditEntry('fee_change', 'settings', '1', detail));
+      }
+    }
     setMsg('Settings saved. The pricing and checkout pages now show these values — open them to verify.');
   }
 
@@ -203,8 +233,36 @@ export default function OwnerDashboard({
     if (realMode) {
       toggleRealSeller(s);
     } else {
+      // Demo mode: the audit entry is written here (real mode audits
+      // inside the owner_set_seller_status RPC).
+      const next = s.status === 'active' ? 'suspended' : 'active';
+      appendAudit(demoAuditEntry(next === 'suspended' ? 'suspend_seller' : 'activate_seller', 'seller', s.id, `${s.name} (${s.email}) — status -> ${next}`));
       onToggleSeller(s.id);
     }
+  }
+
+  // Batch 9: renew one seller's yearly access by 1 year. Real mode calls
+  // the admin-only RPC (audited server-side); demo mode updates the demo
+  // store through the App prop.
+  async function renewSeller(s: OversightSeller) {
+    setError('');
+    setSellerMsg('');
+    if (realMode) {
+      setBusy(true);
+      const { expiresAt, error: renewError } = await renewSellerPayment(s.id);
+      setBusy(false);
+      if (renewError) {
+        setError(`Renewal failed: ${renewError}`);
+        return;
+      }
+      setSellerMsg(`Renewed — ${s.name}'s access now runs to ${expiresAt?.slice(0, 10) ?? '—'}.`);
+      loadReal();
+      return;
+    }
+    onRenewSeller(s.id);
+    const next = addYear(s.expiresAt && new Date(s.expiresAt) > new Date() ? new Date(s.expiresAt) : new Date()).toISOString().slice(0, 10);
+    appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, expires ${next}`));
+    setSellerMsg(`Renewed (demo) — ${s.name}'s access now runs to ${next}.`);
   }
 
   async function submitSeller() {
@@ -270,6 +328,7 @@ export default function OwnerDashboard({
       },
       ...state.promoCodes,
     ]);
+    appendAudit(demoAuditEntry('promo_create', 'promo', code, `${code} — ${percent}% off`));
     setPromoCodeInput('');
     setPromoMsg(`Promo code ${code} added (${percent}% off, demo). It works on checkout immediately.`);
   }
@@ -286,6 +345,7 @@ export default function OwnerDashboard({
       return;
     }
     onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)));
+    appendAudit(demoAuditEntry('promo_change', 'promo', p.id, `${p.code} — ${!p.active ? 'activated' : 'deactivated'}`));
   }
 
   async function savePromoPercent(p: PromoCode) {
@@ -304,6 +364,7 @@ export default function OwnerDashboard({
       setRealPromos((prev) => prev.map((x) => (x.id === p.id ? { ...x, percentOff: percent } : x)));
     } else {
       onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, percentOff: percent } : x)));
+      appendAudit(demoAuditEntry('promo_change', 'promo', p.id, `${p.code} — discount -> ${percent}%`));
     }
     setPercentEdits((prev) => {
       const next = { ...prev };
@@ -325,6 +386,7 @@ export default function OwnerDashboard({
       return;
     }
     onSavePromoCodes(state.promoCodes.filter((x) => x.id !== p.id));
+    appendAudit(demoAuditEntry('promo_delete', 'promo', p.id, `${p.code} — deleted`));
   }
 
   // ---- Payment requests ----
@@ -364,6 +426,7 @@ export default function OwnerDashboard({
       return;
     }
     onVerifyPaymentRequest(r.id);
+    appendAudit(demoAuditEntry('verify_payment', 'payment_request', r.id, `${r.name} (${r.email}), PKR ${r.amountPkr.toLocaleString()} — access 1 year`));
     setRequestMsg(`Verified (demo). Seller ${r.email} is now active — now tap Send WhatsApp on their request to notify them.`);
   }
 
@@ -385,6 +448,7 @@ export default function OwnerDashboard({
       return;
     }
     onRejectPaymentRequest(r.id, note);
+    appendAudit(demoAuditEntry('reject_payment', 'payment_request', r.id, `${r.name} (${r.email}) — ${note.trim() || 'rejected'}`));
     setRequestMsg(`Request from ${r.email} rejected (demo).`);
   }
 
@@ -469,6 +533,9 @@ export default function OwnerDashboard({
           status: s.status,
           userId: null,
           joinedAt: s.joinedAt,
+          paidAt: s.paidAt ?? null,
+          expiresAt: s.expiresAt ?? null,
+          expiryStatus: expiryStatus(s.expiresAt ?? null),
           clientsCount: isWorkspace ? state.clients.length : s.clientCountDemo,
           agentsCount: isWorkspace ? state.agents.length : 0,
           leadsCount: isWorkspace ? state.leads.length : 0,
@@ -492,12 +559,17 @@ export default function OwnerDashboard({
         activeSellers: state.sellers.filter((s) => s.status === 'active').length,
         clients: state.clients.length,
         pendingPayments: state.paymentRequests.filter((r) => r.status === 'pending').length,
+        expiringSoon: state.sellers.filter((s) => {
+          const st = expiryStatus(s.expiresAt ?? null);
+          return st === 'expiring-soon' || st === 'expired';
+        }).length,
+        revenueCollectedPkr: state.paymentRequests.filter((r) => r.status === 'verified').reduce((sum, r) => sum + (r.amountPkr || 0), 0),
       },
     };
   }
 
   const oversightData: OwnerOversight = realMode
-    ? oversight ?? { sellers: [], clients: [], agents: [], leads: [], subscriptions: [], hasSubscriptions: false, totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0 } }
+    ? oversight ?? { sellers: [], clients: [], agents: [], leads: [], subscriptions: [], hasSubscriptions: false, totals: { sellers: 0, activeSellers: 0, clients: 0, pendingPayments: 0, expiringSoon: 0, revenueCollectedPkr: 0 } }
     : buildDemoOversight();
   const selectedSeller = oversightData.sellers.find((s) => s.id === selectedSellerId) ?? null;
   const selectedClient = oversightData.clients.find((c) => c.id === selectedClientId) ?? null;
@@ -535,6 +607,7 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'leads'} className={activeTab === 'leads' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('leads')}>Platform Leads</button>
         <button type="button" role="tab" aria-selected={activeTab === 'promos'} className={activeTab === 'promos' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('promos')}>Promo Codes</button>
         <button type="button" role="tab" aria-selected={activeTab === 'settings'} className={activeTab === 'settings' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('settings')}>Settings</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'audit'} className={activeTab === 'audit' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('audit')}>Audit Log</button>
       </nav>
 
       {activeTab === 'settings' && (
@@ -596,6 +669,30 @@ export default function OwnerDashboard({
             ? 'Settings are saved to the platform_settings table. Pricing and checkout read the same row.'
             : 'In the demo, settings are saved in this browser. Once Supabase is connected, they will load from the platform_settings table.'}
         </p>
+      </div>
+
+      )}
+
+      {activeTab === 'audit' && (
+      <div className="card wide">
+        <h2>Audit Log</h2>
+        <p className="muted">Every owner money/status action, with who did it and when. {realMode ? 'Written server-side (owner_audit_log) — a seller token cannot write here.' : 'Demo mode: kept in this browser.'} The log never contains API keys, passwords or receipt contents.</p>
+        {auditEntries.length === 0 ? (
+          <p className="muted">No owner actions recorded yet.</p>
+        ) : (
+          <ul className="list">
+            {auditEntries.slice(0, 100).map((e) => (
+              <li key={e.id} className="client-row">
+                <div className="client-main">
+                  <strong>{auditActionLabel(e.action)}</strong>{' '}
+                  <span className="tag">{e.targetType}</span>
+                  <div className="muted small">{e.detail || e.targetId}</div>
+                  <div className="muted small">{e.at.slice(0, 16).replace('T', ' ')} · {e.actor}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       )}
@@ -718,7 +815,7 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Sellers</h2>
         <p className="owner-summary-line">
-          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments
+          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon · PKR {oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
         </p>
 
         {selectedClient && selectedSeller ? (
@@ -804,13 +901,22 @@ export default function OwnerDashboard({
               {selectedSeller.lastActivity ? ` · Last activity ${selectedSeller.lastActivity}` : ''}
               {realMode && !selectedSeller.userId ? ' · Not signed up yet' : ''}
             </p>
+            <p className="muted">
+              Yearly access: Paid {selectedSeller.paidAt ? selectedSeller.paidAt.slice(0, 10) : '—'} · Expires <strong>{selectedSeller.expiresAt ? selectedSeller.expiresAt.slice(0, 10) : '—'}</strong>
+              {' '}· {expiryLabel(selectedSeller.expiresAt ?? null)}
+              {selectedSeller.expiryStatus === 'expired' && ' — sign-in is blocked until renewed.'}
+            </p>
             <div className="cta-row">
               {selectedSeller.phone && <a className="btn small primary" href={waLink(selectedSeller.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
               <a className="btn small" href={`mailto:${selectedSeller.email}`}>Email</a>
+              <button className="btn small" onClick={() => renewSeller(selectedSeller)} disabled={busy}>
+                {busy ? 'Please wait…' : 'Renew 1 year'}
+              </button>
               <button className="btn small" onClick={() => toggleSellerById(selectedSeller)}>
                 {selectedSeller.status === 'active' ? 'Suspend seller' : 'Activate seller'}
               </button>
             </div>
+            {sellerMsg && <p className="ok">{sellerMsg}</p>}
 
             <div className="owner-count-row">
               <div className="owner-count-card"><span>Clients</span><strong>{selectedSeller.clientsCount}</strong></div>
@@ -884,6 +990,25 @@ export default function OwnerDashboard({
           </div>
         ) : (
           <>
+            {oversightData.sellers.some((s) => s.expiryStatus === 'expiring-soon' || s.expiryStatus === 'expired') && (
+              <>
+                <h3>Expiring soon — renew before access stops</h3>
+                <ul className="list">
+                  {oversightData.sellers.filter((s) => s.expiryStatus === 'expiring-soon' || s.expiryStatus === 'expired').map((s) => (
+                    <li key={s.id} className="client-row">
+                      <div className="client-main">
+                        <button type="button" className="owner-name-link" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>{s.name}</button>{' '}
+                        <span className="tag">{s.expiryStatus === 'expired' ? 'Expired' : 'Expiring soon'}</span>
+                        <div className="muted small">{s.email} · {expiryLabel(s.expiresAt ?? null)}</div>
+                      </div>
+                      <div className="row-actions">
+                        <button className="btn small" onClick={() => renewSeller(s)} disabled={busy}>Renew 1 year</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
             {realMode && (
               <>
                 <p className="muted">Add a seller by name and email. They create their own account with that email, and the dashboard opens on first sign-in.</p>
@@ -913,7 +1038,7 @@ export default function OwnerDashboard({
                       <span className="tag">{s.status === 'active' ? 'Active' : 'Suspended'}</span>
                       {realMode && !s.userId && <span className="tag">Not signed up yet</span>}
                       <div className="muted">{s.email}{s.phone ? ` · ${s.phone}` : ''} · joined {s.joinedAt}</div>
-                      <div className="muted small">{s.clientsCount} clients · {s.agentsCount} agents · {s.leadsCount} leads</div>
+                      <div className="muted small">{s.clientsCount} clients · {s.agentsCount} agents · {s.leadsCount} leads · {expiryLabel(s.expiresAt ?? null)}</div>
                     </div>
                     <div className="row-actions">
                       <button className="btn small" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>View</button>
@@ -927,7 +1052,7 @@ export default function OwnerDashboard({
             )}
             <p className="muted small">
               {realMode
-                ? 'Suspending a seller blocks their dashboard sign-in until they are activated again. Click a seller name for full oversight detail.'
+                ? 'Suspending a seller blocks their dashboard sign-in and pauses their public test links and client portals until they are activated again. An expired seller is blocked the same way until renewed. Click a seller name for full oversight detail.'
                 : 'Demo mode: counts come from the demo store in this browser. Click a seller name for detail.'}
             </p>
           </>

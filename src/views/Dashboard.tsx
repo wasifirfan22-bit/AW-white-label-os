@@ -4,6 +4,7 @@ import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
 import { PLATFORM_NAME } from '../lib/config';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { isGeminiConfigured } from '../lib/gemini';
 import {
   createAgent as createAgentRow,
   createBooking as createBookingRow,
@@ -34,6 +35,12 @@ import {
 import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
 import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../lib/clientShare';
 import { computeUsage, formatMinutes } from '../lib/usage';
+import {
+  clearFormDraft,
+  loadFormDraft,
+  saveFormDraft,
+  type FormDraft,
+} from '../lib/drafts';
 import Dialer from '../components/Dialer';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 
@@ -176,7 +183,7 @@ export function newAgentFields(opts: {
     personalityDefault: true,
     timezone: 'Asia/Karachi',
     language: 'English',
-    llmModel: 'GPT-4.1',
+    llmModel: 'gemini-2.5-flash',
     responsiveness: 50,
     voiceProvider: 'OpenAI',
     voiceName: 'Alloy',
@@ -447,7 +454,11 @@ export default function Dashboard(p: Props) {
   }
 
   function realVerifyPaymentLink(link: PaymentLink) {
-    const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), demo: false };
+    // Batch 9: linkId ties the record to this link (double-verify guard —
+    // the Payments tab hides Verify once a record with this linkId exists).
+    // createInvoice upserts by record id, so even a retried write cannot
+    // duplicate the invoice.
+    const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), linkId: link.id, demo: false };
     setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
     enqueue('Payment record', async () => { await createInvoice(record); });
   }
@@ -719,6 +730,7 @@ export default function Dashboard(p: Props) {
                       clientCount={eff.state.clients.length}
                       usageSummary={usageSummary}
                       sellerName={sellerName}
+                      sellerId={sellerIdForLink || 'demo'}
                       brandName={eff.state.brand.name}
                       prospects={eff.state.prospects}
                       onCreate={createGuidedAgent}
@@ -801,7 +813,7 @@ export default function Dashboard(p: Props) {
                     </>
                   )}
 
-                  {tab === 'agents' && <AgentsTab {...eff} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
+                  {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
                   {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} onDeleteClient={eff.onDeleteClient} />}
@@ -813,7 +825,7 @@ export default function Dashboard(p: Props) {
                   {tab === 'referrals' && <ReferralsTab {...eff} sellerId={sellerIdForLink} />}
                   {tab === 'videos' && <VideosTab />}
                   {tab === 'support' && <SupportTab {...eff} />}
-                  {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} />}
+                  {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} sellerId={sellerIdForLink || 'demo'} />}
                 </>
               )}
             </>
@@ -1115,11 +1127,19 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
   );
 }
 
-function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
+function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; sellerId: string }) {
   const [brandName, setBrandName] = useState(p.state.brand.name);
   const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
   const [accent, setAccent] = useState(p.state.brand.accent);
   const [saved, setSaved] = useState('');
+  // AI answers (Batch 9, secure): agents answer from the platform Gemini
+  // key when it is configured, otherwise from keyword matching. A seller's
+  // OWN key is NOT entered anywhere in this app — keys are never stored in
+  // the browser (no localStorage, no Supabase table the frontend can read),
+  // because anything in the browser can be stolen from devtools. Seller-key
+  // storage arrives in Phase 2 as encrypted server-side storage behind a
+  // server proxy; the browser will only ever see "key set / not set".
+  const aiKeyConfigured = isGeminiConfigured();
   // Payment details (Batch 5): shown on the seller's payment links so a
   // client knows where to pay by JazzCash, Easypaisa or bank.
   const [payJazzcash, setPayJazzcash] = useState(p.state.brand.payJazzcash ?? '');
@@ -1156,6 +1176,8 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
           <input type="color" value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour" />
         </label>
       </div>
+      <h3>AI answers — Gemini</h3>
+      <p className="muted">Your agents answer visitors from the platform Gemini key{aiKeyConfigured ? ' (configured — AI answers are on)' : ' (not configured in this build — agents answer from keyword matching until the platform key is set)'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link. Leave a field empty to hide it.</p>
       <div className="form-grid">
@@ -1329,7 +1351,7 @@ function WebhooksCard(p: Props) {
   );
 }
 
-function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string) => void; onOpenVideos?: () => void }) {
+function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string) => void; onOpenVideos?: () => void }) {
   const [mode, setMode] = useState<'guided' | 'form'>('guided');
   const [createOpen, setCreateOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | AgentType>('all');
@@ -1445,8 +1467,8 @@ function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreat
             </button>
             <button className="btn small ghost" onClick={() => setCreateOpen(false)}>Close</button>
           </div>
-          {mode === 'guided' && <GuidedBuilder onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
-          {mode === 'form' && <FormBuilder {...p} onCreated={p.onOpenStudio} />}
+          {mode === 'guided' && <GuidedBuilder draftId={p.draftId ?? 'demo'} onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
+          {mode === 'form' && <FormBuilder {...p} draftId={p.draftId ?? 'demo'} onCreated={p.onOpenStudio} />}
         </>
       )}
     </>
@@ -1454,16 +1476,27 @@ function AgentsTab(p: Props & { onOpenStudio: (agentId: string) => void; onCreat
 }
 
 
-function FormBuilder(p: Props & { onCreated: (agentId: string) => void }) {
-  const [clientId, setClientId] = useState(p.state.clients[0]?.id ?? '');
-  const [name, setName] = useState('');
-  const [industry, setIndustry] = useState('Other');
-  const [agentType, setAgentType] = useState<AgentType>('both');
-  const [voiceGoal, setVoiceGoal] = useState(industryTemplate('Other').voiceGoal);
-  const [chatbotGoal, setChatbotGoal] = useState(industryTemplate('Other').chatbotGoal);
-  const [firstMessage, setFirstMessage] = useState('');
-  const [knowledge, setKnowledge] = useState(industryTemplate('Other').knowledge.join('\n'));
+function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string) => void }) {
+  const formKey = p.draftId ?? 'demo';
+  // Same draft autosave as the GuidedBuilder (Fix Batch 8): a half-filled
+  // form survives a tab switch / reload instead of restarting blank.
+  const [savedForm] = useState<FormDraft | null>(() => loadFormDraft(formKey));
+  const [clientId, setClientId] = useState((savedForm?.clientId || p.state.clients[0]?.id) ?? '');
+  const [name, setName] = useState(savedForm?.name ?? '');
+  const [industry, setIndustry] = useState(savedForm?.industry ?? 'Other');
+  const [agentType, setAgentType] = useState<AgentType>(savedForm?.agentType ?? 'both');
+  const [voiceGoal, setVoiceGoal] = useState(savedForm?.voiceGoal ?? industryTemplate(savedForm?.industry ?? 'Other').voiceGoal);
+  const [chatbotGoal, setChatbotGoal] = useState(savedForm?.chatbotGoal ?? industryTemplate(savedForm?.industry ?? 'Other').chatbotGoal);
+  const [firstMessage, setFirstMessage] = useState(savedForm?.firstMessage ?? '');
+  const [knowledge, setKnowledge] = useState(savedForm?.knowledge ?? industryTemplate(savedForm?.industry ?? 'Other').knowledge.join('\n'));
   const [msg, setMsg] = useState('');
+
+  const formRef = useRef<FormDraft>({ clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge });
+  formRef.current = { clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge };
+  useEffect(() => {
+    const t = window.setTimeout(() => saveFormDraft(formKey, formRef.current), 300);
+    return () => window.clearTimeout(t);
+  }, [formKey, clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge]);
 
   const client = p.state.clients.find((c) => c.id === clientId);
 
@@ -1493,6 +1526,7 @@ function FormBuilder(p: Props & { onCreated: (agentId: string) => void }) {
       firstMessage: firstMessage.trim(),
       knowledge: knowledge.trim(),
     }));
+    clearFormDraft(formKey);
     setMsg('Agent created as a draft. Studio is opening — publish it from there.');
     p.onCreated(id);
   }
@@ -1881,6 +1915,10 @@ function PaymentsTab(p: Props) {
   const [linkAmount, setLinkAmount] = useState('15000');
   const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>('JazzCash');
   const [linkMsg, setLinkMsg] = useState('');
+  // Batch 9 (double-verify guard): link ids whose Verify was already
+  // tapped — the button disables immediately, before state settles, so a
+  // fast double-click cannot record the same payment twice.
+  const [verifyingLinkIds, setVerifyingLinkIds] = useState<string[]>([]);
 
   const totalPaid = p.state.payments.filter((x) => x.status === 'Paid').reduce((n, x) => n + x.amount, 0);
   // Retest 2026-12-07 (Batch 5): a payment link worked, but the pay page
@@ -1973,7 +2011,13 @@ function PaymentsTab(p: Props) {
           {[...p.state.paymentLinks].reverse().map((link) => {
             const client = p.state.clients.find((c) => c.id === link.clientId);
             const url = paymentLinkFor(link.token);
-            const alreadyVerified = p.state.payments.some((x) => x.label === `${link.label} (payment link)` && x.status === 'Paid');
+            const alreadyVerified = p.state.payments.some((x) =>
+              x.status === 'Paid' &&
+              // Batch 9: match by link id when present; old records (no
+              // linkId) fall back to label + client + amount, so two links
+              // with the same label can no longer hide each other's button.
+              (x.linkId ? x.linkId === link.id : x.label === `${link.label} (payment link)` && x.clientId === link.clientId && x.amount === link.amountPkr),
+            );
             return (
               <li key={link.id} className="client-row">
                 <div className="client-main">
@@ -1989,7 +2033,7 @@ function PaymentsTab(p: Props) {
                     <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — Rs. ${link.amountPkr.toLocaleString()}: ${url}`)}`}>Send by Email</a>
                   )}
                   {link.status === 'paid' && !alreadyVerified && (
-                    <button className="btn small" onClick={() => { p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
+                    <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={() => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
                   )}
                   {link.status === 'active' && (
                     <button className="btn small" onClick={() => p.onCancelPaymentLink(link.id)}>Cancel</button>
@@ -2155,7 +2199,7 @@ function VideosTab() {
         'Open the agent in the Studio → Connect tab.',
         'Copy the embed snippet and paste it before </body> on the client\u2019s website.',
         'The chat widget appears on the site and answers from the business knowledge.',
-        'Full widget script arrives in Phase 2 — for now the test link is the working demo.',
+        'Full embedded chat widget arrives in Phase 2 — for now the embed snippet (Connect tab) opens the working demo in a chat panel, and the test link is the working demo.',
       ],
     },
     {

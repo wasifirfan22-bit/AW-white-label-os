@@ -111,6 +111,24 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     );
   }
 
+  // Batch 9: the seller behind this demo is suspended or expired — the
+  // link is paused instead of opening the agent. Same card for both
+  // reasons, so the reason is not leaked to the visitor.
+  if (isRealMode && bundle?.sellerPaused) {
+    return (
+      <div className="testlink-wrap">
+        <div className="card testlink-card">
+          <p className="eyebrow">AI AGENT DEMO</p>
+          <h1>This demo is paused</h1>
+          <p className="muted">
+            This demo is temporarily unavailable because the seller's account is paused. Please contact the seller for a new test link once their account is active again.
+          </p>
+          <button className="btn" onClick={onHome}>Go to home</button>
+        </div>
+      </div>
+    );
+  }
+
   if (calling) {
     return (
       <TestCall

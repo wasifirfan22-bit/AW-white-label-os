@@ -963,13 +963,28 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 .call-btn-green { background: #16a34a; color: #fff; border: none; }
 .call-btn-green:hover { background: #15803d; }
 
-/* Chatbot Builder website preview */
-.site-preview { border: 1px solid var(--line-dark); border-radius: 12px; overflow: hidden; margin: 12px 0; background: #fafafa; }
+/* Chatbot Builder live preview (Fix Batch 8): the client's website in a
+   frame with the real, working chat widget overlaid on top of it. */
+.chat-preview-wrap { position: relative; border: 1px solid var(--line-dark); border-radius: 12px; overflow: hidden; margin: 12px 0; background: #fff; min-height: 560px; }
 .site-preview-bar { display: flex; align-items: center; gap: 6px; background: #eee; padding: 8px 12px; }
 .site-dot { width: 10px; height: 10px; border-radius: 50%; background: #bbb; }
 .site-url { margin-left: 8px; font-size: 12.5px; color: #555; }
-.site-preview-body { padding: 18px; }
-.site-preview-widget { padding: 0 18px 18px; }
+.chat-preview-wrap .site-preview-bar { border-bottom: 1px solid var(--line); }
+.site-open-link { margin-left: auto; font-size: 12.5px; color: #111; font-weight: 600; }
+.chat-preview-frame { display: block; width: 100%; height: 520px; border: 0; background: #fff; }
+.chat-preview-wrap .widget-fab.widget-preview-mode { position: absolute; right: 18px; bottom: 18px; left: auto; z-index: 20; }
+.chat-preview-wrap .widget-fab.widget-preview-mode.pos-left { left: 18px; right: auto; }
+.chat-preview-wrap .widget-box.widget-preview-mode { position: absolute; right: 14px; bottom: 14px; left: auto; z-index: 20; height: min(480px, calc(100% - 56px)); }
+.chat-preview-wrap .widget-box.widget-preview-mode.pos-left { left: 14px; right: auto; }
+.preview-site-toggle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; }
+.preview-site { padding: 0 0 18px; background: #fff; }
+.preview-site-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.preview-site-head nav { display: flex; gap: 16px; color: #555; font-size: 13.5px; }
+.preview-site-hero { padding: 26px 20px 10px; }
+.preview-site-hero h3 { margin: 0 0 6px; font-size: 24px; }
+.preview-site-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; padding: 10px 20px; }
+.preview-site-services .card { margin: 0; }
+.preview-site-foot { padding: 14px 20px 0; border-top: 1px solid var(--line); margin-top: 10px; }
 
 /* Widget theme swatches (client widget setting, not dashboard chrome) */
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }

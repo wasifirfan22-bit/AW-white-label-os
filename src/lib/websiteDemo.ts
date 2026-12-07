@@ -33,7 +33,12 @@ export function normaliseUrl(raw: string): string {
 }
 
 /** Fetch a site's HTML and return its visible text. Fails honestly when
- *  the site blocks the request (CORS / bot protection) or times out. */
+ *  the site blocks the request (CORS / bot protection) or times out.
+ *  Fix Batch 8: a direct browser fetch is blocked by most real business
+ *  sites (no CORS headers), which is why "Read website" kept failing.
+ *  So after the direct fetch fails, retry through a public text reader
+ *  (r.jina.ai) which returns the page as plain text — no key needed.
+ *  Only when both fail do we ask the seller to paste the text. */
 export async function fetchWebsiteText(rawUrl: string): Promise<WebsiteFetchResult> {
   let url: string;
   try {
@@ -41,6 +46,21 @@ export async function fetchWebsiteText(rawUrl: string): Promise<WebsiteFetchResu
   } catch (e) {
     return { ok: false, url: rawUrl, reason: e instanceof Error ? e.message : 'Invalid URL.' };
   }
+  const direct = await fetchDirect(url);
+  if (direct.ok) return direct;
+  // The site blocked the direct fetch (the usual case for real business
+  // sites). Retry through the public reader before giving up.
+  const viaReader = await fetchViaReader(url);
+  if (viaReader.ok) return viaReader;
+  return {
+    ok: false,
+    url,
+    reason:
+      'The site could not be read directly or through the text reader (it may block automated reading). Paste the site text instead — the agent learns the same facts from it.',
+  };
+}
+
+async function fetchDirect(url: string): Promise<WebsiteFetchResult> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -59,6 +79,26 @@ export async function fetchWebsiteText(rawUrl: string): Promise<WebsiteFetchResu
       return { ok: false, url, reason: 'The site took too long to answer (15s). Paste the site text instead.' };
     }
     return { ok: false, url, reason: 'The site could not be fetched from the browser (it may block direct fetching). Paste the site text instead.' };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/** Plain-text reader fallback: returns the page as readable text, not HTML,
+ *  so no HTML extraction is needed — the text is used as written. */
+async function fetchViaReader(url: string): Promise<WebsiteFetchResult> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://r.jina.ai/${url}`, { signal: controller.signal });
+    if (!res.ok) return { ok: false, url, reason: `Reader answered ${res.status}.` };
+    const text = (await res.text()).trim().slice(0, 12000);
+    if (text.length < 80) {
+      return { ok: false, url, reason: 'The reader returned almost no text.' };
+    }
+    return { ok: true, url, text, lines: pickKnowledgeLines(text, '') };
+  } catch {
+    return { ok: false, url, reason: 'The text reader could not be reached.' };
   } finally {
     globalThis.clearTimeout(timer);
   }

@@ -1,23 +1,88 @@
 // Gemini-backed answers for the demo agent and widget chatbot.
 // The API key comes ONLY from the environment (VITE_GEMINI_API_KEY, set in
-// AI Studio env vars). It is never hardcoded and never committed — see
-// .env.example. The key must be a Gemini provider key (starts with "AIza").
-// When no key is configured, or a call fails, callers fall back to the
-// keyword matcher in chatbot.ts, so the chat always answers.
+// AI Studio env vars). Keys are never hardcoded, never committed and never
+// logged. The model actually called is the one the seller picked in Agent
+// Studio — only real Gemini models are offered there (Batch 9 fixed the old
+// display-only GPT-4.1/Claude list). When no key is configured, or a call
+// fails, callers fall back to the keyword matcher in chatbot.ts, so the
+// chat always answers.
+//
+// SECURITY NOTE (Batch 9, OPEN — Phase 2 server proxy): the platform key
+// is a browser env key, so it IS visible in the shipped JS bundle and in
+// network requests (x-goog-api-key header) to anyone who opens devtools.
+// That is the pre-existing design for the platform's own key (Wasif's key,
+// AI Studio secret, rotatable) and it is NOT claimed secure against key
+// theft. Seller keys are never handled this way at all — they are not
+// shipped in this batch. The fix for both is the same Phase 2 server
+// proxy: the browser calls our own endpoint, the key is attached
+// server-side, and no key ever reaches the browser.
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+// Only models this app can actually call (Gemini API). Legacy stored names
+// such as "GPT-4.1" or "Claude Sonnet" are normalised to the default below
+// by resolveGeminiModel — those providers are not wired in this phase.
+export const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+export type GeminiModel = (typeof GEMINI_MODELS)[number];
+export const DEFAULT_GEMINI_MODEL: GeminiModel = 'gemini-2.5-flash';
 
-export function isGeminiConfigured(): boolean {
-  try {
-    return Boolean(import.meta.env.VITE_GEMINI_API_KEY?.trim());
-  } catch {
-    return false;
-  }
+export function resolveGeminiModel(raw?: string | null): GeminiModel {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === 'gemini-2.5-flash-lite') return 'gemini-2.5-flash-lite';
+  if (v === 'gemini-2.0-flash') return 'gemini-2.0-flash';
+  if (v === 'gemini-2.5-flash' || v === 'gemini flash') return 'gemini-2.5-flash';
+  // Legacy / unwired names (GPT-4.1, Claude, Gemini Pro, ...) fall back to
+  // the default Gemini model — never pretend another provider was called.
+  return DEFAULT_GEMINI_MODEL;
 }
 
-function geminiKey(): string {
-  return (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() ?? '';
+function readEnv(key: string): string {
+  try {
+    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    if (viteEnv && viteEnv[key]) return viteEnv[key];
+  } catch { /* not Vite — fall through */ }
+  try {
+    const nodeEnv = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    if (nodeEnv && nodeEnv[key]) return nodeEnv[key];
+  } catch { /* no process.env */ }
+  return '';
+}
+
+/** The platform (fallback) Gemini key from the environment, or '' when unset. */
+export function getPlatformGeminiKey(): string {
+  return readEnv('VITE_GEMINI_API_KEY').trim();
+}
+
+/** True when the value looks like a Gemini API key (starts with "AIza"). */
+export function isGeminiApiKey(value: string): boolean {
+  return value.trim().startsWith('AIza');
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(getPlatformGeminiKey());
+}
+
+export interface ChatTurn {
+  role: 'user' | 'agent';
+  text: string;
+}
+
+export interface AskGeminiOptions {
+  /** Caller's key. Batch 9 (secure): only the platform env key is ever
+   *  passed here. A seller's own key must come from a server proxy in
+   *  Phase 2 — never pass a raw seller key from the browser. */
+  apiKey?: string;
+  /** Gemini model to call — resolved through resolveGeminiModel. */
+  model?: string;
+  /** The agent's own system prompt / objective / personality (Batch 9). */
+  systemPrompt?: string;
+  /** Last turns of this conversation, oldest first (max 6 used). */
+  history?: ChatTurn[];
+  /** 0.1 (precise) … 0.7 (chatty). Default 0.3. */
+  temperature?: number;
+}
+
+export interface GeminiAnswer {
+  text: string;
+  model: GeminiModel;
 }
 
 interface GeminiPart {
@@ -28,46 +93,68 @@ interface GeminiResponse {
   candidates?: { content?: { parts?: GeminiPart[] } }[];
 }
 
-/**
- * Ask Gemini a visitor question, grounded ONLY in the supplied knowledge.
- * Returns the answer text, or null when the key is missing, the call fails,
- * or no usable answer comes back (caller then uses the keyword fallback).
- */
-export async function askGemini(
+function buildContents(
   question: string,
   knowledge: string,
   businessName: string,
-): Promise<string | null> {
-  const key = geminiKey();
+  opts: AskGeminiOptions,
+): Array<{ role: string; parts: Array<{ text: string }> }> {
+  const system = [
+    `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
+    'Rules: keep the answer short (1-3 sentences), professional English, friendly and natural — like a helpful receptionist, not a search result.',
+    'If the knowledge does not contain the answer, say "I don\'t have that information yet — please leave your name and number and the team will get back to you."',
+    'Never invent prices, timings, addresses, phone numbers, services or offers. Never mention that you are an AI model, and never mention how you work.',
+  ];
+  if (opts.systemPrompt && opts.systemPrompt.trim()) {
+    system.push('', 'About this assistant (from its own builder settings):', opts.systemPrompt.trim());
+  }
+  system.push('', 'Business knowledge:', knowledge.trim() || '(No business knowledge has been added yet.)');
+  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
+  for (const turn of (opts.history ?? []).slice(-6)) {
+    const text = (turn.text ?? '').trim();
+    if (!text) continue;
+    contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
+  }
+  contents.push({ role: 'user', parts: [{ text: [...system, '', `Visitor question: ${question}`].join('\n') }] });
+  return contents;
+}
+
+/**
+ * Ask Gemini a visitor question, grounded ONLY in the supplied knowledge.
+ * Returns the answer + the model actually called, or null when no usable
+ * key is present, the call fails, or no usable answer comes back (caller
+ * then uses the keyword fallback). The key value is never logged.
+ */
+export async function askGeminiDetailed(
+  question: string,
+  knowledge: string,
+  businessName: string,
+  opts: AskGeminiOptions = {},
+): Promise<GeminiAnswer | null> {
+  const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
   if (!key) {
     // Visible in the AI Studio debug panel: distinguishes "no key in this
     // build" from "key present but the call failed". Never log the key.
     console.info('[Gemini] no API key configured — keyword answers will be used');
     return null;
   }
+  const model = resolveGeminiModel(opts.model);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const temperature = typeof opts.temperature === 'number'
+    ? Math.min(0.7, Math.max(0.1, opts.temperature))
+    : 0.3;
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 10000);
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const prompt = [
-      `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
-      'Rules: keep the answer short (1-3 sentences), professional English, friendly and natural — like a helpful receptionist, not a search result.',
-      'If the knowledge does not contain the answer, say "I don\'t have that information yet — please leave your name and number and the team will get back to you."',
-      'Never invent prices, timings, addresses, phone numbers, services or offers. Never mention that you are an AI model, and never mention how you work.',
-      '',
-      'Business knowledge:',
-      knowledge.trim() || '(No business knowledge has been added yet.)',
-      '',
-      `Visitor question: ${question}`,
-    ].join('\n');
-    const res = await fetch(GEMINI_URL, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': key,
       },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 240 },
+        contents: buildContents(question, knowledge, businessName, opts),
+        generationConfig: { temperature, maxOutputTokens: 240 },
       }),
       signal: controller.signal,
     });
@@ -85,11 +172,22 @@ export async function askGemini(
       return null;
     }
     console.info('[Gemini] AI answer received');
-    return text;
+    return { text, model };
   } catch {
     console.warn('[Gemini] request error — keyword answers will be used');
     return null;
   } finally {
-    window.clearTimeout(timeout);
+    clearTimeout(timeout);
   }
+}
+
+/** Backwards-compatible wrapper: answer text only, or null on fallback. */
+export async function askGemini(
+  question: string,
+  knowledge: string,
+  businessName: string,
+  opts: AskGeminiOptions = {},
+): Promise<string | null> {
+  const answer = await askGeminiDetailed(question, knowledge, businessName, opts);
+  return answer ? answer.text : null;
 }

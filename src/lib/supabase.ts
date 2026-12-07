@@ -80,6 +80,9 @@ export interface SellerRow {
   email: string;
   phone: string | null;
   status: 'active' | 'suspended';
+  /** Yearly access: when the seller paid, and when access ends (DELTA #9). */
+  paid_at?: string | null;
+  expires_at?: string | null;
   created_at: string;
 }
 

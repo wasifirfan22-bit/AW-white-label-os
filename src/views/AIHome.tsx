@@ -1,7 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentType, Prospect } from '../lib/types';
 import { INDUSTRIES, industryTemplate, suggestGoal } from '../lib/industries';
 import { buildDemoFromUrl, buildDemoKnowledge } from '../lib/websiteDemo';
+import {
+  clearGuidedDraft,
+  loadGuidedDraft,
+  saveGuidedDraft,
+  type GuidedDraft,
+} from '../lib/drafts';
 
 export interface GuidedAgentInput {
   businessName: string;
@@ -32,27 +38,64 @@ interface GuidedProps {
   onCreate: (input: GuidedAgentInput) => string;
   onCreated: (agentId: string) => void;
   initialAgentType?: AgentType;
+  // Draft autosave key (seller id, or 'demo'): the in-progress build is
+  // saved to localStorage so a tab switch / preview reload / remount
+  // restores it instead of restarting from step 1 (Fix Batch 8).
+  draftId?: string;
 }
 
 // Guided build flow, in the chat column: industry picker, business name,
 // then the agent form (Agent Name / Website / What should this assistant do?).
 export function GuidedBuilder(p: GuidedProps) {
-  const [step, setStep] = useState<'industry' | 'business' | 'form' | 'done'>('industry');
-  const [industry, setIndustry] = useState('');
-  const [businessName, setBusinessName] = useState('');
-  const [agentName, setAgentName] = useState('');
-  const [website, setWebsite] = useState('');
-  const [goal, setGoal] = useState('');
+  const draftKey = p.draftId ?? 'demo';
+  // Restore an in-progress build saved by the autosave below (tab switch,
+  // preview reload, or the `key={chatKey}` remount all re-run this mount).
+  const [savedDraft] = useState<GuidedDraft | null>(() => loadGuidedDraft(draftKey));
+  const [step, setStep] = useState<'industry' | 'business' | 'form' | 'done'>(savedDraft?.step ?? 'industry');
+  const [industry, setIndustry] = useState(savedDraft?.industry ?? '');
+  const [businessName, setBusinessName] = useState(savedDraft?.businessName ?? '');
+  const [agentName, setAgentName] = useState(savedDraft?.agentName ?? '');
+  const [website, setWebsite] = useState(savedDraft?.website ?? '');
+  const [goal, setGoal] = useState(savedDraft?.goal ?? '');
   const [createdName, setCreatedName] = useState('');
   const [err, setErr] = useState('');
   // URL → 30s demo: read the website and turn it into agent knowledge.
-  const [webStatus, setWebStatus] = useState<'idle' | 'reading' | 'ready' | 'failed'>('idle');
-  const [webNote, setWebNote] = useState('');
-  const [webLines, setWebLines] = useState<string[]>([]);
-  const [webSource, setWebSource] = useState<'website' | 'pasted'>('website');
-  const [pasteText, setPasteText] = useState('');
+  const [webStatus, setWebStatus] = useState<'idle' | 'reading' | 'ready' | 'failed'>(
+    savedDraft && savedDraft.webLines.length > 0 ? 'ready' : 'idle',
+  );
+  const [webNote, setWebNote] = useState(
+    savedDraft && savedDraft.webLines.length > 0
+      ? `${savedDraft.webLines.length} facts restored from your saved draft — they will become the agent's knowledge.`
+      : '',
+  );
+  const [webLines, setWebLines] = useState<string[]>(savedDraft?.webLines ?? []);
+  const [webSource, setWebSource] = useState<'website' | 'pasted'>(savedDraft?.webSource ?? 'website');
+  const [pasteText, setPasteText] = useState(savedDraft?.pasteText ?? '');
   const [showPaste, setShowPaste] = useState(false);
   const agentType = p.initialAgentType ?? 'both';
+
+  // Draft autosave: every field/step change is written (debounced) so the
+  // build survives leaving the tab. 'done' never saves — the agent exists
+  // by then, and a finished build must not resurrect on the next New Agent.
+  const draftRef = useRef<GuidedDraft>({
+    step, industry, businessName, agentName, website, goal, webLines, webSource, pasteText,
+  });
+  draftRef.current = { step, industry, businessName, agentName, website, goal, webLines, webSource, pasteText };
+  useEffect(() => {
+    if (step === 'done') {
+      clearGuidedDraft(draftKey);
+      return;
+    }
+    const t = window.setTimeout(() => saveGuidedDraft(draftKey, draftRef.current), 300);
+    return () => window.clearTimeout(t);
+  }, [draftKey, step, industry, businessName, agentName, website, goal, webLines, webSource, pasteText]);
+  useEffect(() => {
+    const flush = () => {
+      if (draftRef.current.step !== 'done') saveGuidedDraft(draftKey, draftRef.current);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, [draftKey]);
 
   async function readWebsite() {
     const site = website.trim();
@@ -120,12 +163,14 @@ export function GuidedBuilder(p: GuidedProps) {
       knowledge: webLines.length > 0 ? webLines : undefined,
       knowledgeSource: webLines.length > 0 ? webSource : undefined,
     });
+    clearGuidedDraft(draftKey);
     setCreatedName(agentName.trim());
     setStep('done');
     p.onCreated(id);
   }
 
   function reset() {
+    clearGuidedDraft(draftKey);
     setStep('industry');
     setIndustry('');
     setBusinessName('');
@@ -139,6 +184,47 @@ export function GuidedBuilder(p: GuidedProps) {
     setWebLines([]);
     setPasteText('');
     setShowPaste(false);
+  }
+
+  // The website-read result + paste fallback, shown on BOTH the business
+  // step (where the first "Read website" button lives) and the form step —
+  // before Batch 8 it only appeared on the form step, so a seller who read
+  // the site early never saw what was captured, or the paste box.
+  function renderWebResult() {
+    return (
+      <>
+        {webStatus === 'ready' && webLines.length > 0 && (
+          <div className="card wide">
+            <strong className="small">KNOWLEDGE FROM {webSource === 'website' ? 'YOUR WEBSITE' : 'PASTED TEXT'} ({webLines.length} facts)</strong>
+            <ul className="small">
+              {webLines.slice(0, 5).map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+            {webLines.length > 5 && <p className="muted small">+ {webLines.length - 5} more facts — saved with the agent.</p>}
+          </div>
+        )}
+        {showPaste && (
+          <label className="block">PASTE YOUR WEBSITE TEXT
+            <textarea
+              rows={5}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="Copy the main text from the website homepage — services, prices, opening hours, address, phone number — and paste it here."
+              aria-label="Paste your website text"
+            />
+          </label>
+        )}
+        {showPaste && (
+          <div className="cta-row">
+            <button className="btn small" type="button" onClick={usePastedText} disabled={webStatus === 'reading'}>
+              Use pasted text
+            </button>
+            <span className="muted small">Same result — the agent learns from the text you paste.</span>
+          </div>
+        )}
+      </>
+    );
   }
 
   return (
@@ -194,6 +280,7 @@ export function GuidedBuilder(p: GuidedProps) {
                 <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
               </div>
               {webNote && <p className="muted small">{webNote}</p>}
+              {renderWebResult()}
             </div>
           )}
         </>
@@ -232,36 +319,7 @@ export function GuidedBuilder(p: GuidedProps) {
               <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
             </div>
             {webNote && <p className="muted small">{webNote}</p>}
-            {webStatus === 'ready' && webLines.length > 0 && (
-              <div className="card wide">
-                <strong className="small">KNOWLEDGE FROM {webSource === 'website' ? 'YOUR WEBSITE' : 'PASTED TEXT'} ({webLines.length} facts)</strong>
-                <ul className="small">
-                  {webLines.slice(0, 5).map((l) => (
-                    <li key={l}>{l}</li>
-                  ))}
-                </ul>
-                {webLines.length > 5 && <p className="muted small">+ {webLines.length - 5} more facts — saved with the agent.</p>}
-              </div>
-            )}
-            {showPaste && (
-              <label className="block">PASTE YOUR WEBSITE TEXT
-                <textarea
-                  rows={5}
-                  value={pasteText}
-                  onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Copy the main text from the website homepage — services, prices, opening hours, address, phone number — and paste it here."
-                  aria-label="Paste your website text"
-                />
-              </label>
-            )}
-            {showPaste && (
-              <div className="cta-row">
-                <button className="btn small" type="button" onClick={usePastedText} disabled={webStatus === 'reading'}>
-                  Use pasted text
-                </button>
-                <span className="muted small">Same result — the agent learns from the text you paste.</span>
-              </div>
-            )}
+            {renderWebResult()}
             <label className="block">WHAT SHOULD THIS ASSISTANT DO?
               <textarea
                 rows={4}
@@ -436,6 +494,8 @@ interface AIHomeProps {
   usageSummary?: string;
   sellerName: string;
   brandName: string;
+  // Seller id for the GuidedBuilder draft key ('demo' when absent).
+  sellerId?: string;
   prospects: Prospect[];
   onCreate: (input: GuidedAgentInput) => string;
   onCreated: (agentId: string) => void;
@@ -515,6 +575,9 @@ export default function AIHome(p: AIHomeProps) {
   }
 
   function newChat() {
+    // A deliberate fresh start clears any saved in-progress build, so the
+    // next GuidedBuilder opens blank instead of restoring the old draft.
+    clearGuidedDraft(p.sellerId ?? 'demo');
     setActiveId(null);
     setPrompt('');
     setSeedPrompt('');
@@ -690,7 +753,7 @@ export default function AIHome(p: AIHomeProps) {
                 <div className="bubble user">{seedPrompt}</div>
               </div>
             )}
-            <GuidedBuilder key={chatKey} initialAgentType={initialType} onCreate={p.onCreate} onCreated={p.onCreated} />
+            <GuidedBuilder key={chatKey} initialAgentType={initialType} draftId={p.sellerId ?? 'demo'} onCreate={p.onCreate} onCreated={p.onCreated} />
             <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
               <input
                 value={prompt}

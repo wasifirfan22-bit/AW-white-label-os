@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Agent, AgentStatus, ChatMessage, Client, DataField, DemoCall, KnowledgeSource, Lead, SmsAction, TransferAction, VoiceProvider, WidgetIcon, WidgetSize, WidgetThemeName } from '../lib/types';
 import { WIDGET_THEMES, widgetThemeColor } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
 import { portalInviteText, waDigits } from '../lib/clientShare';
-import { WidgetIconMark } from './ChatWidget';
+import ChatWidget from './ChatWidget';
+import { buildDemoFromUrl } from '../lib/websiteDemo';
 
 interface Props {
   agent: Agent;
@@ -51,8 +52,18 @@ const TIMEZONES = [
   'America/Los_Angeles', 'Asia/Dubai', 'Asia/Kolkata', 'Australia/Sydney', 'UTC',
 ];
 const LANGUAGES = ['English', 'Urdu', 'English+Urdu mix', 'Punjabi', 'Arabic'];
-const LLM_MODELS = ['GPT-4.1', 'GPT-4.1 Mini', 'Gemini Flash', 'Gemini Pro', 'Claude Sonnet', 'Claude Haiku'];
-const BOT_LLM_MODELS = ['GPT-4o mini (default)', 'GPT-4o', 'GPT-4.1', 'Gemini Flash', 'Claude Sonnet'];
+import { resolveGeminiModel, GEMINI_MODELS } from '../lib/gemini';
+
+// Only models this app can actually call (Gemini API). Batch 9: the old
+// list (GPT-4.1, Claude, ...) was display-only — the code always called
+// Gemini — so those choices are gone. The model picked here is the model
+// the agent's answers really come from (chatbot.ts → askGeminiDetailed).
+const LLM_MODELS: { value: string; label: string }[] = [
+  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (recommended)' },
+  { value: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (fastest)' },
+  { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+];
+const BOT_LLM_MODELS: { value: string; label: string }[] = LLM_MODELS;
 const WAIT_TIMES = ['Instant', '1 Second', '2 Seconds', '5 Seconds'];
 const ANSWER_STYLES = ['Friendly & concise', 'Detailed', 'Short answers'];
 
@@ -149,7 +160,7 @@ export default function AgentStudio(p: Props) {
   const [personalityDefault, setPersonalityDefault] = useState(a.personalityDefault);
   const [timezone, setTimezone] = useState(a.timezone);
   const [language, setLanguage] = useState(a.language);
-  const [llmModel, setLlmModel] = useState(a.llmModel === 'GPT-4.1 (recommended)' ? 'GPT-4.1' : a.llmModel);
+  const [llmModel, setLlmModel] = useState(resolveGeminiModel(a.llmModel));
   const [responsiveness, setResponsiveness] = useState(a.responsiveness);
   const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(a.voiceProvider);
   const [voiceName, setVoiceName] = useState(a.voiceName);
@@ -157,8 +168,13 @@ export default function AgentStudio(p: Props) {
   const [fields, setFields] = useState<DataField[]>(structuredClone(a.dataFields));
   const [customLabel, setCustomLabel] = useState('');
   const [widget, setWidget] = useState(structuredClone(a.widget));
-  const [llmKey, setLlmKey] = useState(a.llmKey);
-  const [voiceKey, setVoiceKey] = useState(a.voiceKey);
+  // SECURITY (Batch 9 correction): no API-key fields exist in this
+  // studio. A seller's LLM/voice key must never be typed into, stored in,
+  // or sent from this browser — keys live only in encrypted server-side
+  // storage behind a server proxy (Phase 2, not built yet). llmKey and
+  // voiceKey are always saved as '' below; old saved values are scrubbed
+  // on load in store.ts. Only has_llm_key / has_voice_key booleans are
+  // ever written to Supabase (data.ts), never a key value.
   const [transferPhone, setTransferPhone] = useState(a.transferPhone ?? '');
   const [smsEnabled, setSmsEnabled] = useState(a.smsEnabled ?? false);
   const [msg, setMsg] = useState('');
@@ -187,11 +203,23 @@ export default function AgentStudio(p: Props) {
   // Bot Builder (Chatbot Builder modal)
   const [botOpen, setBotOpen] = useState(false);
   const [botTab, setBotTab] = useState<'setup' | 'goals' | 'settings' | 'appearance'>('setup');
+  // Chatbot Builder live preview (Fix Batch 8): the real ChatWidget,
+  // overlaid on the client's website, using the UNSAVED local edits
+  // (name / greeting / widget) so Bot Builder changes show here at once.
+  // Preview chat is local only — it never creates a real lead or chat.
+  const [previewMessages, setPreviewMessages] = useState<ChatMessage[]>([]);
+  const [previewNote, setPreviewNote] = useState('');
+  const [previewSite, setPreviewSite] = useState<'live' | 'sample'>('live');
+  const [siteLoaded, setSiteLoaded] = useState(false);
+  const [siteBlocked, setSiteBlocked] = useState(false);
+  // Knowledge Base "Add URL" read state — the URL is actually read now
+  // (Batch 8), not parked for later.
+  const [readingUrl, setReadingUrl] = useState(false);
   const [botBusinessName, setBotBusinessName] = useState(p.client?.businessName ?? 'Business');
   const [botWebsite, setBotWebsite] = useState(p.client?.website || a.website || '');
   const [botWaitTime, setBotWaitTime] = useState(a.botWaitTime || 'Instant');
   const [botAnswerStyle, setBotAnswerStyle] = useState(a.botAnswerStyle || 'Friendly & concise');
-  const [botLlmModel, setBotLlmModel] = useState(a.botLlmModel || 'GPT-4o mini (default)');
+  const [botLlmModel, setBotLlmModel] = useState(resolveGeminiModel(a.botLlmModel));
   const [botPersonality, setBotPersonality] = useState(a.botPersonality || '');
   const [botGoal, setBotGoal] = useState(a.chatbotGoal || '');
   const [botAdditionalInfo, setBotAdditionalInfo] = useState(a.botAdditionalInfo || '');
@@ -205,6 +233,48 @@ export default function AgentStudio(p: Props) {
   const contacts = Array.from(
     new Map(p.leads.map((l) => [l.phone, l])).values(),
   );
+
+  // Live-preview agent: the same local edits Bot Builder changes (name,
+  // greeting, knowledge, widget), so the preview updates without saving.
+  const previewAgent: Agent = { ...a, name, firstMessage, greeting: firstMessage, knowledge, widget };
+  const previewSiteUrl = botWebsite || a.website || p.client?.website || `${businessName.toLowerCase().replace(/[^a-z0-9]+/g, '')}.com`;
+  const previewSiteFacts = knowledge.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 4);
+  const siteLoadedRef = useRef(false);
+  // Most real websites block being embedded (X-Frame-Options / CSP), so
+  // the live frame may stay blank. If it has not loaded in 6 seconds, fall
+  // back to a sample of the same site built from its own facts — the
+  // widget on top is live either way, and the switch is shown honestly.
+  useEffect(() => {
+    siteLoadedRef.current = false;
+    setSiteLoaded(false);
+    setSiteBlocked(false);
+    if (previewSite !== 'live') return;
+    const t = window.setTimeout(() => {
+      if (!siteLoadedRef.current) setSiteBlocked(true);
+    }, 6000);
+    return () => window.clearTimeout(t);
+  }, [previewSite, previewSiteUrl]);
+
+  // Knowledge Base "Add URL" (Fix Batch 8): read the page NOW and save
+  // its facts as the source content, so the chatbot can answer from them.
+  // A page that cannot be read is not saved as an empty source.
+  async function readKbUrl() {
+    const url = srcUrl.trim();
+    if (!url) { setMsg('A URL is required.'); return; }
+    setReadingUrl(true);
+    setMsg('Reading the website…');
+    const result = await buildDemoFromUrl(url, businessName);
+    setReadingUrl(false);
+    if (result.ok) {
+      p.onAddSource({ agentId: a.id, kind: 'url', title: srcUrlTitle.trim() || 'Website', content: result.lines.join('\n'), url: result.url, enabled: true });
+      setSrcUrl('');
+      setSrcUrlTitle('');
+      setKbMode('list');
+      setMsg(`${result.lines.length} facts read from the website — the chatbot can answer from them now.`);
+    } else {
+      setMsg(`${result.reason} Or paste the site text with "Create Text".`);
+    }
+  }
 
   function save() {
     p.onSave({
@@ -228,8 +298,8 @@ export default function AgentStudio(p: Props) {
       voice: `${voiceProvider} — ${voiceName}`,
       dataFields: fields,
       widget,
-      llmKey,
-      voiceKey,
+      llmKey: '',
+      voiceKey: '',
       transferPhone: transferActions[0]?.phone || transferPhone.trim(),
       smsEnabled,
       transferActions,
@@ -331,7 +401,7 @@ export default function AgentStudio(p: Props) {
     else p.onOpenCall(a.clientId);
   }
 
-  const embedSnippet = `<script src="${window.location.origin}/widget.js" data-agent="${a.id}" data-business="${businessName}" async></script>\n<!-- Demo: the production widget script will be available in Phase 2. For now, test using the widget demo: ${testLinkFor(a.id)} -->`;
+  const embedSnippet = `<script src="${window.location.origin}/widget.js" data-agent="${a.id}" data-business="${businessName}" async></script>\n<!-- Opens your working demo in a chat panel on the client site. The full embedded chat widget arrives in Phase 2 — for now, test using the widget demo: ${testLinkFor(a.id)} -->`;
   const filteredVoices = VOICES[voiceProvider].filter(
     (v) => v.name.toLowerCase().includes(voiceSearch.toLowerCase()) || v.style.toLowerCase().includes(voiceSearch.toLowerCase()),
   );
@@ -452,10 +522,10 @@ export default function AgentStudio(p: Props) {
                   </select>
                 </label>
                 <label>LLM Model
-                  <select value={llmModel} onChange={(e) => setLlmModel(e.target.value)} aria-label="LLM Model">
-                    {LLM_MODELS.map((m) => <option key={m}>{m}</option>)}
+                  <select value={llmModel} onChange={(e) => setLlmModel(resolveGeminiModel(e.target.value))} aria-label="LLM Model">
+                    {LLM_MODELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                   </select>
-                  <span className="muted small">GPT-4.1 — Recommended model.</span>
+                  <span className="muted small">This is the model your agent's answers really come from.</span>
                 </label>
               </div>
               <label className="block">Responsiveness: <strong>{responsivenessLabel(responsiveness)}</strong> (Fast ← → Thoughtful)
@@ -503,17 +573,8 @@ export default function AgentStudio(p: Props) {
 
             <div className="card wide">
               <h2>API Keys (seller's own)</h2>
-              <div className="form-grid">
-                <label>LLM API Key (seller's own)
-                  <input type="password" value={llmKey} onChange={(e) => setLlmKey(e.target.value)} placeholder="sk-…" autoComplete="off" />
-                </label>
-                <label>Voice API Key (seller's own)
-                  <input type="password" value={voiceKey} onChange={(e) => setVoiceKey(e.target.value)} placeholder="voice key…" autoComplete="off" />
-                </label>
-              </div>
-              <p className="muted small">{p.realMode
-                ? "API keys belong to the seller — usage is billed to the seller's provider account. For security, keys are not stored in the database in this phase; saving records only that a key is set, so please enter the key again after reloading. Encrypted key storage arrives in Phase 2."
-                : "API keys belong to the seller — usage is billed to the seller's provider account. In the demo, keys stay only in this browser and are not sent anywhere. In Phase 2, keys will be stored in encrypted server storage, not in the browser."}</p>
+              <p className="muted">Your agents answer from the platform key for now. A seller's own Gemini / voice key is <strong>not entered here</strong>: keys are never typed into, stored in, or sent from this browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy — the browser will only ever see “key set / not set”, never the key itself. Until then, usage is billed to the platform key.</p>
+              <p className="muted small">Voice: spoken replies use your browser voice in this phase. The {voiceProvider} voice runs in Phase 2 with the seller's voice key, server-side — nothing here pretends otherwise.</p>
             </div>
           </>
         )}
@@ -652,7 +713,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'knowledge' && (
           <div className="card wide">
             <h2>Knowledge Base</h2>
-            <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. URL sources added here are read automatically in Phase 2. To teach the agent from a website right now, use &lsquo;Read website&rsquo; in AI Home when you create the agent.</p>
+            <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. Add a website URL and it is read now — its facts become part of the agent&apos;s knowledge straight away.</p>
             <input
               value={kbSearch}
               onChange={(e) => setKbSearch(e.target.value)}
@@ -662,7 +723,7 @@ export default function AgentStudio(p: Props) {
             <div className="grid2" style={{ marginTop: 14 }}>
               <button className="card kb-add-card" onClick={() => setKbMode('url')}>
                 <h3>Add URL</h3>
-                <p className="muted">Add a page from the business website — it will be read automatically in Phase 2. To use a website now, use &lsquo;Read website&rsquo; in AI Home.</p>
+                <p className="muted">Add a page from the business website — it is read now and its facts are saved as knowledge.</p>
               </button>
               <button className="card kb-add-card" onClick={() => setKbMode('files')}>
                 <h3>Add Files</h3>
@@ -686,9 +747,10 @@ export default function AgentStudio(p: Props) {
                   <label>URL<input value={srcUrl} onChange={(e) => setSrcUrl(e.target.value)} placeholder="https://…" /></label>
                 </div>
                 <div className="cta-row">
-                  <button className="btn small" onClick={() => { if (!srcUrl.trim()) { setMsg('A URL is required.'); return; } p.onAddSource({ agentId: a.id, kind: 'url', title: srcUrlTitle.trim() || 'URL source', content: '', url: srcUrl.trim(), enabled: true }); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('URL source saved — it will be read automatically in Phase 2; answers will not use it yet. To use a website now, use "Read website" in AI Home.'); }}>Add URL Source</button>
+                  <button className="btn small" disabled={readingUrl} onClick={readKbUrl}>{readingUrl ? 'Reading website…' : 'Read Website & Add Source'}</button>
                   <button className="btn small ghost" onClick={() => setKbMode('list')}>Cancel</button>
                 </div>
+                <p className="muted small">The page is read now (direct fetch, then a text reader if the site blocks it). If it cannot be read, paste the site text with &ldquo;Create Text&rdquo; instead.</p>
               </div>
             )}
             {kbMode === 'files' && (
@@ -745,7 +807,7 @@ export default function AgentStudio(p: Props) {
                   <li key={s.id} className="client-row">
                     <div className="client-main">
                       <strong>{s.title}</strong> <span className="tag">{s.kind === 'text' ? 'Text' : s.kind === 'url' ? 'URL' : 'File'}</span> {s.demo && <span className="tag">Demo</span>}
-                      <div className="muted">{s.kind === 'url' ? `${s.url} — read automatically in Phase 2; use "Read website" in AI Home to use a site now` : s.content.slice(0, 120)}</div>
+                      <div className="muted">{s.kind === 'url' ? (s.content.trim() ? `${s.url} — ${s.content.split('\n').filter(Boolean).length} facts read, used in answers` : `${s.url} — not read yet`) : s.content.slice(0, 120)}</div>
                     </div>
                     <div className="row-actions">
                       <button className="btn small" onClick={() => p.onToggleSource(s.id)}>{s.enabled ? 'ON — Turn Off' : 'OFF — Turn On'}</button>
@@ -766,44 +828,73 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'chatbot' && (
           <div className="card wide">
             <h2>Chatbot Builder</h2>
-            <p className="muted">This is the chatbot that will appear on the client website. Build it below, then test it with the widget demo.</p>
-            <div className="site-preview">
+            <p className="muted">This is the chatbot that will appear on the client website. The preview below shows the client&apos;s website with the chat widget on top — open it and send a test message, exactly as a visitor would. Changes made in Bot Builder show here immediately; click Save Studio Settings to keep them.</p>
+            <div className="cta-row" style={{ marginBottom: 10 }}>
+              <button className="btn primary" onClick={() => setBotOpen(true)}>Bot Builder</button>
+              <button className="btn" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
+              <button className="btn small ghost" onClick={() => { setPreviewMessages([]); setPreviewNote(''); }}>Reset preview chat</button>
+            </div>
+            <div className="preview-site-toggle" role="group" aria-label="Preview website">
+              <button className={`btn small ${previewSite === 'live' ? 'primary' : ''}`} onClick={() => setPreviewSite('live')}>Live site</button>
+              <button className={`btn small ${previewSite === 'sample' ? 'primary' : ''}`} onClick={() => setPreviewSite('sample')}>Sample site</button>
+              <span className="muted small">Current widget: {WIDGET_THEMES.find((t) => t.name === widget.theme)?.name ?? 'Classic'} theme · {widget.size} size · {widget.icon} icon · {widget.position === 'left' ? 'bottom left' : 'bottom right'}.</span>
+            </div>
+            <div className="chat-preview-wrap">
               <div className="site-preview-bar">
                 <span className="site-dot" aria-hidden="true" />
                 <span className="site-dot" aria-hidden="true" />
                 <span className="site-dot" aria-hidden="true" />
-                <span className="site-url">{botWebsite || `${businessName.toLowerCase().replace(/[^a-z0-9]+/g, '')}.com`}</span>
+                <span className="site-url">{previewSiteUrl}</span>
+                <a className="site-open-link" href={/^https?:\/\//i.test(previewSiteUrl) ? previewSiteUrl : `https://${previewSiteUrl}`} target="_blank" rel="noreferrer">Open live site ↗</a>
               </div>
-              <div className="site-preview-body">
-                <h3>{businessName}</h3>
-                <p className="muted">
-                  {p.client?.city || '—'} · {p.client?.phone || '—'} · {a.industry}
-                </p>
-                <p className="muted small">Website preview — the real site content appears here in Phase 2. The chatbot bubble below is live and uses this agent&apos;s knowledge.</p>
-                <div className="cta-row">
-                  <button className="btn primary" onClick={() => setBotOpen(true)}>Bot Builder</button>
-                  <button className="btn" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
+              {previewSite === 'live' && !siteBlocked ? (
+                <iframe
+                  className="chat-preview-frame"
+                  title={`${businessName} website preview`}
+                  src={/^https?:\/\//i.test(previewSiteUrl) ? previewSiteUrl : `https://${previewSiteUrl}`}
+                  onLoad={() => { siteLoadedRef.current = true; setSiteLoaded(true); }}
+                />
+              ) : (
+                <div className="preview-site">
+                  {previewSite === 'live' && siteBlocked && (
+                    <p className="muted small" style={{ margin: '0 0 10px' }}>This site blocks embedding, so the preview below is a sample of the same site built from its own facts — the chat widget on top is live either way.</p>
+                  )}
+                  <header className="preview-site-head">
+                    <strong>{businessName}</strong>
+                    <nav aria-hidden="true"><span>Home</span><span>Services</span><span>Book</span><span>Contact</span></nav>
+                  </header>
+                  <div className="preview-site-hero">
+                    <h3>Welcome to {businessName}</h3>
+                    <p className="muted">{p.client?.city || '—'}{p.client?.phone ? ` · ${p.client.phone}` : ''} · {a.industry}</p>
+                    <span className="btn small">Book now</span>
+                  </div>
+                  <div className="preview-site-services">
+                    {previewSiteFacts.length > 0 ? (
+                      previewSiteFacts.map((f) => (
+                        <div key={f} className="card"><p className="small">{f}</p></div>
+                      ))
+                    ) : (
+                      <div className="card"><p className="muted small">Services, prices and opening hours appear here once the agent&apos;s knowledge is filled in — use &ldquo;Read website&rdquo; in AI Home or add knowledge in the Knowledge Base.</p></div>
+                    )}
+                  </div>
+                  <footer className="preview-site-foot muted small">
+                    {businessName}{p.client?.phone ? ` · ${p.client.phone}` : ''}{p.client?.city ? ` · ${p.client.city}` : ''}
+                  </footer>
                 </div>
-              </div>
-              <div className="site-preview-widget">
-                <span className="widget-fab preview-fab size-normal" style={{ background: widgetThemeColor(widget) }}>
-                  <WidgetIconMark icon={widget.icon} iconUrl={widget.iconUrl} /> Chat with us
-                </span>
-              </div>
+              )}
+              <ChatWidget
+                preview
+                agent={previewAgent}
+                businessName={businessName}
+                messages={previewMessages}
+                sources={mySources}
+                onMessages={setPreviewMessages}
+                onLead={(leadName, leadPhone) => setPreviewNote(`Preview lead captured: ${leadName} — ${leadPhone}. (Preview only — no lead was saved.)`)}
+                accent={widgetThemeColor(widget)}
+              />
             </div>
-            <div className="widget-preview">
-              <div className="widget-head preview-head" style={{ background: widgetThemeColor(widget) }}>
-                <div className="widget-head-main">
-                  {widget.avatarUrl ? <img src={widget.avatarUrl} alt="" className="widget-avatar" /> : <span className="widget-avatar fallback">{initials}</span>}
-                  <div><strong>{name}</strong><div className="widget-sub">{businessName} · Online - Replies instantly</div></div>
-                </div>
-              </div>
-              <p className="muted small" style={{ padding: 12 }}>
-                Current widget: {WIDGET_THEMES.find((t) => t.name === widget.theme)?.name ?? 'Classic'} theme · {widget.size} size · {widget.icon} icon · {widget.position === 'left' ? 'bottom left' : 'bottom right'}.
-                Change it in Bot Builder → Appearance, then save.
-              </p>
-            </div>
-            <p className="muted small">Save your changes and open the &quot;Widget demo&quot; — the size, icon, avatar, and shade will appear there.</p>
+            {previewNote && <p className="ok">{previewNote}</p>}
+            <p className="muted small">The widget in this preview is live: it greets with the agent&apos;s first message, answers from this agent&apos;s knowledge, and asks for booking details when a visitor types &ldquo;booking&rdquo;. Save your changes and open the &quot;Widget demo&quot; to see the same widget on a full page.</p>
           </div>
         )}
 
@@ -1146,8 +1237,8 @@ export default function AgentStudio(p: Props) {
             {botTab === 'goals' && (
               <>
                 <label className="block">LLM Model
-                  <select value={botLlmModel} onChange={(e) => setBotLlmModel(e.target.value)} aria-label="Bot LLM Model">
-                    {BOT_LLM_MODELS.map((m) => <option key={m}>{m}</option>)}
+                  <select value={botLlmModel} onChange={(e) => setBotLlmModel(resolveGeminiModel(e.target.value))} aria-label="Bot LLM Model">
+                    {BOT_LLM_MODELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                   </select>
                 </label>
                 <label className="block">Personality

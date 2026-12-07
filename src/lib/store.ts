@@ -1,5 +1,6 @@
 import type { Agent, AppState } from './types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from './types';
+import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME } from './config';
 import { generateSystemPrompt, industryTemplate } from './industries';
 import { isRealMode } from './supabase';
@@ -34,7 +35,7 @@ function seedAgent(partial: Partial<Agent> & Pick<Agent, 'id' | 'clientId' | 'na
     personalityDefault: true,
     timezone: 'Asia/Karachi',
     language: 'English',
-    llmModel: 'GPT-4.1',
+    llmModel: 'gemini-2.5-flash',
     responsiveness: 50,
     voiceProvider: 'OpenAI',
     voiceName: 'Alloy',
@@ -56,6 +57,10 @@ export function normalizeAgent(a: Agent, businessName: string): Agent {
   const status = a.status ?? (a.active ? 'active' : 'paused');
   return {
     ...a,
+    // SECURITY (Batch 9): scrub any API key saved by an older build out of
+    // this browser's stored state — keys are never stored in the browser.
+    llmKey: '',
+    voiceKey: '',
     industry,
     agentType: a.agentType ?? 'both',
     status,
@@ -69,7 +74,7 @@ export function normalizeAgent(a: Agent, businessName: string): Agent {
     personalityDefault: a.personalityDefault ?? true,
     timezone: a.timezone ?? 'Asia/Karachi',
     language: a.language === 'English+Urdu mix' ? 'English' : a.language ?? 'English',
-    llmModel: a.llmModel === 'GPT-4.1 (recommended)' ? 'GPT-4.1' : a.llmModel ?? 'GPT-4.1',
+    llmModel: resolveGeminiModel(a.llmModel),
     responsiveness: a.responsiveness ?? 50,
     voiceProvider: a.voiceProvider ?? 'OpenAI',
     voiceName: a.voiceName ?? 'Alloy',
@@ -144,6 +149,8 @@ const seed: AppState = {
       status: 'active',
       clientCountDemo: 4,
       joinedAt: '2026-12-01',
+      paidAt: '2026-12-01',
+      expiresAt: '2027-12-01',
       demo: true,
     },
     {
@@ -154,6 +161,8 @@ const seed: AppState = {
       status: 'active',
       clientCountDemo: 2,
       joinedAt: '2026-12-03',
+      paidAt: '2026-12-03',
+      expiresAt: '2027-12-03',
       demo: true,
     },
   ],

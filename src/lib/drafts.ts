@@ -1,0 +1,151 @@
+// Draft autosave (Fix Batch 8): an agent build in progress is saved to
+// localStorage on every change, so a tab switch, preview reload or remount
+// no longer wipes it. Drafts live only in the browser — there is no
+// client/agent id yet at draft stage, so nothing goes to Supabase.
+// Pure helpers (no React) so they are unit-testable in node.
+
+export interface GuidedDraft {
+  step: 'industry' | 'business' | 'form' | 'done';
+  industry: string;
+  businessName: string;
+  agentName: string;
+  website: string;
+  goal: string;
+  webLines: string[];
+  webSource: 'website' | 'pasted';
+  pasteText: string;
+}
+
+export interface FormDraft {
+  clientId: string;
+  name: string;
+  industry: string;
+  agentType: 'voice' | 'chat' | 'both';
+  voiceGoal: string;
+  chatbotGoal: string;
+  firstMessage: string;
+  knowledge: string;
+}
+
+export const GUIDED_DRAFT_PREFIX = 'awsp_guided_draft_v1';
+export const FORM_DRAFT_PREFIX = 'awsp_form_draft_v1';
+
+export function guidedDraftKey(draftId: string): string {
+  return `${GUIDED_DRAFT_PREFIX}:${draftId || 'demo'}`;
+}
+
+export function formDraftKey(draftId: string): string {
+  return `${FORM_DRAFT_PREFIX}:${draftId || 'demo'}`;
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function readDraft<T>(key: string): T | null {
+  const s = storage();
+  if (!s) return null;
+  try {
+    const raw = s.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as T;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(key: string, value: unknown): void {
+  const s = storage();
+  if (!s) return;
+  try {
+    s.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full / unavailable — the form still works in memory.
+  }
+}
+
+export function loadGuidedDraft(draftId: string): GuidedDraft | null {
+  const d = readDraft<GuidedDraft>(guidedDraftKey(draftId));
+  if (!d || typeof d.businessName !== 'string') return null;
+  return {
+    step: d.step === 'business' || d.step === 'form' || d.step === 'done' ? d.step : 'industry',
+    industry: d.industry ?? '',
+    businessName: d.businessName ?? '',
+    agentName: d.agentName ?? '',
+    website: d.website ?? '',
+    goal: d.goal ?? '',
+    webLines: Array.isArray(d.webLines) ? d.webLines.filter((l) => typeof l === 'string') : [],
+    webSource: d.webSource === 'pasted' ? 'pasted' : 'website',
+    pasteText: d.pasteText ?? '',
+  };
+}
+
+export function guidedDraftIsEmpty(d: GuidedDraft): boolean {
+  return (
+    !d.industry && !d.businessName && !d.agentName && !d.website && !d.goal &&
+    d.webLines.length === 0 && !d.pasteText
+  );
+}
+
+/** Save the draft; an empty draft clears the stored one instead, so a
+ *  fresh "New Agent" never resurrects a blank form. */
+export function saveGuidedDraft(draftId: string, d: GuidedDraft): void {
+  const key = guidedDraftKey(draftId);
+  if (guidedDraftIsEmpty(d)) {
+    clearGuidedDraft(draftId);
+    return;
+  }
+  writeDraft(key, d);
+}
+
+export function clearGuidedDraft(draftId: string): void {
+  const s = storage();
+  if (!s) return;
+  try {
+    s.removeItem(guidedDraftKey(draftId));
+  } catch {
+    // Ignore — nothing depends on the removal succeeding.
+  }
+}
+
+export function loadFormDraft(draftId: string): FormDraft | null {
+  const d = readDraft<FormDraft>(formDraftKey(draftId));
+  if (!d || typeof d.name !== 'string') return null;
+  return {
+    clientId: d.clientId ?? '',
+    name: d.name ?? '',
+    industry: d.industry ?? 'Other',
+    agentType: d.agentType === 'voice' || d.agentType === 'chat' ? d.agentType : 'both',
+    voiceGoal: d.voiceGoal ?? '',
+    chatbotGoal: d.chatbotGoal ?? '',
+    firstMessage: d.firstMessage ?? '',
+    knowledge: d.knowledge ?? '',
+  };
+}
+
+export function formDraftIsEmpty(d: FormDraft): boolean {
+  return !d.name && !d.firstMessage && !d.voiceGoal && !d.chatbotGoal && !d.knowledge;
+}
+
+export function saveFormDraft(draftId: string, d: FormDraft): void {
+  if (formDraftIsEmpty(d)) {
+    clearFormDraft(draftId);
+    return;
+  }
+  writeDraft(formDraftKey(draftId), d);
+}
+
+export function clearFormDraft(draftId: string): void {
+  const s = storage();
+  if (!s) return;
+  try {
+    s.removeItem(formDraftKey(draftId));
+  } catch {
+    // Ignore.
+  }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestionAsync, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
+import { answerQuestionDetailed, answerSourceLabel, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
 import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
@@ -11,6 +11,9 @@ interface Props {
   onMessages: (msgs: ChatMessage[]) => void;
   onLead: (name: string, phone: string, note: string, collectedData: Record<string, string>) => void;
   accent: string;
+  // Live-preview mode (Chatbot Builder): the widget is positioned inside
+  // the preview frame instead of fixed to the browser corner.
+  preview?: boolean;
 }
 
 const LEAD_INTENT = [
@@ -60,13 +63,16 @@ export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon;
   );
 }
 
-export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent }: Props) {
+export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent, preview }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [fieldIdx, setFieldIdx] = useState(0);
   const [collected, setCollected] = useState<Record<string, string>>({});
+  // Batch 9: which brain answered last — shown ONLY in Builder preview,
+  // never to the website visitor.
+  const [answerSource, setAnswerSource] = useState<string | null>(null);
   const [leadNote, setLeadNote] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -162,13 +168,18 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       return;
     }
 
-    agentReply(withUser, await answerQuestionAsync(text, buildKnowledge(agent, sources), businessName));
+    // Batch 9: agent's own prompt + last turns go to Gemini with the
+    // question; keyword matcher stays the fallback.
+    const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+    const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, { agent, history });
+    setAnswerSource(answerSourceLabel(result.source));
+    agentReply(withUser, result.text);
   }
 
   if (!open) {
     return (
       <button
-        className={`widget-fab size-${w.size}${posClass}`}
+        className={`widget-fab size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}`}
         style={fabStyle}
         onClick={() => setOpen(true)}
         aria-label="Open chat"
@@ -181,7 +192,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const initials = agent.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
 
   return (
-    <div className={`widget-box size-${w.size}${posClass}`} style={boxStyle} role="dialog" aria-label={`${businessName} chat`}>
+    <div className={`widget-box size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}`} style={boxStyle} role="dialog" aria-label={`${businessName} chat`}>
       <div className="widget-head" style={{ background: shade }}>
         <div className="widget-head-main">
           {w.avatarUrl ? (
@@ -197,6 +208,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat">✕</button>
       </div>
       <div className="widget-body" ref={scrollRef}>
+        {preview && answerSource && <p className="muted small" style={{ padding: '4px 12px 0' }}>Preview only — last answer: {answerSource}</p>}
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
