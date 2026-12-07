@@ -88,6 +88,7 @@ export interface Client {
   // when they sign in with the contact email. Null = no client login yet.
   userId?: string | null;
   website?: string; // business website (demo mode; no clients.website column in Phase 1)
+  reviewUrl?: string; // Google review link — used by "Ask for review" (demo mode; no column in Phase 1)
   city: string;
   monthlyPrice: number; // PKR, seller sets this
   demo: boolean;
@@ -201,6 +202,14 @@ export interface ChatMessage {
   at: string;
 }
 
+// What a finished test call reports: the collected booking fields, the full
+// spoken transcript, and the real duration in seconds.
+export interface CallDoneResult {
+  collected: Record<string, string>;
+  transcript: Array<{ who: 'agent' | 'caller'; text: string }>;
+  durationSec: number;
+}
+
 export interface DemoCall {
   id: string;
   clientId: string;
@@ -209,12 +218,42 @@ export interface DemoCall {
   durationSec: number;
   at: string;
   demo: boolean;
+  // Full spoken transcript (test calls only; real-call audio recordings
+  // arrive with Phase 2 telephony — transcripts are shown, never faked).
+  transcript?: Array<{ who: 'agent' | 'caller'; text: string }>;
 }
 
 export interface Brand {
   name: string;
   accent: string; // monochrome shade only: #111111 | #3f3f46 | #6b7280
   logoUrl: string; // seller logo (data URL in demo, empty = default AW Tech logo)
+  // Payment details the seller receives client payments on — shown on the
+  // seller's payment links so a client can pay by JazzCash, Easypaisa or bank.
+  payJazzcash?: string;
+  payEasypaisa?: string;
+  payBankName?: string;
+  payAccountTitle?: string;
+  payAccountNumber?: string;
+}
+
+// A direct payment link a seller creates for one client (seller dashboard →
+// client pays → seller verifies). The link itself carries no money: the
+// client pays by JazzCash / Easypaisa / bank using the seller's details on
+// the pay page, then confirms with a reference. A card gateway (Stripe for
+// UK/US clients) plugs in here in Phase 2.
+export interface PaymentLink {
+  id: string;
+  token: string; // public, unguessable part of the pay URL (#/pay/<token>)
+  sellerId: string; // '' in demo mode
+  clientId: string;
+  label: string;
+  amountPkr: number;
+  method: 'JazzCash' | 'Bank' | 'Cash' | 'Other';
+  status: 'active' | 'paid' | 'cancelled';
+  reference?: string; // client-entered payment reference
+  paidAt?: string;
+  createdAt: string;
+  demo: boolean;
 }
 
 export interface Lead {
@@ -316,6 +355,7 @@ export interface AppState {
   knowledgeSources: KnowledgeSource[];
   prospects: Prospect[];
   payments: PaymentRecord[];
+  paymentLinks: PaymentLink[];
   chats: Record<string, ChatMessage[]>; // by clientId
   calls: DemoCall[];
   leads: Lead[];

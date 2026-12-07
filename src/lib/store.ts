@@ -272,6 +272,7 @@ const seed: AppState = {
       demo: true,
     },
   ],
+  paymentLinks: [],
   chats: {},
   leads: [
     {
@@ -344,6 +345,7 @@ export function emptyState(): AppState {
     knowledgeSources: [],
     prospects: [],
     payments: [],
+    paymentLinks: [],
     chats: {},
     leads: [],
     support: [],
@@ -376,6 +378,7 @@ export function loadState(): AppState {
       knowledgeSources: parsed.knowledgeSources ?? structuredClone(seed.knowledgeSources),
       prospects: parsed.prospects ?? structuredClone(seed.prospects),
       payments: parsed.payments ?? structuredClone(seed.payments),
+      paymentLinks: parsed.paymentLinks ?? structuredClone(seed.paymentLinks),
       leads: parsed.leads ?? structuredClone(seed.leads),
       support: parsed.support ?? structuredClone(seed.support),
       chats: parsed.chats ?? {},

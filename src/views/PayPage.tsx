@@ -1,0 +1,190 @@
+// Public payment-link page (#/pay/<token>). No sign-in: the visitor is the
+// client paying their seller. The link is resolved from local state first
+// (demo mode, or a link created in this browser) and then, in real mode,
+// through the get_payment_link RPC (DELTA #5) — anonymous visitors never
+// read the payment_links table directly.
+//
+// Flow (same as the reference system): seller creates a link for one client
+// → client opens it → pays by JazzCash / Easypaisa / bank using the seller's
+// details shown here → confirms with a reference. The payment shows in the
+// seller's Payments tab as "Paid — verify", and the seller verifies it
+// before it counts as a verified payment. Card payments plug in here in
+// Phase 2 (gateway checkout instead of manual transfer).
+import { useEffect, useState } from 'react';
+import { isRealMode } from '../lib/supabase';
+import { getPaymentLink, type PublicPaymentLink } from '../lib/realData';
+import type { AppState, Brand, PaymentLink } from '../lib/types';
+
+interface Props {
+  token: string;
+  state: AppState;
+  onConfirmPaid: (token: string, reference: string) => void;
+  onHome: () => void;
+}
+
+type Resolved =
+  | { kind: 'local'; link: PaymentLink; brand: Brand }
+  | { kind: 'remote'; link: PublicPaymentLink };
+
+function methodLabel(method: string): string {
+  if (method === 'jazzcash') return 'JazzCash';
+  if (method === 'bank') return 'Bank transfer';
+  if (method === 'cash') return 'Cash';
+  return 'Other';
+}
+
+export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) {
+  const [resolved, setResolved] = useState<Resolved | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reference, setReference] = useState('');
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    const local = state.paymentLinks.find((l) => l.token === token);
+    if (local) {
+      setResolved({ kind: 'local', link: local, brand: state.brand });
+      return;
+    }
+    if (!isRealMode) {
+      setResolved(null);
+      return;
+    }
+    // Real mode: the link lives in Supabase, not in this browser's state.
+    let cancelled = false;
+    setLoading(true);
+    getPaymentLink(token)
+      .then(({ link, error }) => {
+        if (cancelled) return;
+        if (error) setLoadError(error);
+        else if (link) setResolved({ kind: 'remote', link });
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadError('Could not load this payment link.');
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, state.paymentLinks, state.brand]);
+
+  const label = resolved?.kind === 'local' ? resolved.link.label : resolved?.link.label ?? '';
+  const amount = resolved?.kind === 'local' ? resolved.link.amountPkr : resolved?.link.amountPkr ?? 0;
+  const method = resolved?.kind === 'local' ? resolved.link.method : methodLabel(resolved?.link.method ?? '');
+  const status = resolved?.kind === 'local' ? resolved.link.status : resolved?.link.status ?? '';
+  const businessName =
+    resolved?.kind === 'local'
+      ? state.clients.find((c) => c.id === resolved.link.clientId)?.businessName ?? state.brand.name
+      : resolved?.link.businessName ?? '';
+  const pay =
+    resolved?.kind === 'local'
+      ? {
+          jazzcash: resolved.brand.payJazzcash ?? null,
+          easypaisa: resolved.brand.payEasypaisa ?? null,
+          bankName: resolved.brand.payBankName ?? null,
+          accountTitle: resolved.brand.payAccountTitle ?? null,
+          accountNumber: resolved.brand.payAccountNumber ?? null,
+        }
+      : resolved
+        ? {
+            jazzcash: resolved.link.payJazzcash,
+            easypaisa: resolved.link.payEasypaisa,
+            bankName: resolved.link.payBankName,
+            accountTitle: resolved.link.payAccountTitle,
+            accountNumber: resolved.link.payAccountNumber,
+          }
+        : null;
+  const hasPayDetails = pay && (pay.jazzcash || pay.easypaisa || pay.accountNumber || pay.bankName);
+
+  return (
+    <div className="page-center">
+      <div className="card wide">
+        <p className="muted small">SECURE PAYMENT LINK</p>
+        {loading && <p className="muted">Loading your payment link…</p>}
+        {!loading && !resolved && (
+          <>
+            <h2>Payment link not found</h2>
+            <p className="muted">
+              This link is invalid or has expired. Please ask your seller to send a new payment link.
+            </p>
+            {loadError && <p className="err">{loadError}</p>}
+            <div className="cta-row">
+              <button className="btn" onClick={onHome}>Back to home</button>
+            </div>
+          </>
+        )}
+        {resolved && (
+          <>
+            <h2>{businessName}</h2>
+            <p className="muted">{label}</p>
+            <p className="big-amount">Rs. {amount.toLocaleString()}</p>
+            <p className="muted">Pay by {method}</p>
+            {status === 'cancelled' && (
+              <p className="err">This payment link was cancelled by the seller. Please ask for a new link.</p>
+            )}
+            {status === 'paid' && !done && (
+              <p className="ok">Payment already confirmed for this link. The seller will verify it shortly.</p>
+            )}
+            {status === 'active' && !done && (
+              <>
+                <h3>How to pay</h3>
+                {hasPayDetails ? (
+                  <ul className="list">
+                    {pay?.jazzcash && <li><strong>JazzCash:</strong> {pay.jazzcash}</li>}
+                    {pay?.easypaisa && <li><strong>Easypaisa:</strong> {pay.easypaisa}</li>}
+                    {(pay?.bankName || pay?.accountNumber) && (
+                      <li>
+                        <strong>Bank{pay?.bankName ? ` (${pay.bankName})` : ''}:</strong>{' '}
+                        {pay?.accountTitle ? `${pay.accountTitle} — ` : ''}{pay?.accountNumber ?? ''}
+                      </li>
+                    )}
+                  </ul>
+                ) : (
+                  <p className="muted">
+                    The seller has not added payment details yet — please contact them for the JazzCash
+                    or bank details before paying.
+                  </p>
+                )}
+                <label className="block">Payment reference (optional)
+                  <input
+                    value={reference}
+                    onChange={(e) => setReference(e.target.value)}
+                    placeholder="e.g. JazzCash transaction ID"
+                    aria-label="Payment reference"
+                  />
+                </label>
+                <div className="cta-row">
+                  <button
+                    className="btn primary big"
+                    disabled={!hasPayDetails}
+                    onClick={() => {
+                      onConfirmPaid(token, reference.trim());
+                      setDone(true);
+                    }}
+                  >
+                    I Have Paid
+                  </button>
+                </div>
+                <p className="muted small">
+                  Pay the amount above, then tap “I Have Paid”. Your seller verifies the payment before
+                  it is marked as received.
+                </p>
+              </>
+            )}
+            {done && (
+              <p className="ok">
+                Thank you — your payment confirmation was recorded. Your seller will verify it shortly.
+              </p>
+            )}
+            <div className="cta-row">
+              <button className="btn" onClick={onHome}>Back to home</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

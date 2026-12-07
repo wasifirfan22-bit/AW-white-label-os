@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import TestCall from './TestCall';
-import type { Agent, Client, KnowledgeSource } from '../lib/types';
+import type { Agent, CallDoneResult, Client, KnowledgeSource } from '../lib/types';
 import { isRealMode } from '../lib/supabase';
-import { incrementAgentCalls, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
+import { incrementAgentCalls, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
 
 interface Props {
   agentId: string;
@@ -10,7 +10,7 @@ interface Props {
   client: Client | undefined;
   sources: KnowledgeSource[];
   accent: string;
-  onCallDone: (collectedData: Record<string, string>) => void;
+  onCallDone: (result: CallDoneResult) => void;
   onHome: () => void;
 }
 
@@ -44,7 +44,8 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   const realClient = isRealMode ? bundle?.client : client;
   const realSources = isRealMode ? bundle?.sources ?? [] : sources;
 
-  function handleCallDone(data: Record<string, string>) {
+  function handleCallDone(result: CallDoneResult) {
+    const data = result.collected;
     if (isRealMode && bundle) {
       const summary = Object.entries(data).map(([k, v]) => `${k}: ${v}`).join(' · ');
       insertPublicLead({
@@ -64,9 +65,22 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
       incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).then(({ error }) => {
         if (error) console.error('Test-link call count update failed:', error);
       });
+      // Batch 5: persist the call itself (transcript + real duration) so
+      // the seller sees it in Conversations after reload. Anonymous
+      // visitors cannot write the calls table directly — the RPC does it.
+      insertPublicCall({
+        agentId: bundle.agent.id,
+        clientId: bundle.client.id,
+        callerNumber: data.phone || '—',
+        summary: `Lead from test call: ${summary}`,
+        transcript: result.transcript,
+        durationSec: result.durationSec,
+      }).then(({ error }) => {
+        if (error) console.error('Test-link call record failed:', error);
+      });
       return;
     }
-    onCallDone(data);
+    onCallDone(result);
   }
 
   if (isRealMode && loadState === 'loading') {

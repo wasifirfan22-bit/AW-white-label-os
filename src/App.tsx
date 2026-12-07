@@ -5,10 +5,13 @@ import WidgetDemo from './views/WidgetDemo';
 import TestCall from './views/TestCall';
 import TestLinkPage from './views/TestLinkPage';
 import ClientPortal from './views/ClientPortal';
+import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import Pricing from './views/Pricing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
+import { createCallRow, createPaymentLink as createPaymentLinkDb, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
+import { confirmPaymentLink as confirmPaymentLinkDb } from './lib/realData';
 import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
   getSession,
@@ -34,7 +37,7 @@ import {
 } from './lib/realData';
 import { PLATFORM_NAME } from './lib/config';
 import { industryTemplate, suggestGoal } from './lib/industries';
-import type { Agent, AgentStatus, AppState, BusinessType, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage } from './lib/types';
+import type { Agent, AgentStatus, AppState, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage } from './lib/types';
 
 type Screen =
   | { kind: 'landing' }
@@ -46,6 +49,7 @@ type Screen =
   | { kind: 'widget'; clientId: string }
   | { kind: 'call'; clientId: string }
   | { kind: 'portal'; clientId: string }
+  | { kind: 'pay'; token: string }
   | { kind: 'test'; agentId: string };
 
 function screenFromHash(): Screen | null {
@@ -53,6 +57,8 @@ function screenFromHash(): Screen | null {
   if (window.location.hash === '#/owner') return { kind: 'owner' };
   if (window.location.hash === '#/pricing') return { kind: 'pricing' };
   if (window.location.hash === '#/checkout') return { kind: 'checkout' };
+  const pay = window.location.hash.match(/^#\/pay\/(.+)$/);
+  if (pay) return { kind: 'pay', token: decodeURIComponent(pay[1]) };
   const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
   if (!m) return null;
   return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
@@ -575,8 +581,10 @@ export default function App() {
     setState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, monthlyPrice: price } : c)) }));
   }
 
-  function setBrand(name: string, color: string, logoUrl: string) {
-    setState((s) => ({ ...s, brand: { name, accent: color, logoUrl } }));
+  // Pay details are part of the brand: they are shown on the seller's
+  // payment links. Merge, never replace — the old 3-arg call wiped them.
+  function setBrand(name: string, color: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) {
+    setState((s) => ({ ...s, brand: { ...s.brand, name, accent: color, logoUrl, ...pay } }));
   }
 
   function setChats(clientId: string, msgs: ChatMessage[]) {
@@ -645,7 +653,8 @@ export default function App() {
     return true;
   }
 
-  function callDone(clientId: string, agentId: string, collectedData: Record<string, string>) {
+  function callDone(clientId: string, agentId: string, result: CallDoneResult) {
+    const collectedData = result.collected;
     const name = collectedData.name || 'Test Call Visitor';
     const phone = collectedData.phone || '—';
     const summary = Object.entries(collectedData).map(([k, v]) => `${k}: ${v}`).join(' · ');
@@ -654,9 +663,10 @@ export default function App() {
       clientId,
       caller: `${phone} (Test call)`,
       summary: `Test call simulation: booking details collected — ${summary}`,
-      durationSec: 0,
+      durationSec: result.durationSec,
       at: new Date().toLocaleString('en-GB'),
       demo: false,
+      transcript: result.transcript,
     };
     const leadRecord = {
       id: uid(),
@@ -696,6 +706,43 @@ export default function App() {
       );
       setCallSyncError('');
       const agent = effState.agents.find((a) => a.id === agentId);
+      // CALL-COUNT FIX (2026-12-07, live test): the increment must NEVER be
+      // gated on agent.sellerId. Batch 3 put the whole block behind
+      // `if (agent?.sellerId)`, but agentFromRow never set sellerId, so the
+      // RPC was never called — count stayed 0 on screen AND after reload,
+      // with no error anywhere. The RPC checks ownership server-side, so
+      // call it unconditionally. (agentFromRow now sets sellerId too.)
+      incrementAgentCalls(agentId, agent?.callsCount ?? 0).then(({ error, newCount }) => {
+        if (error) {
+          // Say so plainly instead of failing silently (the old code only
+          // console.errored). The dashboard shows the database value on
+          // reload, so a failed save means the count really is 0.
+          console.error('Call count update failed:', error);
+          setCallSyncError(
+            `Call count could not be saved to the database (${error}). Reload the dashboard — if the count is still 0, the call was not saved.`,
+          );
+          return;
+        }
+        // Sync the on-screen count to the database's authoritative value.
+        if (typeof newCount === 'number') {
+          setSellerState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  agents: prev.agents.map((a) =>
+                    a.id === agentId ? { ...a, callsCount: newCount } : a,
+                  ),
+                }
+              : prev,
+          );
+        }
+      });
+      // Persist the call itself (transcript + real duration) so the
+      // Conversations tab shows it after reload. Before this, real-mode
+      // calls were never written to the calls table at all.
+      createCallRow(callRecord, agentId).catch((e) => {
+        console.error('Call record save failed:', e);
+      });
       if (agent?.sellerId) {
         insertPublicLead({
           sellerId: agent.sellerId,
@@ -708,30 +755,6 @@ export default function App() {
           collectedData,
         }).then(({ error }) => {
           if (error) console.error('Lead insert failed:', error);
-        });
-        incrementAgentCalls(agentId, agent.callsCount ?? 0).then(({ error, newCount }) => {
-          if (error) {
-            // The on-screen count above is session-only now — say so plainly
-            // instead of failing silently (the old code only console.errored).
-            console.error('Call count update failed:', error);
-            setCallSyncError(
-              `Call count could not be saved to the database (${error}). The count shown is from this session only — it will reset on reload.`,
-            );
-            return;
-          }
-          // Sync the on-screen count to the database's authoritative value.
-          if (typeof newCount === 'number') {
-            setSellerState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    agents: prev.agents.map((a) =>
-                      a.id === agentId ? { ...a, callsCount: newCount } : a,
-                    ),
-                  }
-                : prev,
-            );
-          }
         });
       }
     }
@@ -813,6 +836,64 @@ export default function App() {
       ...s,
       payments: [...s.payments, { ...pay, id: uid(), demo: false, at: new Date().toISOString().slice(0, 10) }],
     }));
+  }
+
+  // ---- Payment links (Batch 5: the reference system's direct pay link) ----
+  // Seller creates a link for one client → client opens #/pay/<token>, pays
+  // by JazzCash / Easypaisa / bank, taps "I Have Paid" → the link shows as
+  // paid in the seller's Payments tab → seller verifies it. In real mode
+  // Dashboard overrides these with Supabase-backed versions.
+  function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }): PaymentLink {
+    const link: PaymentLink = {
+      ...input,
+      id: uid(),
+      // Unguessable public token — the token IS the link's only protection,
+      // like a test link. No secret is ever in the URL.
+      token: `${uid()}-${uid()}`,
+      sellerId: sellerRow?.id ?? '',
+      status: 'active',
+      createdAt: new Date().toISOString().slice(0, 10),
+      demo: false,
+    };
+    setState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
+    return link;
+  }
+
+  function cancelPaymentLink(id: string) {
+    setState((s) => ({ ...s, paymentLinks: s.paymentLinks.map((l) => (l.id === id ? { ...l, status: 'cancelled' } : l)) }));
+  }
+
+  // A pending manual record is marked paid after the seller checks the
+  // bank / JazzCash reference.
+  function verifyPayment(id: string) {
+    setState((s) => ({ ...s, payments: s.payments.map((p) => (p.id === id ? { ...p, status: 'Paid' } : p)) }));
+  }
+
+  // The seller verifies a payment that arrived through a link: it becomes
+  // a normal Paid payment record; the link stays 'paid' as its receipt.
+  function verifyPaymentLink(link: PaymentLink) {
+    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid' });
+  }
+
+  // Public pay page: the client tapped "I Have Paid". In demo mode this
+  // adds a Pending record for the seller to verify; in real mode the RPC
+  // confirms the link in Supabase and the seller verifies it in Payments.
+  function confirmPaymentLinkPaid(token: string, reference: string) {
+    const link = effState.paymentLinks.find((l) => l.token === token);
+    setState((s) => ({
+      ...s,
+      paymentLinks: s.paymentLinks.map((l) =>
+        l.token === token ? { ...l, status: 'paid', reference: reference || undefined, paidAt: new Date().toISOString().slice(0, 10) } : l,
+      ),
+    }));
+    if (!isRealMode && link) {
+      addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Pending' });
+    }
+    if (isRealMode) {
+      confirmPaymentLinkDb(token, reference).then(({ error }) => {
+        if (error) console.error('Payment link confirm failed:', error);
+      });
+    }
   }
 
   function findClientAgent(clientId: string) {
@@ -1065,6 +1146,17 @@ export default function App() {
 
   // ---- Screen rendering ----
 
+  if (screen.kind === 'pay') {
+    return (
+      <PayPage
+        token={screen.token}
+        state={effState}
+        onConfirmPaid={confirmPaymentLinkPaid}
+        onHome={goHome}
+      />
+    );
+  }
+
   if (screen.kind === 'test') {
     const agent = state.agents.find((a) => a.id === screen.agentId);
     const client = agent ? state.clients.find((c) => c.id === agent.clientId) : undefined;
@@ -1254,6 +1346,10 @@ export default function App() {
       onToggleSource={toggleSource}
       onDeleteSource={deleteSource}
       onAddPayment={addPayment}
+      onCreatePaymentLink={createPaymentLink}
+      onCancelPaymentLink={cancelPaymentLink}
+      onVerifyPayment={verifyPayment}
+      onVerifyPaymentLink={verifyPaymentLink}
       onOpenWidget={(clientId) => setScreen({ kind: 'widget', clientId })}
       onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
       onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}

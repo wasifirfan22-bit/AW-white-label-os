@@ -110,6 +110,10 @@ export function portalLinkFor(clientId: string): string {
   return `${window.location.origin}${window.location.pathname}#/portal/${clientId}`;
 }
 
+export function paymentLinkFor(token: string): string {
+  return `${window.location.origin}${window.location.pathname}#/pay/${token}`;
+}
+
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -133,6 +137,7 @@ function responsivenessLabel(v: number): string {
 export default function AgentStudio(p: Props) {
   const a = p.agent;
   const [studioTab, setStudioTab] = useState<StudioTab>('agent');
+  const [expandedCall, setExpandedCall] = useState<string | null>(null);
   const [name, setName] = useState(a.name);
   const [industry, setIndustry] = useState(a.industry);
   const [agentType, setAgentType] = useState(a.agentType);
@@ -805,7 +810,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'conversations' && (
           <div className="card wide">
             <h2>Conversations</h2>
-            <p className="muted">Chats and test calls for {businessName}. Live call transcripts arrive with Phase 2 telephony.</p>
+            <p className="muted">Chats and test calls for {businessName}. Test-call transcripts are shown below; live call recordings arrive with Phase 2 telephony.</p>
             {p.chats.length === 0 && p.calls.length === 0 && (
               <p className="empty-state">No conversations yet. When visitors chat with the widget or a test call runs, the transcript appears here.</p>
             )}
@@ -819,6 +824,22 @@ export default function AgentStudio(p: Props) {
                         <strong>{c.caller}</strong>
                         <div className="muted">{c.summary}</div>
                         <div className="muted small">{c.at} · {c.durationSec}s · Test call</div>
+                        {c.transcript && c.transcript.length > 0 && (
+                          <>
+                            <button className="btn small" onClick={() => setExpandedCall(expandedCall === c.id ? null : c.id)}>
+                              {expandedCall === c.id ? 'Hide transcript' : 'Show transcript'}
+                            </button>
+                            {expandedCall === c.id && (
+                              <div className="transcript">
+                                {c.transcript.map((t, i) => (
+                                  <div key={i} className={`bubble ${t.who === 'agent' ? 'agent' : 'user'}`}>
+                                    <strong>{t.who === 'agent' ? 'Agent' : 'Caller'}: </strong>{t.text}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -842,13 +863,16 @@ export default function AgentStudio(p: Props) {
           <div className="card wide">
             <h2>Leads ({p.leads.length})</h2>
             <p className="muted">Every lead this agent captured — from the chatbot, test calls, and the public test link.</p>
+            {!p.client?.reviewUrl && (
+              <p className="muted small">Ask leads for a Google review: add the client\u2019s Google review link in Clients → Edit, and the button appears here.</p>
+            )}
             {p.leads.length === 0 ? (
               <p className="empty-state">No leads yet. Leads appear here as soon as a visitor books, orders, or leaves their details with this agent.</p>
             ) : (
               <div className="table-wrap">
                 <table className="table">
                   <thead>
-                    <tr><th>Name</th><th>Phone</th><th>Note</th><th>Collected</th><th>Date</th></tr>
+                    <tr><th>Name</th><th>Phone</th><th>Note</th><th>Collected</th><th>Date</th>{p.client?.reviewUrl ? <th>Review</th> : null}</tr>
                   </thead>
                   <tbody>
                     {[...p.leads].reverse().map((l) => (
@@ -858,6 +882,11 @@ export default function AgentStudio(p: Props) {
                         <td>{l.note}</td>
                         <td>{l.collectedData ? Object.entries(l.collectedData).map(([k, v]) => `${k}: ${v}`).join(' · ') : '—'}</td>
                         <td>{l.at}</td>
+                        {p.client?.reviewUrl && (
+                          <td>
+                            <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}?text=${encodeURIComponent(`Hello ${l.name}, thank you for visiting ${businessName}! If you had a good experience, please leave us a Google review here: ${p.client.reviewUrl}`)}`} target="_blank" rel="noreferrer">Ask for review</a>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -905,6 +934,8 @@ export default function AgentStudio(p: Props) {
               <div className="stat-card"><span className="stat-num">{a.chatsCount}</span><span>Chats</span></div>
               <div className="stat-card"><span className="stat-num">{p.leads.length}</span><span>Leads captured</span></div>
               <div className="stat-card"><span className="stat-num">{contacts.length}</span><span>Contacts</span></div>
+              <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / p.calls.length)}s` : '—'}</span><span>Avg call duration</span></div>
+              <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / 60)} min` : '—'}</span><span>Total talk time</span></div>
             </div>
             <p className="muted small">Detailed analytics — call outcomes, missed-call recovery and per-day trends — arrive with Phase 2 telephony. No estimated numbers are shown here.</p>
           </div>

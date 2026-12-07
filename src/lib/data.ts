@@ -19,9 +19,11 @@ import {
   type BusinessType,
   type Client,
   type DataField,
+  type DemoCall,
   type KnowledgeSource,
   type Lead,
   type PaymentRecord,
+  type PaymentLink,
   type PlatformSettings,
   type Prospect,
   type ProspectStatus,
@@ -111,6 +113,8 @@ interface ClientRow {
   contact_name: string | null;
   contact_email: string | null;
   contact_phone: string | null;
+  // DELTA #6: Google review link the seller shares with the client.
+  review_url: string | null;
   // DELTA #4 client claim: linked Auth user id, null until the client
   // signs in with the contact email.
   user_id: string | null;
@@ -120,6 +124,7 @@ interface ClientRow {
 interface AgentRow {
   id: string;
   client_id: string;
+  seller_id: string;
   name: string;
   greeting: string;
   voice: string;
@@ -223,6 +228,7 @@ function clientFromRow(r: ClientRow): Client {
     contactName: r.contact_name || undefined,
     contactEmail: r.contact_email || undefined,
     contactPhone: r.contact_phone || undefined,
+    reviewUrl: r.review_url || undefined,
     userId: r.user_id ?? null,
     demo: false,
     createdAt: dateOnly(r.created_at),
@@ -266,6 +272,11 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
   return {
     id: r.id,
     clientId: r.client_id,
+    // CALL-COUNT FIX (2026-12-07, live test): this was missing, so
+    // App.callDone's `if (agent?.sellerId)` guard never ran in real mode —
+    // the increment RPC was never called and the count stayed 0 even after
+    // reload. mapAgentRow (public path) already had it.
+    sellerId: r.seller_id,
     name: r.name,
     greeting: r.greeting,
     knowledge,
@@ -366,6 +377,7 @@ export async function createClient(client: Client): Promise<Client> {
       contact_name: client.contactName?.trim() || null,
       contact_email: client.contactEmail?.trim() || null,
       contact_phone: client.contactPhone?.trim() || null,
+      review_url: client.reviewUrl?.trim() || null,
     })
     .select()
     .single();
@@ -395,6 +407,7 @@ export async function updateClient(
   if (patch.contactName !== undefined) row.contact_name = patch.contactName.trim() || null;
   if (patch.contactEmail !== undefined) row.contact_email = patch.contactEmail.trim() || null;
   if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone.trim() || null;
+  if (patch.reviewUrl !== undefined) row.review_url = patch.reviewUrl.trim() || null;
   if (Object.keys(row).length === 0) return;
   const { error } = await sb.from('clients').update(row).eq('id', clientId);
   fail(error);
@@ -626,6 +639,67 @@ export async function listLeads(): Promise<Lead[]> {
 
 // ---------- Support ----------
 
+// ---------- Calls ----------
+// The calls table already had transcript + duration_sec columns, but nothing
+// ever read or wrote them in real mode: loadSellerData returned calls: []
+// and callDone never inserted a row. So a finished test call vanished on
+// reload and the Conversations tab was always empty in real mode.
+
+interface CallRow {
+  id: string;
+  client_id: string;
+  agent_id: string | null;
+  caller_number: string | null;
+  summary: string | null;
+  transcript: unknown;
+  duration_sec: number;
+  created_at: string;
+}
+
+function callFromRow(r: CallRow): DemoCall {
+  const transcript = Array.isArray(r.transcript)
+    ? (r.transcript as Array<{ who: 'agent' | 'caller'; text: string }>).filter(
+        (t) => t && (t.who === 'agent' || t.who === 'caller') && typeof t.text === 'string',
+      )
+    : undefined;
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    caller: r.caller_number ?? '—',
+    summary: r.summary ?? '',
+    durationSec: r.duration_sec ?? 0,
+    at: formatAt(r.created_at),
+    demo: false,
+    transcript,
+  };
+}
+
+export async function listCalls(): Promise<DemoCall[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('calls').select('*').eq('seller_id', sellerId).order('created_at', { ascending: false });
+  fail(error);
+  return (data as CallRow[]).map(callFromRow);
+}
+
+// Persist a finished test call (seller-signed-in path). The transcript and
+// real duration come from the TestCall result — never faked.
+export async function createCallRow(call: DemoCall, agentId: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('calls').insert({
+    seller_id: sellerId,
+    client_id: call.clientId,
+    agent_id: agentId,
+    caller_number: call.caller,
+    summary: call.summary,
+    transcript: call.transcript ?? [],
+    duration_sec: call.durationSec,
+    outcome: 'test_call',
+  });
+  fail(error);
+}
+
 export async function listSupport(): Promise<SupportMessage[]> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
@@ -663,11 +737,16 @@ export async function getBranding(): Promise<Brand> {
   const { data, error } = await sb.from('seller_branding').select('*').eq('seller_id', sellerId).maybeSingle();
   fail(error);
   if (!data) return { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' };
-  const row = data as { brand_name: string; accent_color: string; logo_url: string | null };
+  const row = data as { brand_name: string; accent_color: string; logo_url: string | null; pay_jazzcash: string | null; pay_easypaisa: string | null; pay_bank_name: string | null; pay_account_title: string | null; pay_account_number: string | null };
   return {
     name: row.brand_name || PLATFORM_NAME,
     accent: MONO_SHADES.includes(row.accent_color) ? row.accent_color : '#111111',
     logoUrl: row.logo_url ?? '',
+    payJazzcash: row.pay_jazzcash ?? undefined,
+    payEasypaisa: row.pay_easypaisa ?? undefined,
+    payBankName: row.pay_bank_name ?? undefined,
+    payAccountTitle: row.pay_account_title ?? undefined,
+    payAccountNumber: row.pay_account_number ?? undefined,
   };
 }
 
@@ -679,6 +758,11 @@ export async function saveBranding(brand: Brand): Promise<void> {
     brand_name: brand.name,
     accent_color: brand.accent,
     logo_url: brand.logoUrl || null,
+    pay_jazzcash: brand.payJazzcash || null,
+    pay_easypaisa: brand.payEasypaisa || null,
+    pay_bank_name: brand.payBankName || null,
+    pay_account_title: brand.payAccountTitle || null,
+    pay_account_number: brand.payAccountNumber || null,
     updated_at: new Date().toISOString(),
   });
   fail(error);
@@ -765,6 +849,87 @@ export async function createInvoice(record: PaymentRecord): Promise<void> {
   fail(error);
 }
 
+// ---------- Payment links (seller creates a direct pay link per client) ----------
+
+interface PaymentLinkRow {
+  id: string;
+  token: string;
+  seller_id: string | null;
+  client_id: string | null;
+  label: string;
+  amount_pkr: number;
+  method: string | null;
+  status: string;
+  reference: string | null;
+  paid_at: string | null;
+  created_at: string;
+}
+
+function paymentLinkMethodToUi(m: string | null): PaymentLink['method'] {
+  if (m === 'jazzcash') return 'JazzCash';
+  if (m === 'bank') return 'Bank';
+  if (m === 'cash') return 'Cash';
+  return 'Other';
+}
+
+function paymentLinkMethodToDb(m: PaymentLink['method']): string | null {
+  if (m === 'JazzCash') return 'jazzcash';
+  if (m === 'Bank') return 'bank';
+  if (m === 'Cash') return 'cash';
+  return null;
+}
+
+function paymentLinkRowToUi(r: PaymentLinkRow): PaymentLink {
+  return {
+    id: r.id,
+    token: r.token,
+    sellerId: r.seller_id ?? '',
+    clientId: r.client_id ?? '',
+    label: r.label,
+    amountPkr: r.amount_pkr ?? 0,
+    method: paymentLinkMethodToUi(r.method),
+    status: (['active', 'paid', 'cancelled'].includes(r.status) ? r.status : 'active') as PaymentLink['status'],
+    reference: r.reference ?? undefined,
+    paidAt: r.paid_at ?? undefined,
+    createdAt: dateOnly(r.created_at),
+    demo: false,
+  };
+}
+
+export async function listPaymentLinks(): Promise<PaymentLink[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb.from('payment_links').select('*').eq('seller_id', sellerId).order('created_at', { ascending: false });
+  fail(error);
+  return (data as PaymentLinkRow[]).map(paymentLinkRowToUi);
+}
+
+export async function createPaymentLink(link: PaymentLink): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('payment_links').insert({
+    id: link.id,
+    token: link.token,
+    seller_id: sellerId,
+    client_id: link.clientId || null,
+    label: link.label,
+    amount_pkr: link.amountPkr,
+    method: paymentLinkMethodToDb(link.method),
+    status: 'active',
+  });
+  fail(error);
+}
+
+export async function updatePaymentLink(link: PaymentLink): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('payment_links').update({
+    status: link.status,
+    reference: link.reference ?? null,
+    paid_at: link.paidAt ? new Date(link.paidAt).toISOString() : null,
+  }).eq('id', link.id);
+  fail(error);
+}
+
 export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
@@ -785,7 +950,7 @@ export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
 
 export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {
   await getSellerId();
-  const [clients, agents, knowledgeSources, prospects, leads, support, payments, brand, settings, subscriptions] = await Promise.all([
+  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions] = await Promise.all([
     listClients(),
     listAgents(),
     listSources(),
@@ -793,6 +958,8 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
     listLeads(),
     listSupport(),
     listInvoices(),
+    listPaymentLinks(),
+    listCalls(),
     getBranding(),
     getPlatformSettings(),
     listSubscriptions(),
@@ -810,8 +977,9 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
       knowledgeSources,
       prospects,
       payments,
+      paymentLinks,
       chats: {},
-      calls: [],
+      calls,
       leads,
       support,
     },

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Agent, AgentStatus, AgentType, AppState, BusinessType, Client, KnowledgeSource, PaymentRecord, Prospect, ProspectStatus } from '../lib/types';
+import type { Agent, AgentStatus, AgentType, AppState, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, Prospect, ProspectStatus } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
 import { PLATFORM_NAME } from '../lib/config';
@@ -8,6 +8,7 @@ import {
   createAgent as createAgentRow,
   createClient as createClientRow,
   createInvoice,
+  createPaymentLink as createPaymentLinkRow,
   createProspect as createProspectRow,
   deleteSource as deleteSourceRow,
   loadSellerData,
@@ -18,11 +19,12 @@ import {
   updateAgentStatus,
   updateClient as updateClientRow,
   updateClientPrice,
+  updatePaymentLink as updatePaymentLinkRow,
   updateProspect as updateProspectRow,
   upsertSource,
   type SubscriptionRecord,
 } from '../lib/data';
-import AgentStudio, { copyText, portalLinkFor, testLinkFor } from '../components/AgentStudio';
+import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
 import { portalInviteText, waDigits } from '../lib/clientShare';
 import Dialer from '../components/Dialer';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
@@ -37,7 +39,7 @@ interface Props {
   onSaveAgentFull: (a: Agent) => void;
   onSetAgentStatus: (agentId: string, status: AgentStatus) => void;
   onSetPrice: (clientId: string, price: number) => void;
-  onSetBrand: (name: string, accent: string, logoUrl: string) => void;
+  onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) => void;
   onSupportReply: (clientId: string, text: string) => void;
   onAddProspect: (p: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) => void;
   onUpdateProspect: (id: string, patch: Partial<Prospect>) => void;
@@ -46,6 +48,10 @@ interface Props {
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
   onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => void;
+  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }) => PaymentLink;
+  onCancelPaymentLink: (id: string) => void;
+  onVerifyPayment: (id: string) => void;
+  onVerifyPaymentLink: (link: PaymentLink) => void;
   onOpenWidget: (clientId: string) => void;
   onOpenCall: (clientId: string) => void;
   onOpenPortal: (clientId: string) => void;
@@ -91,6 +97,7 @@ function emptyRealState(): AppState {
     knowledgeSources: [],
     prospects: [],
     payments: [],
+    paymentLinks: [],
     chats: {},
     calls: [],
     leads: [],
@@ -250,9 +257,9 @@ export default function Dashboard(p: Props) {
     enqueue('Client update', async () => { await updateClientRow(clientId, patch); });
   }
 
-  function realSetBrand(name: string, accent: string, logoUrl: string) {
-    setRealState((s) => ({ ...s, brand: { name, accent, logoUrl } }));
-    enqueue('Branding', async () => { await saveBranding({ name, accent, logoUrl }); });
+  function realSetBrand(name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>) {
+    setRealState((s) => ({ ...s, brand: { ...s.brand, name, accent, logoUrl, ...pay } }));
+    enqueue('Branding', async () => { await saveBranding({ name, accent, logoUrl, ...pay }); });
   }
 
   function realSupportReply(clientId: string, text: string) {
@@ -349,6 +356,34 @@ export default function Dashboard(p: Props) {
     enqueue('Payment record', async () => { await createInvoice(record); });
   }
 
+  // ---- Real-mode payment links (Batch 5) ----
+  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }): PaymentLink {
+    const link: PaymentLink = { ...input, id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
+    setRealState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
+    enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
+    return link;
+  }
+
+  function realCancelPaymentLink(id: string) {
+    const link = realState.paymentLinks.find((l) => l.id === id);
+    if (!link) return;
+    const updated: PaymentLink = { ...link, status: 'cancelled' };
+    setRealState((s) => ({ ...s, paymentLinks: s.paymentLinks.map((l) => (l.id === id ? updated : l)) }));
+    enqueue('Payment link', async () => { await updatePaymentLinkRow(updated); });
+  }
+
+  function realVerifyPayment(id: string) {
+    const record = realState.payments.find((x) => x.id === id);
+    setRealState((s) => ({ ...s, payments: s.payments.map((x) => (x.id === id ? { ...x, status: 'Paid' } : x)) }));
+    if (record) enqueue('Payment record', async () => { await createInvoice({ ...record, status: 'Paid' }); });
+  }
+
+  function realVerifyPaymentLink(link: PaymentLink) {
+    const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), demo: false };
+    setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
+    enqueue('Payment record', async () => { await createInvoice(record); });
+  }
+
   const eff: Props = realMode
     ? {
         ...p,
@@ -368,6 +403,10 @@ export default function Dashboard(p: Props) {
         onToggleSource: realToggleSource,
         onDeleteSource: realDeleteSource,
         onAddPayment: realAddPayment,
+        onCreatePaymentLink: realCreatePaymentLink,
+        onCancelPaymentLink: realCancelPaymentLink,
+        onVerifyPayment: realVerifyPayment,
+        onVerifyPaymentLink: realVerifyPaymentLink,
       }
     : p;
 
@@ -682,6 +721,7 @@ function ClientsTab(p: Props) {
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
   const [price, setPrice] = useState('15000');
+  const [reviewUrl, setReviewUrl] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -689,6 +729,7 @@ function ClientsTab(p: Props) {
   function clearForm() {
     setName(''); setContactName(''); setContactEmail(''); setContactPhone('');
     setPhone(''); setCity(''); setPrice('15000'); setType('salon');
+    setReviewUrl('');
     setEditingId(null);
   }
 
@@ -701,6 +742,7 @@ function ClientsTab(p: Props) {
     setPhone(c.phone === '—' ? '' : c.phone);
     setCity(c.city === '—' ? '' : c.city);
     setPrice(String(c.monthlyPrice));
+    setReviewUrl(c.reviewUrl ?? '');
     setEditingId(c.id);
     setMsg('');
     setErr('');
@@ -742,6 +784,7 @@ function ClientsTab(p: Props) {
         contactName: contactName.trim(),
         contactEmail: contactEmail.trim(),
         contactPhone: contactPhone.trim(),
+        reviewUrl: reviewUrl.trim(),
       });
       clearForm();
       setMsg('Client updated.');
@@ -752,6 +795,7 @@ function ClientsTab(p: Props) {
       contactName: contactName.trim() || undefined,
       contactEmail: contactEmail.trim() || undefined,
       contactPhone: contactPhone.trim() || undefined,
+      reviewUrl: reviewUrl.trim() || undefined,
     });
     clearForm();
     setMsg('Client added. Now create their agent from AI Home or AI Agents.');
@@ -779,6 +823,7 @@ function ClientsTab(p: Props) {
           <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="03xx-xxxxxxx" /></label>
           <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="Karachi" /></label>
           <label>Monthly price (Rs.)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
+          <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
         </div>
         <div className="cta-row">
           <button className="btn primary" type="submit">{editingId ? 'Save Changes' : 'Add Client'}</button>
@@ -846,8 +891,14 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
   const link = portalLinkFor(client.id);
   const realMode = dataMode === 'supabase';
   const linked = realMode && Boolean(client.userId);
-  const canSend = Boolean(client.contactEmail);
+  // LIVE-TEST FIX (2026-12-07): both buttons were gated on contactEmail,
+  // so with an empty email NEITHER button showed — only "Copy Portal Link".
+  // WhatsApp only needs a phone number; only Email needs the email. The
+  // email is still required for the client to SIGN IN (the claim matches
+  // on contact_email), and the text below says so when it is missing.
   const waTo = client.contactPhone || client.phone;
+  const canWhatsApp = Boolean(waDigits(waTo));
+  const canEmail = Boolean(client.contactEmail);
   const invite = portalInviteText(client, link);
   return (
     <div className="client-access">
@@ -857,16 +908,18 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
           ? 'Demo mode — the portal opens in this browser.'
           : linked
             ? `Linked — ${client.contactEmail ?? 'client'} can sign in and see their portal.`
-            : canSend
+            : canEmail
               ? 'Not linked yet — send portal access below. The client creates an account with the contact email, then signs in.'
-              : 'Add a contact email first (Edit above) — portal access is sent to that email.'}
+              : canWhatsApp
+                ? 'Not linked yet — send the portal link on WhatsApp below, then add the client\u2019s contact email (Edit above) so they can sign in. The portal claim matches their email.'
+                : 'Add a contact email or WhatsApp number first (Edit above) — the client needs one to receive portal access, and an email to sign in.'}
       </div>
       <div className="row-actions">
         <button className="btn small" onClick={async () => setMsg((await copyText(link)) ? 'Portal link copied.' : 'Copy failed.')}>Copy Portal Link</button>
-        {canSend && (
+        {canWhatsApp && (
           <a className="btn small" href={`https://wa.me/${waDigits(waTo)}?text=${encodeURIComponent(invite)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
         )}
-        {canSend && (
+        {canEmail && (
           <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(invite)}`}>Send by Email</a>
         )}
       </div>
@@ -880,6 +933,13 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
   const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
   const [accent, setAccent] = useState(p.state.brand.accent);
   const [saved, setSaved] = useState('');
+  // Payment details (Batch 5): shown on the seller's payment links so a
+  // client knows where to pay by JazzCash, Easypaisa or bank.
+  const [payJazzcash, setPayJazzcash] = useState(p.state.brand.payJazzcash ?? '');
+  const [payEasypaisa, setPayEasypaisa] = useState(p.state.brand.payEasypaisa ?? '');
+  const [payBankName, setPayBankName] = useState(p.state.brand.payBankName ?? '');
+  const [payAccountTitle, setPayAccountTitle] = useState(p.state.brand.payAccountTitle ?? '');
+  const [payAccountNumber, setPayAccountNumber] = useState(p.state.brand.payAccountNumber ?? '');
 
   return (
     <div className="card wide">
@@ -902,10 +962,29 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string }) {
           <input type="color" value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour" />
         </label>
       </div>
+      <h3>Payment details — shown on your payment links</h3>
+      <p className="muted">Clients pay to these details when they open your payment link. Leave a field empty to hide it.</p>
+      <div className="form-grid">
+        <label>JazzCash number
+          <input value={payJazzcash} onChange={(e) => setPayJazzcash(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="JazzCash number" />
+        </label>
+        <label>Easypaisa number
+          <input value={payEasypaisa} onChange={(e) => setPayEasypaisa(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="Easypaisa number" />
+        </label>
+        <label>Bank name
+          <input value={payBankName} onChange={(e) => setPayBankName(e.target.value)} placeholder="e.g. Meezan Bank" aria-label="Bank name" />
+        </label>
+        <label>Account title
+          <input value={payAccountTitle} onChange={(e) => setPayAccountTitle(e.target.value)} placeholder="Account holder name" aria-label="Account title" />
+        </label>
+        <label>Account number / IBAN
+          <input value={payAccountNumber} onChange={(e) => setPayAccountNumber(e.target.value)} placeholder="PKxx…" aria-label="Account number" />
+        </label>
+      </div>
       <div className="cta-row">
         <button
           className="btn primary"
-          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim()); setSaved('Settings saved.'); }}
+          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }); setSaved('Settings saved.'); }}
         >
           Save Settings
         </button>
@@ -1405,6 +1484,12 @@ function PaymentsTab(p: Props) {
   const [method, setMethod] = useState<PaymentRecord['method']>('JazzCash');
   const [status, setStatus] = useState<PaymentRecord['status']>('Paid');
   const [msg, setMsg] = useState('');
+  // Payment-link creator state (Batch 5).
+  const [linkClientId, setLinkClientId] = useState(p.state.clients[0]?.id ?? '');
+  const [linkLabel, setLinkLabel] = useState('');
+  const [linkAmount, setLinkAmount] = useState('15000');
+  const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>('JazzCash');
+  const [linkMsg, setLinkMsg] = useState('');
 
   const totalPaid = p.state.payments.filter((x) => x.status === 'Paid').reduce((n, x) => n + x.amount, 0);
 
@@ -1445,6 +1530,72 @@ function PaymentsTab(p: Props) {
         {msg && <p className="ok">{msg}</p>}
       </form>
 
+      <form
+        className="card wide"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!linkLabel.trim()) { setLinkMsg('A label is required, e.g. "December monthly".'); return; }
+          if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
+          const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), method: linkMethod });
+          setLinkLabel('');
+          setLinkMsg(`Payment link created — copy it below and send it to the client. Link: ${paymentLinkFor(link.token)}`);
+        }}
+      >
+        <h2>Payment links — send a pay link to a client</h2>
+        <p className="muted">The client opens the link, pays by JazzCash, Easypaisa or bank using your payment details (Settings tab), and taps “I Have Paid”. You verify the payment below before it counts as received. Card payments arrive with a gateway in Phase 2.</p>
+        <div className="form-grid">
+          <label>Client
+            <select value={linkClientId} onChange={(e) => setLinkClientId(e.target.value)}>
+              {p.state.clients.map((c) => <option key={c.id} value={c.id}>{c.businessName}</option>)}
+            </select>
+          </label>
+          <label>Label<input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
+          <label>Amount (Rs.)<input type="number" min="1" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
+          <label>Method
+            <select value={linkMethod} onChange={(e) => setLinkMethod(e.target.value as PaymentLink['method'])}>
+              <option value="JazzCash">JazzCash</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="Other">Other</option>
+            </select>
+          </label>
+        </div>
+        <button className="btn primary" type="submit">Create Payment Link</button>
+        {linkMsg && <p className="ok">{linkMsg}</p>}
+      </form>
+
+      <div className="card wide">
+        <h2>Payment links ({p.state.paymentLinks.length})</h2>
+        {p.state.paymentLinks.length === 0 && <p className="muted">No payment links yet.</p>}
+        <ul className="list">
+          {[...p.state.paymentLinks].reverse().map((link) => {
+            const client = p.state.clients.find((c) => c.id === link.clientId);
+            const url = paymentLinkFor(link.token);
+            const alreadyVerified = p.state.payments.some((x) => x.label === `${link.label} (payment link)` && x.status === 'Paid');
+            return (
+              <li key={link.id} className="client-row">
+                <div className="client-main">
+                  <strong>Rs. {link.amountPkr.toLocaleString()}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
+                  <div className="muted">{client?.businessName ?? '—'} · {link.method} · {link.createdAt}{link.reference ? ` · Ref: ${link.reference}` : ''}</div>
+                </div>
+                <div className="row-actions">
+                  <button className="btn small" onClick={async () => setLinkMsg((await copyText(url)) ? 'Payment link copied.' : 'Copy failed.')}>Copy Link</button>
+                  {client && (client.contactPhone || client.phone) && (
+                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — Rs. ${link.amountPkr.toLocaleString()}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                  )}
+                  {client?.contactEmail && (
+                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — Rs. ${link.amountPkr.toLocaleString()}: ${url}`)}`}>Send by Email</a>
+                  )}
+                  {link.status === 'paid' && !alreadyVerified && (
+                    <button className="btn small" onClick={() => { p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
+                  )}
+                  {link.status === 'active' && (
+                    <button className="btn small" onClick={() => p.onCancelPaymentLink(link.id)}>Cancel</button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
       <div className="card wide">
         <h2>Payment records ({p.state.payments.length}) — Paid total: Rs. {totalPaid.toLocaleString()}</h2>
         <ul className="list">
@@ -1456,6 +1607,11 @@ function PaymentsTab(p: Props) {
                   <strong>Rs. {pay.amount.toLocaleString()}</strong> — {pay.label} <span className="tag">{pay.status}</span> {pay.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {pay.method} · {pay.at}</div>
                 </div>
+                {pay.status === 'Pending' && (
+                  <div className="row-actions">
+                    <button className="btn small" onClick={() => p.onVerifyPayment(pay.id)}>Verify — mark Paid</button>
+                  </div>
+                )}
               </li>
             );
           })}
@@ -1502,6 +1658,39 @@ function VideosTab() {
     'Setting Up Voice and Data Fields',
     'Adding the Widget to a Client Website',
   ];
+  // Playbook: written step-by-step guides for the same flows, so a seller
+  // is never blocked waiting for the videos (Phase 2).
+  const guides: Array<{ title: string; steps: string[] }> = [
+    {
+      title: 'Your first agent in 5 minutes',
+      steps: [
+        'Open AI Home and pick the client\u2019s industry.',
+        'Type the business name and website — the builder reads the site and suggests the agent\u2019s goal.',
+        'Answer the 3 questions (what the agent should do, what to collect, how it should sound).',
+        'Press Create Agent & Chatbot, then Publish in the Studio.',
+        'Press Test call, speak to the agent, and check the lead it saved.',
+      ],
+    },
+    {
+      title: 'Send a demo and close',
+      steps: [
+        'In Prospects, add the business (name, industry, contact).',
+        'Press Create demo — a test link is built for that business.',
+        'Send the link on WhatsApp or email from the Prospects row.',
+        'When the prospect replies, open the call and walk through the demo live.',
+        'Add them as a Client, set the monthly price, and send the payment link.',
+      ],
+    },
+    {
+      title: 'Connect the agent to a client website',
+      steps: [
+        'Open the agent in the Studio → Connect tab.',
+        'Copy the embed snippet and paste it before </body> on the client\u2019s website.',
+        'The chat widget appears on the site and answers from the business knowledge.',
+        'Full widget script arrives in Phase 2 — for now the test link is the working demo.',
+      ],
+    },
+  ];
   return (
     <div className="card wide">
       <h2>Help Videos</h2>
@@ -1514,6 +1703,15 @@ function VideosTab() {
           </li>
         ))}
       </ul>
+      <h3>Playbook — step-by-step guides</h3>
+      {guides.map((g) => (
+        <div key={g.title}>
+          <h4>{g.title}</h4>
+          <ol className="list">
+            {g.steps.map((s) => <li key={s}>{s}</li>)}
+          </ol>
+        </div>
+      ))}
     </div>
   );
 }

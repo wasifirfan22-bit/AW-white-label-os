@@ -374,6 +374,89 @@ export async function incrementAgentCalls(
   return { error: error ? error.message : null, newCount: error ? null : currentCount + 1 };
 }
 
+// Persist a finished public test call (anonymous visitor, no sign-in).
+// The calls table is authenticated-only under RLS, so this goes through the
+// insert_public_call RPC (DELTA #6), which validates the agent is active
+// and inserts the row server-side — the visitor never writes the table.
+export async function insertPublicCall(args: {
+  agentId: string;
+  clientId: string;
+  callerNumber: string;
+  summary: string;
+  transcript: Array<{ who: 'agent' | 'caller'; text: string }>;
+  durationSec: number;
+}): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.rpc('insert_public_call', {
+    p_agent_id: args.agentId,
+    p_client_id: args.clientId,
+    p_caller_number: args.callerNumber,
+    p_summary: args.summary,
+    p_transcript: args.transcript,
+    p_duration_sec: args.durationSec,
+  });
+  return { error: error ? error.message : null };
+}
+
+// ---- Public payment links (pay page, no sign-in) ----
+
+export interface PublicPaymentLink {
+  token: string;
+  label: string;
+  amountPkr: number;
+  method: string;
+  status: string;
+  businessName: string;
+  payJazzcash: string | null;
+  payEasypaisa: string | null;
+  payBankName: string | null;
+  payAccountTitle: string | null;
+  payAccountNumber: string | null;
+}
+
+// Reads one payment link by its public token through a SECURITY DEFINER
+// function (DELTA #5) — anonymous visitors never read the table directly.
+export async function getPaymentLink(
+  token: string,
+): Promise<{ link: PublicPaymentLink | null; error: string | null }> {
+  if (!supabase) return { link: null, error: 'Real mode is not configured.' };
+  const { data, error } = await supabase.rpc('get_payment_link', { p_token: token });
+  if (error) return { link: null, error: error.message };
+  const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
+  if (!row) return { link: null, error: null };
+  return {
+    link: {
+      token: String(row.token ?? token),
+      label: String(row.label ?? ''),
+      amountPkr: Number(row.amount_pkr ?? 0),
+      method: String(row.method ?? ''),
+      status: String(row.status ?? ''),
+      businessName: String(row.business_name ?? ''),
+      payJazzcash: (row.pay_jazzcash as string | null) ?? null,
+      payEasypaisa: (row.pay_easypaisa as string | null) ?? null,
+      payBankName: (row.pay_bank_name as string | null) ?? null,
+      payAccountTitle: (row.pay_account_title as string | null) ?? null,
+      payAccountNumber: (row.pay_account_number as string | null) ?? null,
+    },
+    error: null,
+  };
+}
+
+// The client confirms they paid (with a reference). The link becomes 'paid';
+// the seller still verifies it in the Payments tab before it counts as a
+// verified payment — the same verify step as manual payment records.
+export async function confirmPaymentLink(
+  token: string,
+  reference: string,
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.' };
+  const { error } = await supabase.rpc('confirm_payment_link', {
+    p_token: token,
+    p_reference: reference,
+  });
+  return { error: error ? error.message : null };
+}
+
 // ---- Client portal (signed-in client) ----
 
 export interface PortalCall {

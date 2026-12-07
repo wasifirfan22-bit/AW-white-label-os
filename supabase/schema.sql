@@ -797,3 +797,135 @@ end;
 $$;
 revoke execute on function public.claim_client_profile() from public, anon;
 grant execute on function public.claim_client_profile() to authenticated;
+
+-- ============ DELTA 2026-12-07 #5 (Batch 5: payment links + seller pay details) ============
+-- Gap found in the 100% parity audit: the reference system lets a seller
+-- create a direct payment link for a client (amount + client, send by
+-- WhatsApp/email, client pays, dashboard shows paid). We only had manual
+-- payment records. Payment links are backed by this table; the public pay
+-- page (#/pay/<token>) reads one link through get_payment_link (SECURITY
+-- DEFINER) and confirms payment through confirm_payment_link — anonymous
+-- visitors never read the table directly. The client pays by JazzCash /
+-- Easypaisa / bank using the seller's details (seller_branding columns
+-- below, set in the seller Settings tab); the seller still verifies the
+-- payment in the Payments tab before it counts as verified, same as manual
+-- records. A card gateway (Stripe for UK/US clients) plugs in here in
+-- Phase 2. Idempotent. Run after DELTA #4.
+create table if not exists public.payment_links (
+  id uuid primary key default gen_random_uuid(),
+  token text not null unique,
+  seller_id uuid references public.sellers (id) on delete cascade,
+  client_id uuid references public.clients (id) on delete cascade,
+  label text not null,
+  amount_pkr int not null check (amount_pkr > 0),
+  method text check (method in ('jazzcash', 'bank', 'cash', 'card')),
+  status text not null default 'active' check (status in ('active', 'paid', 'cancelled')),
+  reference text,
+  paid_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.payment_links enable row level security;
+
+drop policy if exists payment_links_seller on public.payment_links;
+create policy payment_links_seller on public.payment_links
+  for all to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin())
+  with check (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+drop policy if exists payment_links_client_read on public.payment_links;
+create policy payment_links_client_read on public.payment_links
+  for select to authenticated
+  using (client_id = public.my_client_id());
+
+revoke all on public.payment_links from anon;
+grant select, insert, update, delete on public.payment_links to authenticated;
+
+-- Seller's receiving details, shown on their payment links.
+alter table public.seller_branding add column if not exists pay_jazzcash text;
+alter table public.seller_branding add column if not exists pay_easypaisa text;
+alter table public.seller_branding add column if not exists pay_bank_name text;
+alter table public.seller_branding add column if not exists pay_account_title text;
+alter table public.seller_branding add column if not exists pay_account_number text;
+
+-- Public read of ONE link by token (pay page). Returns the business name and
+-- the seller's receiving details so the client knows where to pay.
+create or replace function public.get_payment_link(p_token text)
+returns table (
+  token text, label text, amount_pkr int, method text, status text,
+  business_name text, pay_jazzcash text, pay_easypaisa text,
+  pay_bank_name text, pay_account_title text, pay_account_number text
+)
+language plpgsql security definer set search_path = public
+as $$
+begin
+  return query
+  select l.token, l.label, l.amount_pkr, l.method, l.status,
+         coalesce(c.business_name, 'Your seller'),
+         b.pay_jazzcash, b.pay_easypaisa, b.pay_bank_name,
+         b.pay_account_title, b.pay_account_number
+    from public.payment_links l
+    left join public.clients c on c.id = l.client_id
+    left join public.seller_branding b on b.seller_id = l.seller_id
+   where l.token = p_token;
+end;
+$$;
+revoke execute on function public.get_payment_link(text) from public;
+grant execute on function public.get_payment_link(text) to anon, authenticated;
+
+-- Public confirm: the client says they paid (with a reference). Only an
+-- active link can be confirmed, and only once.
+create or replace function public.confirm_payment_link(p_token text, p_reference text)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  update public.payment_links
+     set status = 'paid', reference = nullif(btrim(p_reference), ''), paid_at = now()
+   where token = p_token and status = 'active'
+  returning id into v_id;
+  return v_id is not null;
+end;
+$$;
+revoke execute on function public.confirm_payment_link(text, text) from public;
+grant execute on function public.confirm_payment_link(text, text) to anon, authenticated;
+
+-- ============ DELTA 2026-12-07 #6 (Batch 5: public test-call insert + review link) ============
+-- (a) The calls table is authenticated-only under RLS, so an anonymous
+-- visitor on a public test link could never persist their call — the
+-- Conversations tab stayed empty for test-link calls. This RPC validates
+-- the agent is active and belongs to the client, then inserts the call
+-- server-side (transcript + real duration, never faked). The seller's own
+-- test calls use createCallRow (authenticated insert) instead.
+-- (b) review_url on clients: the Google review link the seller shares with
+-- a client (Leads tab "Ask for review"). Local-only before this delta.
+create or replace function public.insert_public_call(
+  p_agent_id uuid,
+  p_client_id uuid,
+  p_caller_number text,
+  p_summary text,
+  p_transcript jsonb,
+  p_duration_sec int
+)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_seller_id uuid;
+begin
+  select seller_id into v_seller_id from public.agents
+   where id = p_agent_id and status = 'active' and client_id = p_client_id;
+  if v_seller_id is null then
+    return false;
+  end if;
+  insert into public.calls (seller_id, client_id, agent_id, caller_number, summary, transcript, duration_sec, outcome)
+  values (v_seller_id, p_client_id, p_agent_id, nullif(btrim(p_caller_number), ''), p_summary, coalesce(p_transcript, '[]'::jsonb), greatest(p_duration_sec, 0), 'test_call');
+  return true;
+end;
+$$;
+revoke execute on function public.insert_public_call(uuid, uuid, text, text, jsonb, int) from public;
+grant execute on function public.insert_public_call(uuid, uuid, text, text, jsonb, int) to anon, authenticated;
+
+alter table public.clients add column if not exists review_url text;

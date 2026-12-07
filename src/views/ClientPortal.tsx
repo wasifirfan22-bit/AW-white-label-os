@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Agent, AppState, Client, DemoCall } from '../lib/types';
 import type { PortalCall, PortalSubscription } from '../lib/realData';
-import { testLinkFor } from '../components/AgentStudio';
+import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
 
 interface Props {
   client: Client;
@@ -122,6 +122,26 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           </p>
         ) : (
           <p className="muted">No subscription record yet — your seller manages billing. Ask them in Support below if you need an invoice.</p>
+        )}
+        {state.paymentLinks.filter((l) => l.clientId === client.id).length > 0 && (
+          <>
+            <h3>Payment links from your seller</h3>
+            <ul className="list">
+              {state.paymentLinks.filter((l) => l.clientId === client.id).map((l) => (
+                <li key={l.id} className="client-row">
+                  <div className="client-main">
+                    <strong>Rs. {l.amountPkr.toLocaleString('en-PK')}</strong> — {l.label} <span className="tag">{l.status}</span>
+                    <div className="muted">{l.method} · {l.createdAt}</div>
+                  </div>
+                  {l.status === 'active' && (
+                    <div className="row-actions">
+                      <a className="btn small" href={paymentLinkFor(l.token)} target="_blank" rel="noreferrer">Pay now</a>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </div>
 

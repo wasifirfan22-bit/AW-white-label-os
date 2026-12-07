@@ -7,7 +7,7 @@ import {
   isBookingIntent,
   validateField,
 } from '../lib/chatbot';
-import type { Agent, Client, DataField, KnowledgeSource } from '../lib/types';
+import type { Agent, CallDoneResult, Client, DataField, KnowledgeSource } from '../lib/types';
 
 interface Props {
   client: Client;
@@ -15,7 +15,7 @@ interface Props {
   sources: KnowledgeSource[];
   accent: string;
   onClose: () => void;
-  onCallDone?: (collectedData: Record<string, string>) => void;
+  onCallDone?: (result: CallDoneResult) => void;
   closeLabel?: string;
 }
 
@@ -91,6 +91,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   const recognitionRef = useRef<RecognitionLike | null>(null);
   const collectingRef = useRef<Collecting | null>(null);
   const collectedRef = useRef<Record<string, string>>({});
+  const turnsRef = useRef<Turn[]>([]);
   const doneRef = useRef(false);
 
   useEffect(() => {
@@ -167,7 +168,8 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   }
 
   function pushTurn(who: Turn['who'], text: string) {
-    setTurns((prev) => [...prev, { who, text }]);
+    turnsRef.current = [...turnsRef.current, { who, text }];
+    setTurns(turnsRef.current);
   }
 
   // Say one agent line (text + voice), then open the mic for the reply.
@@ -317,7 +319,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   function finishCall() {
     if (doneRef.current) return;
     doneRef.current = true;
-    onCallDone?.(collectedRef.current);
+    onCallDone?.({ collected: collectedRef.current, transcript: turnsRef.current, durationSec: seconds });
   }
 
   function end() {
