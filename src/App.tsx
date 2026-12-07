@@ -140,6 +140,9 @@ export default function App() {
   const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
   const [portalBundle, setPortalBundle] = useState<PortalBundle | null>(null);
   const [toggleError, setToggleError] = useState('');
+  // Last test-call database sync failure, if any — shown on the dashboard
+  // so a failed count save is visible instead of silently lost.
+  const [callSyncError, setCallSyncError] = useState('');
 
   useEffect(() => saveState(state), [state]);
   useEffect(() => {
@@ -621,37 +624,52 @@ export default function App() {
     const name = collectedData.name || 'Test Call Visitor';
     const phone = collectedData.phone || '—';
     const summary = Object.entries(collectedData).map(([k, v]) => `${k}: ${v}`).join(' · ');
+    const callRecord = {
+      id: uid(),
+      clientId,
+      caller: `${phone} (Test call)`,
+      summary: `Test call simulation: booking details collected — ${summary}`,
+      durationSec: 0,
+      at: new Date().toLocaleString('en-GB'),
+      demo: false,
+    };
+    const leadRecord = {
+      id: uid(),
+      clientId,
+      agentId,
+      name,
+      phone,
+      note: `Lead from test call: ${summary}`,
+      collectedData,
+      at: new Date().toLocaleString('en-GB'),
+      demo: false,
+    };
     setState((s) => ({
       ...s,
       agents: s.agents.map((a) => (a.id === agentId ? { ...a, callsCount: a.callsCount + 1 } : a)),
-      calls: [
-        ...s.calls,
-        {
-          id: uid(),
-          clientId,
-          caller: `${phone} (Test call)`,
-          summary: `Test call simulation: booking details collected — ${summary}`,
-          durationSec: 0,
-          at: new Date().toLocaleString('en-GB'),
-          demo: false,
-        },
-      ],
-      leads: [
-        ...s.leads,
-        {
-          id: uid(),
-          clientId,
-          agentId,
-          name,
-          phone,
-          note: `Lead from test call: ${summary}`,
-          collectedData,
-          at: new Date().toLocaleString('en-GB'),
-          demo: false,
-        },
-      ],
+      calls: [...s.calls, callRecord],
+      leads: [...s.leads, leadRecord],
     }));
+    // Batch 3 fix: in real mode the dashboard reads sellerState (the
+    // Supabase snapshot reported up by Dashboard), NOT App-level state.
+    // The old code only bumped App-level state, so the on-screen count
+    // could never move in real mode even when the database write worked.
+    // Bump the real-mode state too, immediately, so the count moves on
+    // screen the moment a test call ends.
     if (isRealMode) {
+      setSellerState((prev) =>
+        prev
+          ? {
+              ...prev,
+              agents: prev.agents.map((a) =>
+                a.id === agentId ? { ...a, callsCount: a.callsCount + 1 } : a,
+              ),
+              calls: [...prev.calls, callRecord],
+              leads: [...prev.leads, leadRecord],
+            }
+          : prev,
+      );
+      setCallSyncError('');
       const agent = effState.agents.find((a) => a.id === agentId);
       if (agent?.sellerId) {
         insertPublicLead({
@@ -666,8 +684,29 @@ export default function App() {
         }).then(({ error }) => {
           if (error) console.error('Lead insert failed:', error);
         });
-        incrementAgentCalls(agentId, agent.callsCount ?? 0).then(({ error }) => {
-          if (error) console.error('Call count update failed:', error);
+        incrementAgentCalls(agentId, agent.callsCount ?? 0).then(({ error, newCount }) => {
+          if (error) {
+            // The on-screen count above is session-only now — say so plainly
+            // instead of failing silently (the old code only console.errored).
+            console.error('Call count update failed:', error);
+            setCallSyncError(
+              `Call count could not be saved to the database (${error}). The count shown is from this session only — it will reset on reload.`,
+            );
+            return;
+          }
+          // Sync the on-screen count to the database's authoritative value.
+          if (typeof newCount === 'number') {
+            setSellerState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    agents: prev.agents.map((a) =>
+                      a.id === agentId ? { ...a, callsCount: newCount } : a,
+                    ),
+                  }
+                : prev,
+            );
+          }
         });
       }
     }
@@ -1147,6 +1186,7 @@ export default function App() {
       onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}
       onOpenLanding={() => setScreen({ kind: 'landing' })}
       onRealState={setSellerState}
+      callSyncError={callSyncError || undefined}
       onLogout={isRealMode ? handleSignOut : () => setScreen({ kind: 'landing' })}
     />
   );

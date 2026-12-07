@@ -500,13 +500,13 @@ export default function LandingDemoAgent({
         const code = event?.error ?? '';
         if (code === 'aborted' || code === 'no-speech') return;
         if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicError('Microphone is blocked — allow mic access for this site, then tap the mic again.');
+          setMicError(`Microphone is blocked — allow mic access for this site, then tap the mic again. (error: ${code})`);
         } else if (code === 'audio-capture') {
-          setMicError('No microphone was found on this device.');
+          setMicError(`No microphone was found on this device. (error: ${code})`);
         } else if (code === 'network') {
-          setMicError('Voice input is unavailable right now — check your connection and tap the mic again.');
+          setMicError(`Voice input is unavailable right now — check your connection and tap the mic again. (error: ${code})`);
         } else {
-          setMicError('Voice input could not start — tap the mic again.');
+          setMicError(`Voice input could not start — tap the mic again. (error: ${code || 'unknown'})`);
         }
       };
       rec.onend = () => setListening(false);
@@ -516,7 +516,7 @@ export default function LandingDemoAgent({
       rec.start();
     } catch {
       setListening(false);
-      setMicError('Microphone could not be started — allow mic access for this site and tap the mic again.');
+      setMicError('Microphone could not be started — allow mic access for this site and tap the mic again. (error: start-failed)');
     }
   }
 

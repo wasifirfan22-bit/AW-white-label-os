@@ -1,6 +1,6 @@
 # AW White Label Hub — Phase 1 + 1.1 + 1.2 MVP
 
-White-label AI agents resale platform (Afaq / AI Can Handle model, platform AW Tech ka apna).
+White-label AI agents resale platform (AW Tech ka apna platform).
 Wasif platform owner hai: sellers ko yearly platform account bechta hai, sellers aage
 businesses (salon, clinic, restaurant, gym...) ko AI calling agents aur website chatbots bechte hain.
 
@@ -33,7 +33,7 @@ npm run preview    # build ko local par dekhna
 
 Demo data par "Demo" tag laga hai. Koi fake price, fake testimonial ya fake "live call" claim nahi hai.
 
-## Phase 1.1 (reference video se — AI Can Handle dashboard walkthrough)
+## Phase 1.1 (reference video se — dashboard walkthrough)
 
 Video (`video_concept_notes.md` goal files mein) ke dashboard screens hamari build mein jod diye gaye hain:
 
@@ -67,14 +67,14 @@ Wasif ne kaha interface bhara hua aur zyada text wala hai — Phase 1.2 mein:
 | Security pass | Schema audit: anon ko sirf `platform_settings` SELECT; 17/17 tables par RLS; helper functions par PUBLIC/anon execute band; code mein koi service-role/secret key nahi; `.env.example` mein sirf URL + anon key. Policy syntax theek ki gayi (CREATE POLICY command list nahi leta): `sellers_admin_write` → insert/update/delete alag policies, `support_client` → select + insert alag, har policy se pehle DROP POLICY IF EXISTS |
 | Dashboards | Dohraya hua helper text kam kiya; koi feature nahi hataya |
 
-## Phase 1.3 (English UI + AI Home + real auth/data + Afaq design + payments)
+## Phase 1.3 (English UI + AI Home + real auth/data + cinematic design + payments)
 
 Wasif ke feedback aur live test ke baad — Phase 1.3 mein:
 
 | Cheez | Phase 1.3 ki halat |
 |---|---|
-| UI language | **Professional English** poori product UI mein (AI Can Handle jaisi). Roman Urdu sirf keyword aliases mein bachta hai (chatbot matching), UI strings mein nahi |
-| Landing | Afaq-style cinematic hero: top bar (logo, Sound toggle, "Sign in", "Get Started" pill), "SELL AI AGENTS." / "under your own brand." headline, glowing orb + Ava greeting ("Hi, I'm Ava."), orb click se working demo chat panel khulta hai, 3 white cards hero ke neeche edge par (centre "Become a Seller" → checkout). Koi footer nahi, koi scroll-clutter nahi; mobile par stack hota hai, clipping nahi |
+| UI language | **Professional English** poori product UI mein. Roman Urdu sirf keyword aliases mein bachta hai (chatbot matching), UI strings mein nahi |
+| Landing | Cinematic hero: top bar (logo, Sound toggle, "Sign in", "Get Started" pill), "SELL AI AGENTS." / "under your own brand." headline, glowing orb + Ava greeting ("Hi, I'm Ava."), orb click se working demo chat panel khulta hai, 3 white cards hero ke neeche edge par (centre "Become a Seller" → checkout). Koi footer nahi, koi scroll-clutter nahi; mobile par stack hota hai, clipping nahi |
 | Ambience + voice | Soft ambient pad (WebAudio, in-browser, default OFF) + Sound toggle; Ava English voice mein jawab deti hai (speechSynthesis, English voice); mic button (SpeechRecognition, English) jahan browser support kare |
 | Pricing view | `#/pricing`: sticky white header, centred headline, ek wide split card (fee left, 12-item checklist right), BYOK + phone $5/mo / domain $1/mo infra cards, CTA band + footer |
 | Checkout | `#/checkout`: split-screen 2-step funnel — Step 1 order summary + promo row + name/email/phone (invalid email par Continue band), Step 2 payment methods (Bank/JazzCash/Easypaisa, Copy buttons) + receipt upload + Submit. Confirmation screen: payment verification ke liye receive hua, approval ke baad usi email se sign up/sign in |
@@ -112,7 +112,7 @@ hai: sirf wahi user owner data dekh/badla sakta hai jiski row `platform_admins` 
 **Platform Owner dashboard → Platform Settings** (owner route `#/owner` se khulta hai).
 Wahan seller yearly fee, founding/discount fee + label, phone price aur domain price edit hota hai.
 Landing page ki price seedha usi setting se aati hai — edit karte hi landing badal jati hai.
-Seed fee PKR 69,900 hai (Afaq ke 99,900 se kam); final fee Wasif apne hisaab se rakhega.
+Seed fee PKR 69,900 hai; final fee Wasif apne hisaab se rakhega.
 
 ## Wasif ke AI Studio steps (ek dafa)
 
@@ -141,7 +141,7 @@ Seed fee PKR 69,900 hai (Afaq ke 99,900 se kam); final fee Wasif apne hisaab se 
 - Usage metering (minutes/chats per client), call recordings + transcripts portal mein
 - Client subscriptions + payments (pehle manual JazzCash/bank, phir gateway)
 - Custom domain per seller, client self-signup seller ki landing page se
-- Demo-from-website: Afaq-style "website URL dein, 30 second mein auto demo chatbot" — website fetching + LLM chahiye; Phase 1 ka landing demo agent tayyar knowledge + business demo modes se chalta hai, URL auto-build abhi NAHI chalta (landing par ye saaf likha hai)
+- Demo-from-website: "website URL dein, 30 second mein auto demo chatbot" — website fetching + LLM chahiye; Phase 1 ka landing demo agent tayyar knowledge + business demo modes se chalta hai, URL auto-build abhi NAHI chalta (landing par ye saaf likha hai)
 - API keys encrypted server-side storage (browser mein kabhi nahi)
 
 ## Phase 3 (scale)
@@ -153,7 +153,7 @@ Seed fee PKR 69,900 hai (Afaq ke 99,900 se kam); final fee Wasif apne hisaab se 
 - Seller training/playbook content + community
 - Urdu/English multi-language voices, WhatsApp agent channel (hamari edge)
 
-## Afaq gap checklist
+## Feature gap checklist
 
-Har Afaq feature ka hisaab `afaq_gap_checklist.md` (goal files) mein hai —
+Har feature ka hisaab `gap_checklist.md` (goal files) mein hai —
 jo cheez Phase 1 mein nahi, wo Phase 2/3 ki list mein likhi hai, gayab nahi.

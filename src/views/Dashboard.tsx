@@ -53,6 +53,9 @@ interface Props {
   // Real mode: report the Supabase workspace up to App so App-rendered
   // screens (test call, widget demo) resolve the same clients/agents.
   onRealState?: (s: AppState) => void;
+  // Last test-call database sync failure, if any (App sets this when the
+  // call-count save fails) — shown under the KPI cards, never silent.
+  callSyncError?: string;
   dataMode: string;
   sellerName?: string;
   sellerEmail?: string;
@@ -595,6 +598,9 @@ export default function Dashboard(p: Props) {
                         <div className="card kpi"><span className="kpi-num">{chatTotal}</span><span>Chats</span></div>
                         <div className="card kpi"><span className="kpi-num">{callTotal}</span><span>Test calls</span></div>
                       </div>
+                      {p.callSyncError && (
+                        <p className="voice-error" role="alert">{p.callSyncError}</p>
+                      )}
                       <div className="card wide">
                         <h2>Your Platform Plan</h2>
                         <p className="big-num">

@@ -234,13 +234,13 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
         }
         setListening(false);
         if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicErrorMsg('Microphone is blocked — allow mic access for this site, then tap “Try mic again”.');
+          setMicErrorMsg(`Microphone is blocked — allow mic access for this site, then tap “Try mic again”. (error: ${code})`);
         } else if (code === 'audio-capture') {
-          setMicErrorMsg('No microphone was found on this device.');
+          setMicErrorMsg(`No microphone was found on this device. (error: ${code})`);
         } else if (code === 'network') {
-          setMicErrorMsg('Voice input is unavailable right now — check your connection and tap “Try mic again”.');
+          setMicErrorMsg(`Voice input is unavailable right now — check your connection and tap “Try mic again”. (error: ${code})`);
         } else {
-          setMicErrorMsg('Voice input could not start — tap “Try mic again”.');
+          setMicErrorMsg(`Voice input could not start — tap “Try mic again”. (error: ${code || 'unknown'})`);
         }
       };
       rec.onend = () => {
@@ -260,7 +260,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       rec.start();
     } catch {
       setListening(false);
-      setMicErrorMsg('Microphone could not be started — allow mic access for this site and tap “Try mic again”.');
+      setMicErrorMsg('Microphone could not be started — allow mic access for this site and tap “Try mic again”. (error: start-failed)');
     }
   }
 

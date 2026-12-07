@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import TestCall from './TestCall';
 import type { Agent, Client, KnowledgeSource } from '../lib/types';
 import { isRealMode } from '../lib/supabase';
-import { insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
+import { incrementAgentCalls, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
 
 interface Props {
   agentId: string;
@@ -58,6 +58,11 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         collectedData: data,
       }).then(({ error }) => {
         if (error) console.error('Test lead insert failed:', error);
+      });
+      // Batch 3 fix: the old code returned here without ever incrementing
+      // the agent's call count, so test-link calls never counted.
+      incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).then(({ error }) => {
+        if (error) console.error('Test-link call count update failed:', error);
       });
       return;
     }

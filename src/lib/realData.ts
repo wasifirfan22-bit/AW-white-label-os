@@ -344,10 +344,33 @@ export async function insertPublicLead(args: {
 
 // Test-call bookkeeping: bump the agent's call counter so the dashboard
 // reflects test calls made from the call screen.
-export async function incrementAgentCalls(agentId: string, currentCount: number): Promise<{ error: string | null }> {
-  if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('agents').update({ calls_count: currentCount + 1 }).eq('id', agentId);
-  return { error: error ? error.message : null };
+//
+// Batch 3 fix: the old client-side read-then-write
+// (update calls_count = <count read into the page> + 1) silently failed
+// whenever the seller's update was denied, and two overlapping calls could
+// overwrite each other. The server-side RPC increments atomically and only
+// for the agent's owning seller (or the platform admin). Until the DELTA #3f
+// SQL has been run on the live database the RPC does not exist yet, so the
+// direct update is kept as a fallback — it uses the same ownership RLS
+// policy, so it succeeds exactly when the seller owns the agent.
+export async function incrementAgentCalls(
+  agentId: string,
+  currentCount: number,
+): Promise<{ error: string | null; newCount: number | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.', newCount: null };
+  const { data, error: rpcError } = await supabase.rpc('increment_agent_calls', {
+    p_agent_id: agentId,
+  });
+  if (!rpcError) {
+    return { error: null, newCount: typeof data === 'number' ? data : null };
+  }
+  // RPC missing (DELTA #3f not run yet) or another server error — fall back
+  // to the direct update instead of losing the count entirely.
+  const { error } = await supabase
+    .from('agents')
+    .update({ calls_count: currentCount + 1 })
+    .eq('id', agentId);
+  return { error: error ? error.message : null, newCount: error ? null : currentCount + 1 };
 }
 
 // ---- Client portal (signed-in client) ----

@@ -726,3 +726,32 @@ alter table public.clients add column if not exists contact_phone text;
 -- DELTA #3e: WhatsApp notify tracking (one-tap wa.me flow; automatic sending
 -- needs WhatsApp Business/Meta Cloud API + approved template = Phase 2).
 alter table public.payment_requests add column if not exists whatsapp_notified_at timestamptz;
+
+-- DELTA #3f: atomic test-call counter (Fix batch 3, 2026-12-06).
+-- The old client-side read-then-write (update calls_count = <page count> + 1)
+-- silently failed whenever the seller's update was denied, and two calls
+-- ending at once could overwrite each other. This RPC increments
+-- server-side in one statement, only for the agent's owning seller (or the
+-- platform admin), and returns the new count so the UI can sync to the
+-- database value. Idempotent. Run after DELTA #3e. Until it is run, the app
+-- falls back to the direct update (same ownership RLS), so nothing breaks.
+create or replace function public.increment_agent_calls(p_agent_id uuid)
+returns int
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_count int;
+begin
+  update public.agents
+     set calls_count = calls_count + 1
+   where id = p_agent_id
+     and (seller_id = public.my_seller_id() or public.is_platform_admin())
+  returning calls_count into v_count;
+  if v_count is null then
+    raise exception 'agent not found or not owned by caller';
+  end if;
+  return v_count;
+end;
+$$;
+revoke execute on function public.increment_agent_calls(uuid) from public;
+grant execute on function public.increment_agent_calls(uuid) to authenticated;

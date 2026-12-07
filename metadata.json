@@ -1,6 +1,1 @@
-{
-  "name": "AW White Label Hub",
-  "description": "White-label reseller platform to package, brand, and deploy AI calling agents and website chatbots for local businesses.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
+{"description":"White-label reseller platform to package, brand, and deploy AI calling agents and website chatbots for local businesses.","majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"],"name":"AW White Label Hub","requestFramePermissions":["microphone"]}
