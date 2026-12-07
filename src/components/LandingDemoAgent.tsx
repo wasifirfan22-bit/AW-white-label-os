@@ -18,6 +18,11 @@ interface Props {
   // voice mode (voice on + listening). Consumed once via onAutoTalkDone.
   autoTalk?: boolean;
   onAutoTalkDone?: () => void;
+  // Orb mic toggle (landing hero image): each increment of this counter
+  // toggles the mic WITHOUT opening the side panel. Mic state is reported
+  // back via onListeningChange so the orb can show listening state.
+  talkToggleRequest?: number;
+  onListeningChange?: (listening: boolean) => void;
 }
 
 const GREETING = `Hi, I'm Ava — the ${PLATFORM_NAME} demo agent. I can explain how to become a seller, what the yearly fee is, and what your agents can do for clients. Pick a question below or type your own.`;
@@ -189,6 +194,8 @@ export default function LandingDemoAgent({
   onSpeakingChange,
   autoTalk = false,
   onAutoTalkDone,
+  talkToggleRequest = 0,
+  onListeningChange,
 }: Props) {
   const [mode, setMode] = useState<Mode>('platform');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -209,6 +216,22 @@ export default function LandingDemoAgent({
   const recognitionRef = useRef<RecognitionLike | null>(null);
   const spokenCountRef = useRef(0);
   const prevSoundRef = useRef(soundOn);
+  // Orb mic-toggle bookkeeping: mirrors `listening` for use inside the
+  // toggle effect, and marks a voice session started from the hero orb
+  // (panel stays closed) so the panel-close cleanup below does not kill it.
+  const listeningRef = useRef(false);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const orbVoiceRef = useRef(false);
+  const cancelSpeechRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    listeningRef.current = listening;
+    onListeningChange?.(listening);
+  }, [listening, onListeningChange]);
 
   const business = mode === 'platform' ? PLATFORM_NAME : BUSINESS_DEMOS[mode].business;
   // Voice-only on the landing panel: the greeting invites a tap on the mic.
@@ -219,6 +242,10 @@ export default function LandingDemoAgent({
     setSpeaking(false);
     onSpeakingChange?.(false);
   }, [onSpeakingChange]);
+
+  // Keep a ref so the orb-toggle effect can silence Ava when the mic
+  // is toggled off.
+  cancelSpeechRef.current = cancelSpeech;
 
   const speak = useCallback((text: string) => {
     if (!soundOn) return;
@@ -310,10 +337,14 @@ export default function LandingDemoAgent({
   }, []);
 
   // Closing the panel (or unmounting) stops voice in and out; text state is kept.
+  // Exception: an orb voice session (hero image tap, panel never opened)
+  // keeps talking with the panel closed — only a panel session is stopped here.
   useEffect(() => {
     if (!open) {
-      stopListening();
-      cancelSpeech();
+      if (!orbVoiceRef.current) {
+        stopListening();
+        cancelSpeech();
+      }
     }
   }, [open, stopListening, cancelSpeech]);
 
@@ -542,6 +573,26 @@ export default function LandingDemoAgent({
 
   const talkToAvaRef = useRef(talkToAva);
   talkToAvaRef.current = talkToAva;
+
+  // Hero orb mic toggle: each tap on Ava's image toggles the mic WITHOUT
+  // opening the side panel. Mic ON: greet (spoken via the messages effect)
+  // then listen, exactly like the panel's Talk to Ava. Mic OFF: stop
+  // listening and silence Ava. No panel is opened by this path.
+  const talkToggleSeenRef = useRef(0);
+  useEffect(() => {
+    if (!talkToggleRequest || talkToggleRequest === talkToggleSeenRef.current) return;
+    talkToggleSeenRef.current = talkToggleRequest;
+    const wasListening = listeningRef.current;
+    // Only mark an orb voice session when the mic can actually start;
+    // otherwise the panel-close cleanup must stay able to stop voice.
+    orbVoiceRef.current = !wasListening && getRecognitionCtor() !== null;
+    if (!wasListening && messagesRef.current.length === 0) {
+      setMessages([{ role: 'agent', text: greetingText, at: new Date().toISOString() }]);
+    }
+    talkToAvaRef.current();
+    if (wasListening) cancelSpeechRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [talkToggleRequest]);
 
   // Orb / "Start talking" tap (a real user gesture): open already talking.
   // The greeting is spoken automatically when voice is on — the messages

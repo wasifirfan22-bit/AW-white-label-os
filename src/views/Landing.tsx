@@ -58,6 +58,11 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   const [autoTalk, setAutoTalk] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [agentSpeaking, setAgentSpeaking] = useState(false);
+  // Hero orb mic toggle: tapping Ava's image toggles the mic directly —
+  // the side panel does NOT open on this click. Each tap bumps the
+  // request counter; the demo agent reports mic state back.
+  const [orbListening, setOrbListening] = useState(false);
+  const [orbTalkRequest, setOrbTalkRequest] = useState(0);
   const soundRef = useRef(false);
   const padRef = useRef<PadNodes | null>(null);
 
@@ -239,12 +244,14 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             </h1>
           </div>
 
-          <div className={`cine-agent${agentSpeaking ? ' is-speaking' : ''}`}>
+          <div className={`cine-agent${agentSpeaking ? ' is-speaking' : ''}${orbListening ? ' is-listening' : ''}`}>
             <button
               type="button"
-              className="cine-orb-btn"
-              onClick={openPanelTalk}
-              aria-label="Talk to Ava, the demo agent"
+              className={`cine-orb-btn${orbListening ? ' listening' : ''}`}
+              onClick={() => setOrbTalkRequest((r) => r + 1)}
+              aria-pressed={orbListening}
+              aria-label={orbListening ? 'Stop listening to Ava — tap to turn the mic off' : 'Talk to Ava — tap the mic on, tap again to turn it off'}
+              title={orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — mic on/off'}
             >
               <span className="cine-orb" aria-hidden="true">
                 <span className="cine-orb-ring r2" />
@@ -255,7 +262,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             <button type="button" className="cine-greet-btn" onClick={openPanelTalk}>
               <span className="cine-greet-1">Hi, I&rsquo;m Ava.</span>
               <span className="cine-greet-2">Talk to me — I&rsquo;ll show you how it works.</span>
-              <span className="cine-greet-hint">Tap to talk — mic or chat</span>
+              <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — or tap here to chat'}</span>
             </button>
           </div>
         </div>
@@ -318,6 +325,8 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             onSpeakingChange={duckPad}
             autoTalk={autoTalk}
             onAutoTalkDone={() => setAutoTalk(false)}
+            talkToggleRequest={orbTalkRequest}
+            onListeningChange={setOrbListening}
           />
         </div>
       </div>

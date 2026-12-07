@@ -450,6 +450,10 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 }
 .cine-agent.is-speaking .cine-orb-core { animation-duration: 1.6s; }
 .cine-agent.is-speaking .cine-orb-ring { animation-duration: 1.6s; }
+/* Hero orb mic toggle: while the mic is on, the orb shows it is listening. */
+.cine-orb-btn.listening { outline: 2px solid #fff; outline-offset: 6px; }
+.cine-orb-btn.listening .cine-orb-core { animation-duration: 1.2s; }
+.cine-orb-btn.listening .cine-orb-ring { animation-duration: 1.2s; }
 @keyframes cine-orb-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045); } }
 @keyframes cine-orb-ring { 0%, 100% { transform: scale(1); opacity: .8; } 50% { transform: scale(1.06); opacity: .45; } }
 
