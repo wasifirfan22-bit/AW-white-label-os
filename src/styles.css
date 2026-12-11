@@ -1223,3 +1223,19 @@ input, select, textarea { border-radius: 12px; }
    without scrolling (was pushed to the bottom by space-between). */
 .checkout-brand { justify-content: flex-start; }
 .checkout-brand-bottom { margin-top: auto; margin-bottom: auto; padding: 48px 0; }
+
+/* Checkout heading fix 2026-12-11: grid row height = tall form column,
+   panel stretches past the viewport, so margin:auto centred the heading
+   below the fold. Heading now sits in the upper viewport area and sticks
+   while the form scrolls; overflow:hidden removed (it breaks sticky). */
+.checkout-page { overflow: visible; }
+.checkout-brand { border-radius: 18px 0 0 18px; }
+.checkout-brand-bottom {
+  position: sticky; top: 34vh;
+  margin-top: clamp(40px, 10vh, 110px); margin-bottom: 0;
+  padding: 0;
+}
+@media (max-width: 920px) {
+  .checkout-brand { border-radius: 18px 18px 0 0; }
+  .checkout-brand-bottom { position: static; margin-top: 8px; }
+}
