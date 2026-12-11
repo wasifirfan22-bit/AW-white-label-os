@@ -55,6 +55,40 @@ function SparkleIcon() {
   );
 }
 
+
+function AgentHeadVisual() {
+  // Own CSS/SVG focal visual: AI head silhouette with a glowing visor and
+  // plus marks. No external image.
+  const plus = [
+    [18, 30], [82, 22], [90, 48], [12, 58], [70, 12], [28, 14], [94, 74], [8, 82],
+  ] as const;
+  return (
+    <svg className="cine-head" viewBox="0 0 200 240" aria-hidden="true">
+      <defs>
+        <linearGradient id="aw-head" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#dbe7f5" />
+          <stop offset="55%" stopColor="#8fb0d4" />
+          <stop offset="100%" stopColor="#4d6f96" />
+        </linearGradient>
+        <linearGradient id="aw-visor" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#7dd3fc" />
+          <stop offset="55%" stopColor="#e0f2fe" />
+          <stop offset="100%" stopColor="#38bdf8" />
+        </linearGradient>
+      </defs>
+      {plus.map(([x, y], i) => (
+        <path key={i} d={`M${x} ${y - 4}v8M${x - 4} ${y}h8`} stroke="rgba(255,255,255,.75)" strokeWidth="1.6" strokeLinecap="round" />
+      ))}
+      <ellipse cx="100" cy="105" rx="58" ry="74" fill="url(#aw-head)" opacity="0.95" />
+      <path d="M42 105c0-48 26-82 58-82s58 34 58 82c0 40-24 74-58 74S42 145 42 105Z" fill="none" stroke="rgba(255,255,255,.5)" strokeWidth="1.5" />
+      <rect x="52" y="88" width="96" height="26" rx="13" fill="#0b1c30" />
+      <rect x="58" y="94" width="84" height="14" rx="7" fill="url(#aw-visor)" />
+      <path d="M78 150c7 6 15 9 22 9s15-3 22-9" fill="none" stroke="rgba(11,28,48,.55)" strokeWidth="3" strokeLinecap="round" />
+      <path d="M62 196c10-14 24-21 38-21s28 7 38 21l10 34H52Z" fill="rgba(219,231,245,.85)" />
+    </svg>
+  );
+}
+
 export default function Landing({ onSellerLogin, settings, onPlatformLead, onGetStarted, onPricing, signedIn = false, onDashboard }: Props) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [autoTalk, setAutoTalk] = useState(false);
@@ -259,13 +293,14 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
 
         <div className="cine-main">
           <div className="cine-copy">
-            <p className="cine-eyebrow">AW White Label Hub</p>
+            <p className="cine-eyebrow">AW Tech Solutions</p>
             <h1 className="cine-h">
-              <span className="cine-h-bold">AI AGENTS.</span>
-              <span className="cine-h-light">Your brand.</span>
+              <span className="cine-h-bold">SELL AI</span>
+              <span className="cine-h-light">AGENTS.</span>
             </h1>
           </div>
 
+          <AgentHeadVisual />
           <div className={`cine-agent${agentSpeaking ? ' is-speaking' : ''}${orbListening ? ' is-listening' : ''}`}>
             <button
               type="button"
@@ -295,19 +330,19 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
 
       <section className="cine-cards" aria-label="Get started options">
         <article className="cine-card">
-          <p className="cine-card-eyebrow">Live Demo</p>
-          <h2>Talk to the demo agent</h2>
-          <p>Ask Ava about fees, setup, selling.</p>
-          <button type="button" className="cine-link" onClick={openPanelTalk}>
-            Start talking <span aria-hidden="true">→</span>
+          <p className="cine-card-eyebrow">Your brand. Your business.</p>
+          <h2>Run agents under your name.</h2>
+          <p>Your dashboard, your clients, your prices — powered by AW.</p>
+          <button type="button" className="cine-link" onClick={goPricing}>
+            Learn more <span aria-hidden="true">→</span>
           </button>
         </article>
 
         <article className="cine-card cine-card-centre">
           <span className="cine-badge" aria-hidden="true"><SparkleIcon /></span>
           <h2>
-            Become a seller.
-            <span className="dim">Your brand. Your clients.</span>
+            Start selling agents
+            <span className="dim">under your own brand.</span>
           </h2>
           <p>
             <span className="cine-fee-line">
@@ -321,12 +356,12 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
         </article>
 
         <article className="cine-card">
-          <p className="cine-card-eyebrow">Pricing</p>
-          <h2>One simple price</h2>
-          <p>One yearly fee. Unlimited agents and clients.</p>
-          <button type="button" className="cine-link" onClick={goPricing}>
-            See pricing <span aria-hidden="true">→</span>
-          </button>
+          <p className="cine-card-eyebrow">Seller community</p>
+          <h2>Grow with other sellers.</h2>
+          <p>Questions, setup help and selling ideas — talk to us directly.</p>
+          <a className="cine-link" href={WA} target="_blank" rel="noreferrer">
+            Join the conversation <span aria-hidden="true">→</span>
+          </a>
         </article>
       </section>
 

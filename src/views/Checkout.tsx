@@ -263,7 +263,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
           <strong>{PLATFORM_NAME}</strong>
         </button>
         <div className="checkout-brand-bottom">
-          <h1>Start selling AI agents today.</h1>
+          <h1>Build your AI agent business.</h1>
           <p>Your brand. Your clients. One yearly plan.</p>
         </div>
       </aside>
@@ -274,12 +274,12 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         )}
         {step === 1 && (
           <>
-            <p className="co-step">Step 1 of 2</p>
-            <h2 className="co-title">Your details</h2>
+            <p className="co-step">Step 1 of 2 · Account setup</p>
+            <h2 className="co-title">Start your seller account</h2>
 
             <div className="co-summary" aria-label="Order summary">
               <div className="co-summary-row">
-                <span>Annual Plan Fee</span>
+                <span>Annual plan</span>
                 {appliedPromo ? (
                   <span>
                     <s>PKR {baseFee.toLocaleString()}</s>{' '}
@@ -296,7 +296,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
                 </div>
               )}
               <div className="co-summary-row co-summary-total">
-                <span>Total due today</span>
+                <span>Total to pay</span>
                 <strong>PKR {total.toLocaleString()}</strong>
               </div>
               <p className="muted small">Billed annually. One payment for a full year.</p>
@@ -365,7 +365,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
               disabled={!step1Valid}
               onClick={() => { setSubmitError(''); setSubmitNotice(''); setStep(2); }}
             >
-              Continue
+              Continue to payment
             </button>
             {!step1Valid && <p className="muted small">Fill in your name, a valid email and phone number, and tick the box to continue.</p>}
             {helpLine}

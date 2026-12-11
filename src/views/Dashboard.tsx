@@ -360,6 +360,7 @@ export default function Dashboard(p: Props) {
       'Healthcare & Medical': 'clinic',
       'Food & Beverage': 'restaurant',
       'Fitness & Wellness': 'gym',
+      'Salon & Beauty': 'salon',
     };
     const existing = realState.clients.find((c) => c.businessName.toLowerCase() === prospect.businessName.toLowerCase());
     const client: Client = existing ?? {
@@ -507,6 +508,7 @@ export default function Dashboard(p: Props) {
       'Healthcare & Medical': 'clinic',
       'Food & Beverage': 'restaurant',
       'Fitness & Wellness': 'gym',
+      'Salon & Beauty': 'salon',
     };
     const clientId = existing
       ? existing.id

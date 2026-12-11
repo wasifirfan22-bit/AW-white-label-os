@@ -141,6 +141,16 @@ export const INDUSTRIES: IndustryTemplate[] = [
     ],
   },
   {
+    name: 'Salon & Beauty',
+    voiceGoal: 'Answer calls about services, prices and timings. Book appointments and collect customer name, phone, service requested and preferred date/time.',
+    chatbotGoal: 'Answer service and price questions on the website, book appointments, and collect customer name, phone, service requested and preferred date/time.',
+    knowledge: [
+      'Q: What are your prices charges rates? A: Prices depend on the service; our team will confirm the exact price for your booking.',
+      'Q: What are your timings hours opening times? A: We are open from 11 am to 9 pm.',
+      'Q: How can I book an appointment booking? A: Please share your name, phone number, service and preferred time, and we will confirm.',
+    ],
+  },
+  {
     name: 'Other',
     voiceGoal: 'Answer calls politely, share basic business information, book appointments or take orders, and collect name and phone for follow-up.',
     chatbotGoal: 'Answer common questions, and collect name, phone and notes so the team can follow up.',
