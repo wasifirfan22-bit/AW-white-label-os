@@ -191,3 +191,67 @@ export async function askGemini(
   const answer = await askGeminiDetailed(question, knowledge, businessName, opts);
   return answer ? answer.text : null;
 }
+
+/** Connection state for the UI status dot — presence/format only, never the key. */
+export function geminiConnectionStatus(): 'ready' | 'missing-key' | 'invalid-key' {
+  const key = getPlatformGeminiKey();
+  if (!key) return 'missing-key';
+  if (!isGeminiApiKey(key)) return 'invalid-key';
+  return 'ready';
+}
+
+/**
+ * AI Home assistant: a general seller question (not a business-visitor
+ * question), answered by Gemini Flash with the seller's own context.
+ * Returns null when no usable key / call fails — caller shows a visible
+ * offline fallback, never a silent keyword answer dressed as AI.
+ */
+export async function askSellerAssistant(
+  question: string,
+  context: { sellerName: string; brandName: string; agentCount: number; clientCount: number; leadCount: number },
+  history: ChatTurn[] = [],
+): Promise<GeminiAnswer | null> {
+  const key = getPlatformGeminiKey();
+  if (!key || !isGeminiApiKey(key)) {
+    console.info('[Gemini] AI Home: no usable API key — offline answer will be shown');
+    return null;
+  }
+  const model = DEFAULT_GEMINI_MODEL;
+  const system = [
+    `You are Ava, the AI assistant inside ${context.brandName}, a white-label platform where sellers build and resell AI call agents and chatbots to businesses.`,
+    `You are helping the seller ${context.sellerName}. Their workspace right now: ${context.agentCount} agents, ${context.clientCount} clients, ${context.leadCount} leads.`,
+    'Answer their question directly and practically in professional English, short (2-5 sentences or a short list). Help with: building agents, finding clients, outreach emails, pricing their service, demos, and using this dashboard.',
+    'Dashboard facts you may use: AI Home builds agents from a chat prompt or the chips; typing "find me 10 emails of salons in Karachi" searches their prospects list and Write email drafts an outreach email; agents are edited in Agent Studio tabs; clients get a portal link and a signup link; payment links are created in Payments; bookings appear in Calendar.',
+    'Never invent features, prices, phone numbers or results. If you do not know, say so plainly. Never mention API keys or how you work.',
+  ].join('\n');
+  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
+  for (const turn of history.slice(-6)) {
+    const text = (turn.text ?? '').trim();
+    if (text) contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
+  }
+  contents.push({ role: 'user', parts: [{ text: `${system}\n\nSeller question: ${question}` }] });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents, generationConfig: { temperature: 0.4, maxOutputTokens: 500 } }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.warn('[Gemini] AI Home request failed with status', res.status);
+      return null;
+    }
+    const data = (await res.json()) as GeminiResponse;
+    const text = (data.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').trim();
+    if (!text) return null;
+    console.info('[Gemini] AI Home answer received');
+    return { text, model };
+  } catch {
+    console.warn('[Gemini] AI Home request error');
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}

@@ -9,6 +9,7 @@ import {
   type GuidedDraft,
 } from '../lib/drafts';
 import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
+import { askSellerAssistant, geminiConnectionStatus, type ChatTurn } from '../lib/gemini';
 
 export interface GuidedAgentInput {
   businessName: string;
@@ -530,10 +531,17 @@ export function FinderResults(p: FinderBlockProps) {
 
 // ---- AI Home shell ----
 
+interface AskMessage {
+  role: 'user' | 'agent';
+  text: string;
+  source?: 'ai' | 'offline';
+}
+
 interface ChatRecord {
   id: string;
   title: string;
-  kind: 'build' | 'finder';
+  kind: 'build' | 'finder' | 'ask';
+  messages?: AskMessage[];
   prompt: string;
   results?: FinderResult[];
   requested?: number;
@@ -587,6 +595,8 @@ export default function AIHome(p: AIHomeProps) {
   const [chatKey, setChatKey] = useState(0);
   const [listening, setListening] = useState(false);
   const [micHint, setMicHint] = useState('');
+  const [asking, setAsking] = useState(false);
+  const aiStatus = geminiConnectionStatus();
   const recogRef = useRef<{ stop: () => void } | null>(null);
 
   const active = chats.find((c) => c.id === activeId) ?? null;
@@ -625,12 +635,57 @@ export default function AIHome(p: AIHomeProps) {
     setPrompt('');
   }
 
+  function isBuildIntent(text: string): boolean {
+    return /\b(build|create|make|setup|set up|new agent)\b/i.test(text)
+      && /\b(agent|chatbot|call|bot|assistant)\b/i.test(text);
+  }
+
+  async function startAsk(text: string) {
+    const existing = active?.kind === 'ask' ? active : null;
+    const id = existing?.id ?? uid();
+    const history: ChatTurn[] = (existing?.messages ?? []).map((m) => ({ role: m.role, text: m.text }));
+    const withUser: AskMessage[] = [...(existing?.messages ?? []), { role: 'user', text }];
+    if (existing) {
+      setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: withUser } : c)));
+    } else {
+      setChats((cs) => [{
+        id,
+        title: text.length > 34 ? `${text.slice(0, 34)}…` : text,
+        kind: 'ask',
+        prompt: text,
+        messages: withUser,
+      }, ...cs]);
+      setActiveId(id);
+    }
+    setPrompt('');
+    setAsking(true);
+    const ai = await askSellerAssistant(text, {
+      sellerName: p.sellerName,
+      brandName: p.brandName,
+      agentCount: p.agentCount,
+      clientCount: p.clientCount,
+      leadCount: p.leadCount,
+    }, history);
+    const reply: AskMessage = ai
+      ? { role: 'agent', text: ai.text, source: 'ai' }
+      : {
+          role: 'agent',
+          source: 'offline',
+          text: aiStatus === 'ready'
+            ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of salons in Karachi" to search your prospects and draft an outreach email.'
+            : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of salons in Karachi" to search your prospects and draft an outreach email.',
+        };
+    setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...withUser, reply] } : c)));
+    setAsking(false);
+  }
+
   function submitPrompt(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text) return;
+    if (!text || asking) return;
     if (parseFinderQuery(text)) startFinder(text);
-    else startBuild(detectType(text), text);
+    else if (isBuildIntent(text)) startBuild(detectType(text), text);
+    else void startAsk(text);
   }
 
   function newChat() {
@@ -696,7 +751,7 @@ export default function AIHome(p: AIHomeProps) {
           <img src="/logo.svg" alt="" className="logo" />
           <strong>{p.brandName}</strong>
         </div>
-        <button className="btn primary" onClick={newChat}>+ New Chat</button>
+        <button className="ai-new-chat" onClick={newChat}>+ New Chat</button>
         <div className="ai-home-today">TODAY</div>
         <ul className="ai-history">
           {chats.map((c) => (
@@ -712,19 +767,42 @@ export default function AIHome(p: AIHomeProps) {
           ))}
           {chats.length === 0 && <li className="muted small">No chats yet — start one below.</li>}
         </ul>
+        <div className="ai-seller-pill">
+          <span className="ai-seller-avatar" aria-hidden="true">{firstName.charAt(0).toUpperCase()}</span>
+          <span className="ai-seller-meta">
+            <strong>{p.sellerName}</strong>
+            <span>{p.brandName}</span>
+          </span>
+        </div>
       </aside>
 
       <div className="ai-home-main">
         <div className="ai-home-top">
-          <span />
-          <button className="btn small ghost" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
+          <span className={`ai-status ${aiStatus === 'ready' ? 'on' : 'off'}`} title={aiStatus === 'ready' ? 'Gemini AI is connected' : 'AI key is not connected in this build'}>
+            <span className="ai-status-dot" aria-hidden="true" />
+            {aiStatus === 'ready' ? 'AI connected' : 'AI not connected'}
+          </span>
+          <button className="btn small ghost ai-advanced-btn" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
         </div>
 
         {!active ? (
           <>
-            <h1 className="ai-greet">Hey, {firstName}</h1>
-            <p className="ai-sub">What would you like to work on today?</p>
+            <div className="ai-hero">
+              <div className={`ai-orb ${listening ? 'listening' : ''}`} aria-hidden="true">
+                <span className="ai-orb-ring r1" />
+                <span className="ai-orb-ring r2" />
+                <span className="ai-orb-core" />
+              </div>
+              <h1 className="ai-greet">Hey, {firstName}</h1>
+              <p className="ai-sub">I&apos;m Ava, your AI assistant. Build an agent, find clients, or ask me anything.</p>
+            </div>
             <form className="ai-input-bar" onSubmit={submitPrompt}>
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Ask anything… or type: Find me 10 emails of salons in Karachi"
+                aria-label="Ask Ava, describe the agent you want to build, or ask for leads"
+              />
               <button
                 type="button"
                 className={`ai-mic ${listening ? 'listening' : ''}`}
@@ -737,19 +815,14 @@ export default function AIHome(p: AIHomeProps) {
                   <path d="M5 10a7 7 0 0 0 14 0M12 17v4" />
                 </svg>
               </button>
-              <input
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Type a message… e.g. Find me 10 emails of salons in Houston"
-                aria-label="Describe the agent you want to build, or ask for leads"
-              />
-              <button type="submit" className="ai-send" aria-label="Send">
+              <button type="submit" className="ai-send" aria-label="Send" disabled={asking}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5 12h14M13 6l6 6-6 6" />
                 </svg>
               </button>
             </form>
-            {micHint && <p className="muted small">{micHint}</p>}
+            {micHint && <p className="ai-mic-hint" role="alert">{micHint}</p>}
+            {listening && <p className="ai-mic-hint">Listening… speak now, tap the mic again to stop.</p>}
             <div className="ai-chips" role="group" aria-label="Build options">
               {BUILD_CHIPS.map((c) => (
                 <button key={c.type} className="ai-chip" onClick={() => startBuild(c.type, c.label)}>
@@ -766,6 +839,52 @@ export default function AIHome(p: AIHomeProps) {
                 </button>
               ))}
             </div>
+          </>
+        ) : active.kind === 'ask' ? (
+          <>
+            <div className="transcript ai-ask-transcript">
+              {(active.messages ?? []).map((m, i) => (
+                <div key={i} className={`bubble ${m.role}`}>
+                  {m.text}
+                  {m.role === 'agent' && m.source && (
+                    <span className={`ai-source ${m.source}`}>
+                      {m.source === 'ai' ? 'AI answer · Gemini' : 'Offline answer — AI not connected'}
+                    </span>
+                  )}
+                </div>
+              ))}
+              {asking && (
+                <div className="bubble agent ai-typing" aria-live="polite">
+                  <span /><span /><span />
+                </div>
+              )}
+            </div>
+            <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Ask a follow-up…"
+                aria-label="Ask a follow-up"
+              />
+              <button
+                type="button"
+                className={`ai-mic ${listening ? 'listening' : ''}`}
+                onClick={toggleMic}
+                aria-label="Speak your request"
+                title="Speak your request"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0M12 17v4" />
+                </svg>
+              </button>
+              <button type="submit" className="ai-send" aria-label="Send" disabled={asking}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </button>
+            </form>
+            {micHint && <p className="ai-mic-hint" role="alert">{micHint}</p>}
           </>
         ) : active.kind === 'finder' ? (
           <>
