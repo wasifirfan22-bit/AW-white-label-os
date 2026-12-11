@@ -261,8 +261,8 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <div className="cine-copy">
             <p className="cine-eyebrow">AW White Label Hub</p>
             <h1 className="cine-h">
-              <span className="cine-h-bold">SELL AI AGENTS.</span>
-              <span className="cine-h-light">under your own brand.</span>
+              <span className="cine-h-bold">AI AGENTS.</span>
+              <span className="cine-h-light">Your brand.</span>
             </h1>
           </div>
 
@@ -281,11 +281,13 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
                 <span className="cine-orb-core" />
               </span>
             </button>
-            <button type="button" className="cine-greet-btn" onClick={openPanelTalk}>
-              <span className="cine-greet-1">Hi, I&rsquo;m Ava.</span>
-              <span className="cine-greet-2">Talk to me — I&rsquo;ll show you how it works.</span>
-              <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — or tap here to chat'}</span>
-            </button>
+            <div className="cine-agent-id">
+              <span className="cine-agent-name">Ava</span>
+              <span className="cine-agent-role">AI assistant — here to help you get started</span>
+              <span className="cine-greet-2">Hi, I&rsquo;m Ava. Talk to me — I&rsquo;ll show you how it works.</span>
+              <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
+              <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap the orb for mic on/off'}</span>
+            </div>
             {orbError && <p className="voice-error" role="alert">{orbError}</p>}
           </div>
         </div>

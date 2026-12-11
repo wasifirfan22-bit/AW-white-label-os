@@ -151,18 +151,12 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         <span className="business-pill">{realClient.businessName.replace(/ \(Demo\)$/, '')}</span>
         <h1>Meet {realAgent.name}</h1>
         <p className="lead">Your AI Phone Assistant</p>
-        <p className="muted">
-          This demo agent was created for your business. Press Call below to test how the
-          agent answers questions and handles bookings.
-        </p>
         <div className="call-avatar" style={{ background: accent }}>{realAgent.name.slice(0, 1)}</div>
         <div className="cta-row center">
           <button className="btn big call-btn-green" onClick={() => setCalling(true)}>Call {realAgent.name}</button>
         </div>
         <p className="muted small">
-          Test call simulation — no real phone number is used. A real call requires a microphone; this demo is a
-          simulation, and real phone calls will work once telephony is connected in Phase 2.
-          Details shared during the test are saved as a demo lead.
+          Test simulation — no real phone number is used. Details shared are saved as a demo lead.
         </p>
         <button className="btn ghost" onClick={onHome}>Go to home</button>
       </div>

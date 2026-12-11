@@ -422,7 +422,9 @@ export default function AgentStudio(p: Props) {
             </div>
           </div>
           <div className="studio-top-centre">
-            <div className="studio-robot" aria-hidden="true">🤖</div>
+            <span className="studio-robot" aria-hidden="true">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="8" width="16" height="11" rx="3" /><path d="M12 8V4M8 4h8" /><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none" /><path d="M9.5 16.5h5" /></svg>
+            </span>
             <div>
               <strong>Hey {p.sellerName ? p.sellerName.split(/\s+/)[0] : 'Seller'}</strong>
               <div className="muted small">What&apos;s plan today?</div>
@@ -432,7 +434,7 @@ export default function AgentStudio(p: Props) {
             <button className="btn" onClick={openDialer}>Dialer</button>
             {p.onOpenAdvanced && <button className="btn" onClick={p.onOpenAdvanced}>Advanced</button>}
             <button className="btn" onClick={() => doCopy('Test link', testLinkFor(a.id))}>Test Link</button>
-            {a.status !== 'active' && <button className="btn primary" onClick={() => { p.onSetStatus(a.id, 'active'); setMsg('Agent published (Active).'); }}>Publish</button>}
+            <button className="btn primary" disabled={a.status === 'active'} onClick={() => { p.onSetStatus(a.id, 'active'); setMsg('Agent published (Active).'); }}>{a.status === 'active' ? 'Published' : 'Publish'}</button>
             {a.status === 'active' && <button className="btn" onClick={() => { p.onSetStatus(a.id, 'paused'); setMsg('Agent paused.'); }}>Pause</button>}
             {a.status === 'paused' && <button className="btn" onClick={() => { p.onSetStatus(a.id, 'draft'); setMsg('Agent moved back to Draft.'); }}>Move to Draft</button>}
           </div>

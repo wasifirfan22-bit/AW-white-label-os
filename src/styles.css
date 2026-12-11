@@ -18,7 +18,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-#root { max-width: 1080px; margin: 0 auto; padding: 20px 16px; }
+#root { max-width: none; margin: 0; padding: 0; }
 
 h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.12; margin: 10px 0; letter-spacing: -0.02em; font-weight: 750; }
 h2 { font-size: 19px; margin: 6px 0 10px; letter-spacing: -0.01em; }
@@ -1023,3 +1023,77 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 
 /* Client access box (Clients tab): portal link + one-tap send to the client */
 .client-access { width: 100%; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+
+/* ---- Visual fix batch 2026-12-11: full-bleed app, pill buttons,
+   dark narrow sidebar, underline tabs, named demo agent (B/W only) ---- */
+.dash { padding: 16px clamp(16px, 3vw, 36px) 36px; }
+.login-wrap, .testlink-wrap, .pricing-page, .portal { padding-left: 16px; padding-right: 16px; }
+.card.wide { max-width: 1080px; margin-left: auto; margin-right: auto; }
+.dash .card.wide { max-width: none; }
+
+.btn { border-radius: 999px; padding: 10px 22px; }
+.btn.small { border-radius: 999px; padding: 7px 16px; }
+.card { border-radius: 18px; }
+.widget-input button { border-radius: 999px; }
+input, select, textarea { border-radius: 12px; }
+
+/* Builder tabs: underline, not black pill */
+.tabs { padding-bottom: 0; }
+.tab { border-radius: 0; padding: 10px 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab:hover { background: transparent; color: var(--ink); }
+.tab.active { background: transparent; color: var(--ink); border-bottom-color: #111; font-weight: 750; }
+
+/* Dark narrow sidebar, selected item white pill */
+.side-nav {
+  flex: 0 0 212px; background: #0a0a0a; border-color: #0a0a0a;
+  border-radius: 18px; padding: 16px 12px; top: 16px;
+}
+.side-section { color: rgba(255,255,255,.45); }
+.side-item { color: rgba(255,255,255,.72); border-radius: 999px; padding: 9px 14px; }
+.side-item:hover { color: #fff; background: rgba(255,255,255,.1); }
+.side-item.active { background: #fff; color: #111; }
+.side-advanced { border-top-color: rgba(255,255,255,.16); }
+.side-bottom { border-top-color: rgba(255,255,255,.16); }
+.notifications-panel .side-item { color: var(--ink); }
+.notifications-panel .side-item:hover { background: #f0f0f0; color: var(--ink); }
+.studio-robot { display: inline-flex; color: #111; }
+
+/* AI Home: no boxed frame, centred chat column only */
+.ai-home-layout { border: none; border-radius: 0; background: transparent; min-height: calc(100vh - 150px); }
+.ai-home-side { background: #0a0a0a; border-right: none; border-radius: 18px; color: #fff; }
+.ai-home-brand { color: #fff; }
+.ai-home-today { color: rgba(255,255,255,.45); }
+.ai-history-item { color: rgba(255,255,255,.78); border-radius: 999px; }
+.ai-history-item:hover { background: rgba(255,255,255,.1); color: #fff; }
+.ai-history-item.active { background: #fff; color: #111; }
+.ai-home-side .muted { color: rgba(255,255,255,.55); }
+.ai-home-main { padding: 18px clamp(20px, 5vw, 72px); }
+.ai-home-main > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+.ai-home-top { max-width: none; }
+.ai-greet { font-size: clamp(40px, 4.5vw, 56px); letter-spacing: -0.03em; margin-top: 64px; }
+.ai-sub { font-size: 19px; }
+.ai-input-bar { max-width: 760px; padding: 8px 10px 8px 16px; }
+.ai-chip { padding: 11px 18px; }
+
+/* Landing: grey pill sign-in, named agent identity, pill Talk button */
+.cine-signin {
+  background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22);
+  border-radius: 999px; padding: 10px 20px;
+}
+.cine-signin:hover { background: rgba(255,255,255,.26); text-decoration: none; }
+.cine-agent { gap: 20px; }
+.cine-agent-id { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+.cine-agent-name { font-size: clamp(40px, 4vw, 56px); font-weight: 800; letter-spacing: -0.03em; line-height: 1; color: #fff; }
+.cine-agent-role { font-size: 15px; font-weight: 600; color: rgba(255,255,255,.72); }
+.cine-agent-id .cine-greet-2 { margin-top: 10px; max-width: 380px; }
+.cine-talk-btn {
+  margin-top: 16px; background: #fff; color: #111; border: 1px solid #fff;
+  border-radius: 999px; padding: 13px 30px; font: inherit; font-size: 16px; font-weight: 750; cursor: pointer;
+}
+.cine-talk-btn:hover { background: #e8e8e8; }
+.cine-talk-btn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+@media (max-width: 920px) {
+  .cine-agent-id { align-items: flex-start; text-align: left; }
+  .ai-greet { margin-top: 30px; }
+  .side-nav { flex: none; width: 100%; }
+}

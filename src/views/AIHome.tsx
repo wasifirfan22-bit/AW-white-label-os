@@ -716,7 +716,7 @@ export default function AIHome(p: AIHomeProps) {
 
       <div className="ai-home-main">
         <div className="ai-home-top">
-          <span className="eyebrow">AI HOME</span>
+          <span />
           <button className="btn small ghost" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
         </div>
 
@@ -766,15 +766,6 @@ export default function AIHome(p: AIHomeProps) {
                 </button>
               ))}
             </div>
-            <p className="muted small" style={{ marginTop: 22 }}>
-              {plural(p.agentCount, 'agent')} · {plural(p.leadCount, 'lead')} · {plural(p.clientCount, 'client')}
-            </p>
-            {p.usageSummary && (
-              <p className="muted small">
-                Usage — all clients: {p.usageSummary}.{' '}
-                <button type="button" className="btn small ghost" onClick={p.onOpenAdvanced}>See Usage in Advanced Dashboard</button>
-              </p>
-            )}
           </>
         ) : active.kind === 'finder' ? (
           <>
