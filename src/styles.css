@@ -1190,3 +1190,36 @@ input, select, textarea { border-radius: 12px; }
 @media (max-width: 920px) {
   .cine-agent { justify-self: auto; width: auto; }
 }
+
+/* ---- Hero blend fix v2 2026-12-11: alpha edges are baked into the
+   image itself, head smaller and further left, agent column clear of
+   the face. Live screen after v1 still showed a square edge and the
+   greeting over the cheek, so this override is deliberately stronger
+   and sits last in the file. ---- */
+.cine-head {
+  left: 37%; top: 42%;
+  transform: translate(-72%, -54%);
+  width: clamp(260px, 27vw, 400px);
+  opacity: 1;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.cine-agent {
+  justify-self: end;
+  align-self: end;
+  width: min(320px, 100%);
+  margin-left: auto;
+  padding-bottom: 0;
+}
+.cine-agent-id { align-items: flex-end; text-align: right; }
+.cine-agent-id .cine-greet-2 { max-width: 300px; }
+@media (max-width: 920px) {
+  .cine-head { left: auto; right: -80px; top: 26%; transform: translateY(-50%); width: 260px; opacity: .55; }
+  .cine-agent { justify-self: auto; width: auto; margin-left: 0; }
+  .cine-agent-id { align-items: flex-start; text-align: left; }
+}
+
+/* Checkout brand panel: heading centred in the panel, visible
+   without scrolling (was pushed to the bottom by space-between). */
+.checkout-brand { justify-content: flex-start; }
+.checkout-brand-bottom { margin-top: auto; margin-bottom: auto; padding: 48px 0; }

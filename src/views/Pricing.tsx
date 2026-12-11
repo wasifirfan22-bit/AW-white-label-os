@@ -1,5 +1,5 @@
 import type { PlatformSettings } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 
 interface Props {
   settings: PlatformSettings;
@@ -28,7 +28,7 @@ const INCLUDED = [
 ];
 
 export default function Pricing({ settings, onSignIn, onGetStarted, onHome, signedIn, onDashboard }: Props) {
-  const fee = settings.foundingFeePkr ?? settings.yearlyFeePkr;
+  const fee = effectiveYearlyFee(settings);
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
 
   return (

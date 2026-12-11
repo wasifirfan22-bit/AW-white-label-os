@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import LandingDemoAgent from '../components/LandingDemoAgent';
 import { HERO_HEAD_IMAGE } from '../assets/heroHead';
 
@@ -87,7 +87,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   const soundRef = useRef(false);
   const padRef = useRef<PadNodes | null>(null);
 
-  const effectiveFee = settings.foundingFeePkr ?? settings.yearlyFeePkr;
+  const effectiveFee = effectiveYearlyFee(settings);
   const feeText = `PKR ${effectiveFee.toLocaleString()}/year`;
 
   const goCheckout = useCallback(() => {

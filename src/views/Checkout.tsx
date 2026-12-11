@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { submitPaymentRequest, validatePromo } from '../lib/realData';
 import { referralFromHash } from '../lib/clientShare';
@@ -70,7 +70,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
 }
 
 export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
-  const baseFee = settings.foundingFeePkr ?? settings.yearlyFeePkr;
+  const baseFee = effectiveYearlyFee(settings);
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
   // Affiliate (Step 7): a referral link (#/checkout?ref=<sellerId>) tags this
   // signup so the referrer is credited on verify. The ref is never shown
@@ -279,14 +279,14 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
 
             <div className="co-summary" aria-label="Order summary">
               <div className="co-summary-row">
-                <span>Annual plan</span>
+                <span>Annual plan — 1 year</span>
                 {appliedPromo ? (
                   <span>
                     <s>PKR {baseFee.toLocaleString()}</s>{' '}
                     <strong>PKR {total.toLocaleString()}</strong>
                   </span>
                 ) : (
-                  <strong>PKR {total.toLocaleString()}</strong>
+                  <strong>PKR {total.toLocaleString()} /year</strong>
                 )}
               </div>
               {appliedPromo && (

@@ -156,7 +156,7 @@ export function mapSupportRow(row: SupportMessageRow): SupportMessage {
 
 function mapSettingsRow(row: PlatformSettingsRow): PlatformSettings {
   return {
-    yearlyFeePkr: Number(row.yearly_fee_pkr) || 0,
+    yearlyFeePkr: Number(row.yearly_fee_pkr) || 69900,
     foundingFeePkr: row.founding_fee_pkr === null ? null : Number(row.founding_fee_pkr),
     foundingLabel: row.founding_label,
     phonePriceUsd: Number(row.phone_price_usd) || 0,

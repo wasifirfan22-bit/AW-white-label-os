@@ -853,7 +853,7 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     support_email: string | null;
   };
   return {
-    yearlyFeePkr: r.yearly_fee_pkr,
+    yearlyFeePkr: Number(r.yearly_fee_pkr) || 69900,
     foundingFeePkr: r.founding_fee_pkr,
     foundingLabel: r.founding_label || 'Founding seller offer',
     phonePriceUsd: Number(r.phone_price_usd),
