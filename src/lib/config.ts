@@ -9,8 +9,8 @@ export const SUPPORT_WHATSAPP = '923368261319';
 // owner dashboard and read by landing/pricing/checkout. The seed below is
 // only a starting value — Wasif changes the real fee from the owner
 // dashboard EDIT option. Guard: a stored fee outside the sane USD range
-// (e.g. an old $value like 249 or 10000 left in the settings row)
-// falls back to the seed, so the screen never shows $249.
+// (e.g. an old PKR value like 69900 or 10000 left in the settings row)
+// falls back to the seed, so checkout/landing never show PKR amounts.
 export const SEED_YEARLY_FEE_USD = 249;
 export const MAX_YEARLY_FEE_USD = 5000;
 export function saneUsdFee(v: number | null | undefined): number | null {

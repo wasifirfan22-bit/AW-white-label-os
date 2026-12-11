@@ -1412,3 +1412,44 @@ input, select, textarea { border-radius: 12px; }
   .ai-chips { flex-direction: column; align-items: stretch; }
   .ai-home-main .ai-chip { justify-content: center; }
 }
+
+/* ---- Live-test fix 2026-12-11: edge-to-edge seller surface, first
+   screen fits without scroll, checkout country visible, support
+   contrast, payment-link URL text, KB paste fallback ---- */
+body:has(.ai-home-layout) { background: #0a0c11; }
+.dash:has(.ai-home-layout) { padding: 0; background: #0a0c11; }
+.dash:has(.ai-home-layout) .dash-head { display: none; }
+.ai-home-layout { border-radius: 0; min-height: 100dvh; }
+.ai-home-main { padding-top: 12px; padding-bottom: 20px; }
+.ai-hero { margin-top: clamp(8px, 2.5vh, 26px); }
+.ai-orb { width: 96px; height: 96px; margin-bottom: 16px; }
+.ai-orb-core { inset: 16px; }
+.ai-greet { font-size: clamp(36px, 4vw, 48px); margin: 0 0 6px; }
+.ai-sub { font-size: 16px; margin-bottom: 20px; }
+.ai-chips { margin-top: 14px; }
+.ai-home-main .ai-chip { padding: 10px 16px; }
+@media (max-width: 920px) {
+  .ai-orb { width: 84px; height: 84px; margin-bottom: 14px; }
+  .ai-hero { margin-top: 14px; }
+}
+.co-field { display: block; font-weight: 600; }
+.co-field input, .co-field select {
+  display: block; width: 100%; margin-top: 6px;
+  background: #fff; color: #111; border: 1px solid var(--line-dark);
+  padding: 11px 12px; font: inherit;
+}
+.pay-link-url { margin-top: 4px; font-size: 12.5px; overflow-wrap: anywhere; }
+.pay-link-url a { color: #374151; text-decoration: underline; text-underline-offset: 2px; }
+.support-card { background: #fff; color: #111; }
+.support-card h2, .support-card h3, .support-card p, .support-card strong { color: #111; }
+.support-card .muted { color: #4b5563; }
+.support-card .bubble { color: #111; }
+.support-card .bubble.agent { background: #f3f4f6; border: 1px solid var(--line); }
+.support-card .bubble.user { background: #111; color: #fff; }
+.support-card .bubble.user strong, .support-card .bubble.user .muted { color: #fff; }
+.kb-paste-fallback {
+  margin-top: 14px; border: 1px dashed var(--line-dark); border-radius: 14px;
+  padding: 14px; background: #fafafa; color: #111;
+}
+.kb-paste-fallback .err { color: #b91c1c; text-decoration: none; }
+.kb-paste-fallback textarea { width: 100%; margin-top: 6px; background: #fff; color: #111; }

@@ -2136,8 +2136,10 @@ function PaymentsTab(p: Props) {
                 <div className="client-main">
                   <strong>{formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {link.method} · {link.createdAt}{link.reference ? ` · Ref: ${link.reference}` : ''}</div>
+                  <div className="pay-link-url"><a href={url} target="_blank" rel="noreferrer">{url}</a></div>
                 </div>
                 <div className="row-actions">
+                  <a className="btn small" href={url} target="_blank" rel="noreferrer">Open</a>
                   <button className="btn small" onClick={async () => setLinkMsg((await copyText(url)) ? 'Payment link copied.' : 'Copy failed.')}>Copy Link</button>
                   {client && (client.contactPhone || client.phone) && (
                     <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
@@ -2380,7 +2382,7 @@ function SupportTab(p: Props) {
     .filter((x) => x.msgs.length > 0);
 
   return (
-    <div className="card wide">
+    <div className="card wide support-card">
       <h2>Support inbox</h2>
       <p className="muted">Messages from client portals appear here.</p>
       {byClient.length === 0 && <p className="muted">No support messages yet. Send a message from a client portal to test it.</p>}

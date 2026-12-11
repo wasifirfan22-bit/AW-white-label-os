@@ -287,7 +287,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
                     <strong>${total.toLocaleString()}</strong>
                   </span>
                 ) : (
-                  <strong>${total.toLocaleString()} /year</strong>
+                  <strong>${total.toLocaleString()} USD/year</strong>
                 )}
               </div>
               {appliedPromo && (
@@ -298,7 +298,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
               )}
               <div className="co-summary-row co-summary-total">
                 <span>Total to pay</span>
-                <strong>${total.toLocaleString()}</strong>
+                <strong>${total.toLocaleString()} USD</strong>
               </div>
               <p className="muted small">Billed annually. One payment for a full year.</p>
             </div>

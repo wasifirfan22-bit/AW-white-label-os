@@ -213,6 +213,8 @@ export default function AgentStudio(p: Props) {
   // Knowledge Base "Add URL" read state — the URL is actually read now
   // (Batch 8), not parked for later.
   const [readingUrl, setReadingUrl] = useState(false);
+  const [kbUrlError, setKbUrlError] = useState('');
+  const [kbPaste, setKbPaste] = useState('');
   const [botBusinessName, setBotBusinessName] = useState(p.client?.businessName ?? 'Business');
   const [botWebsite, setBotWebsite] = useState(p.client?.website || a.website || '');
   const [botWaitTime, setBotWaitTime] = useState(a.botWaitTime || 'Instant');
@@ -260,6 +262,7 @@ export default function AgentStudio(p: Props) {
     const url = srcUrl.trim();
     if (!url) { setMsg('A URL is required.'); return; }
     setReadingUrl(true);
+    setKbUrlError('');
     setMsg('Reading the website…');
     const result = await buildDemoFromUrl(url, businessName);
     setReadingUrl(false);
@@ -270,7 +273,9 @@ export default function AgentStudio(p: Props) {
       setKbMode('list');
       setMsg(`${result.lines.length} facts read from the website — the chatbot can answer from them now.`);
     } else {
-      setMsg(`${result.reason} Or paste the site text with "Create Text".`);
+      // Paste fallback stays right here under the URL box, with the reason.
+      setKbUrlError(result.reason);
+      setMsg(`${result.reason} Paste the site text in the box below instead.`);
     }
   }
 
@@ -750,7 +755,18 @@ export default function AgentStudio(p: Props) {
                   <button className="btn small" disabled={readingUrl} onClick={readKbUrl}>{readingUrl ? 'Reading website…' : 'Read Website & Add Source'}</button>
                   <button className="btn small ghost" onClick={() => setKbMode('list')}>Cancel</button>
                 </div>
-                <p className="muted small">The page is read now (direct fetch, then a text reader if the site blocks it). If it cannot be read, paste the site text with &ldquo;Create Text&rdquo; instead.</p>
+                <p className="muted small">The page is read now (direct fetch, then a text reader if the site blocks it). If it cannot be read, a paste box appears here.</p>
+                {kbUrlError && (
+                  <div className="kb-paste-fallback">
+                    <p className="err">Could not read that page: {kbUrlError}</p>
+                    <label className="block">Paste the website text here instead
+                      <textarea rows={5} value={kbPaste} onChange={(e) => setKbPaste(e.target.value)} placeholder="Paste services, prices, opening hours…" aria-label="Paste website text" />
+                    </label>
+                    <div className="cta-row">
+                      <button className="btn small" onClick={() => { if (!kbPaste.trim()) { setMsg('Paste some text first.'); return; } p.onAddSource({ agentId: a.id, kind: 'text', title: srcUrlTitle.trim() || 'Website (pasted)', content: kbPaste.trim(), url: srcUrl.trim(), enabled: true }); setKbPaste(''); setKbUrlError(''); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('Pasted website text added as knowledge — the chatbot can answer from it now.'); }}>Add Pasted Text as Knowledge</button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             {kbMode === 'files' && (
