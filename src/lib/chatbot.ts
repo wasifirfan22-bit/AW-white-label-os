@@ -298,7 +298,7 @@ export function validateField(field: DataField, value: string): string | null {
   const v = value.trim();
   if (!v) return 'This information is required. Please enter it again.';
   if (field.key === 'phone' && v.replace(/\D/g, '').length < 7) {
-    return 'That number does not look right. Please enter your mobile number again, for example 0300-1234567.';
+    return 'That number does not look right. Please enter your mobile number again, for example +44 20 7946 0958.';
   }
   if (field.key === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
     return 'That email does not look right. Please enter it again, for example name@example.com.';
@@ -330,9 +330,9 @@ export function enabledFields(agent: Agent): DataField[] {
 export function demoCallerAnswer(field: DataField): string {
   switch (field.key) {
     case 'name': return 'My name is Ahmed.';
-    case 'phone': return 'My number is 0300-1234567.';
+    case 'phone': return 'My number is +44 20 7946 0958.';
     case 'email': return 'ahmed@example.com';
-    case 'address': return 'House 12, Gulshan Block 5, Karachi.';
+    case 'address': return '12 Mayfair Street, London.';
     case 'company': return 'Ahmed Traders.';
     case 'order': return 'One chicken karahi and 4 naan.';
     case 'appointment': return 'Tomorrow at 4 pm works for me.';
@@ -347,9 +347,9 @@ export function demoCallerAnswer(field: DataField): string {
 export function demoCallerValue(field: DataField): string {
   switch (field.key) {
     case 'name': return 'Ahmed (Test Call)';
-    case 'phone': return '0300-1234567';
+    case 'phone': return '+44 20 7946 0958';
     case 'email': return 'ahmed@example.com';
-    case 'address': return 'House 12, Gulshan Block 5, Karachi';
+    case 'address': return '12 Mayfair Street, London';
     case 'company': return 'Ahmed Traders';
     case 'order': return '1x Chicken Karahi, 4x Naan';
     case 'appointment': return 'Tomorrow at 4 pm';

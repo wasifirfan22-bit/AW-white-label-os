@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
-import { PLATFORM_NAME } from '../lib/config';
+import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
+import CurrencySelect from '../components/CurrencySelect';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { isGeminiConfigured } from '../lib/gemini';
 import {
@@ -74,7 +75,7 @@ interface Props {
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
   onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => void;
-  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }) => PaymentLink;
+  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }) => PaymentLink;
   onCancelPaymentLink: (id: string) => void;
   onVerifyPayment: (id: string) => void;
   onVerifyPaymentLink: (link: PaymentLink) => void;
@@ -116,7 +117,7 @@ const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[]
 function emptyRealState(): AppState {
   return {
     brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
-    settings: { yearlyFeePkr: 69900, foundingFeePkr: null, foundingLabel: 'Founding seller offer', phonePriceUsd: 5, domainPriceUsd: 1, bankName: null, accountTitle: null, iban: null, jazzcash: null, easypaisa: null, supportEmail: null },
+    settings: { yearlyFeePkr: 249, foundingFeePkr: null, foundingLabel: 'Founding seller offer', phonePriceUsd: 5, domainPriceUsd: 1, bankName: null, accountTitle: null, iban: null, jazzcash: null, easypaisa: null, supportEmail: null },
     sellers: [],
     platformLeads: [],
     promoCodes: [],
@@ -181,7 +182,7 @@ export function newAgentFields(opts: {
       knowledge: opts.knowledge,
     }),
     personalityDefault: true,
-    timezone: 'Asia/Karachi',
+    timezone: 'America/New_York',
     language: 'English',
     llmModel: 'gemini-2.5-flash',
     responsiveness: 50,
@@ -433,7 +434,7 @@ export default function Dashboard(p: Props) {
   }
 
   // ---- Real-mode payment links (Batch 5) ----
-  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }): PaymentLink {
+  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
     const link: PaymentLink = { ...input, id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
     setRealState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
     enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
@@ -517,7 +518,7 @@ export default function Dashboard(p: Props) {
           type: typeMap[input.industry] ?? 'other',
           phone: '—',
           city: '—',
-          monthlyPrice: 15000,
+          monthlyPrice: 499,
           website: input.website || undefined,
         });
     const t = industryTemplate(input.industry);
@@ -760,16 +761,16 @@ export default function Dashboard(p: Props) {
                       <div className="card wide">
                         <h2>Your Platform Plan</h2>
                         <p className="big-num">
-                          PKR {(eff.state.settings.foundingFeePkr ?? eff.state.settings.yearlyFeePkr).toLocaleString()}/year
+                          ${effectiveYearlyFee(eff.state.settings).toLocaleString('en-US')} USD/year
                         </p>
                         <p className="muted">
-                          {eff.state.settings.foundingFeePkr !== null && <>{eff.state.settings.foundingLabel} is active (standard fee PKR {eff.state.settings.yearlyFeePkr.toLocaleString()}). </>}
+                          {eff.state.settings.foundingFeePkr !== null && <>{eff.state.settings.foundingLabel} is active (standard fee ${eff.state.settings.yearlyFeePkr.toLocaleString()}). </>}
                           Unlimited agents and clients for the full year. Usage is billed through your own API keys.
                         </p>
                       </div>
                       <div className="card wide">
                         <h2>Monthly Revenue (Based on Seller Prices)</h2>
-                        <p className="big-num">Rs. {monthlyRevenue.toLocaleString()}</p>
+                        <p className="big-num">{formatMoney(monthlyRevenue, sellerCurrency())}</p>
                         <p className="muted">This is the total of the prices you have set for each client. Demo clients are tagged "Demo" — you will add your real clients yourself.</p>
                       </div>
                       <div className="card wide">
@@ -858,7 +859,7 @@ function ClientsTab(p: Props) {
   const [type, setType] = useState<BusinessType>('salon');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
-  const [price, setPrice] = useState('15000');
+  const [price, setPrice] = useState('499');
   const [reviewUrl, setReviewUrl] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
@@ -972,8 +973,8 @@ function ClientsTab(p: Props) {
         <div className="form-grid">
           <label>Business name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
           <label>Contact person name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Ayesha Khan" /></label>
-          <label>Contact email<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="owner@business.pk" /></label>
-          <label>Contact phone / WhatsApp<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="03xx-xxxxxxx" /></label>
+          <label>Contact email<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="owner@business.com" /></label>
+          <label>Contact phone / WhatsApp<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
           <label>Industry
             <select value={type} onChange={(e) => setType(e.target.value as BusinessType)}>
               <option value="salon">Salon</option>
@@ -983,9 +984,9 @@ function ClientsTab(p: Props) {
               <option value="other">Other</option>
             </select>
           </label>
-          <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="03xx-xxxxxxx" /></label>
-          <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="Karachi" /></label>
-          <label>Monthly price (Rs.)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
+          <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
+          <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
+          <label>Monthly price (your currency)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
           <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
         </div>
         <div className="cta-row">
@@ -1074,7 +1075,7 @@ function PriceEditor({ price, onSave }: { price: number; onSave: (v: number) => 
   const [saved, setSaved] = useState(false);
   return (
     <div className="price-editor">
-      <label>Rs./month
+      <label>Price / month
         <input type="number" min="0" value={val} onChange={(e) => { setVal(e.target.value); setSaved(false); }} />
       </label>
       <button className="btn small" onClick={() => { onSave(Math.max(0, Number(val) || 0)); setSaved(true); }}>
@@ -1182,22 +1183,23 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       <h3>AI answers — Gemini</h3>
       <p className="muted">Your agents answer visitors from the platform Gemini key{aiKeyConfigured ? ' (configured — AI answers are on)' : ' (not configured in this build — agents answer from keyword matching until the platform key is set)'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
-      <p className="muted">Clients pay to these details when they open your payment link. Leave a field empty to hide it.</p>
+      <p className="muted">Clients pay to these details when they open your payment link, in your billing currency (USD default; GBP, EUR, AED and more). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
+      <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
       <div className="form-grid">
-        <label>JazzCash number
-          <input value={payJazzcash} onChange={(e) => setPayJazzcash(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="JazzCash number" />
-        </label>
-        <label>Easypaisa number
-          <input value={payEasypaisa} onChange={(e) => setPayEasypaisa(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="Easypaisa number" />
-        </label>
         <label>Bank name
-          <input value={payBankName} onChange={(e) => setPayBankName(e.target.value)} placeholder="e.g. Meezan Bank" aria-label="Bank name" />
+          <input value={payBankName} onChange={(e) => setPayBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" aria-label="Bank name" />
         </label>
         <label>Account title
           <input value={payAccountTitle} onChange={(e) => setPayAccountTitle(e.target.value)} placeholder="Account holder name" aria-label="Account title" />
         </label>
         <label>Account number / IBAN
-          <input value={payAccountNumber} onChange={(e) => setPayAccountNumber(e.target.value)} placeholder="PKxx…" aria-label="Account number" />
+          <input value={payAccountNumber} onChange={(e) => setPayAccountNumber(e.target.value)} placeholder="Account number / IBAN / sort code" aria-label="Account number" />
+        </label>
+        <label>JazzCash number (Pakistan, optional)
+          <input value={payJazzcash} onChange={(e) => setPayJazzcash(e.target.value)} placeholder="+92 300 0000000" aria-label="JazzCash number" />
+        </label>
+        <label>Easypaisa number (Pakistan, optional)
+          <input value={payEasypaisa} onChange={(e) => setPayEasypaisa(e.target.value)} placeholder="+92 345 0000000" aria-label="Easypaisa number" />
         </label>
       </div>
       <h3>Google Calendar — bookings</h3>
@@ -1225,7 +1227,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       </p>
       <div className="form-grid">
         <label>WhatsApp number
-          <input value={waNumber} onChange={(e) => setWaNumber(e.target.value)} placeholder="03xx-xxxxxxx" aria-label="WhatsApp number" />
+          <input value={waNumber} onChange={(e) => setWaNumber(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" aria-label="WhatsApp number" />
         </label>
       </div>
       <div className="cta-row">
@@ -1583,29 +1585,133 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
 
 
 function NumbersTab(p: Props) {
+  // Phone connect — three honest paths. Real telephony is Phase 2, so
+  // nothing here claims "connected": every setup is saved as
+  // "Setup pending" until telephony goes live and a test call passes.
+  const [path, setPath] = useState<'new' | 'existing' | 'sip'>('existing');
+  const [country, setCountry] = useState(COUNTRIES[0].name);
+  const [existingNumber, setExistingNumber] = useState('');
+  const [agentId, setAgentId] = useState(p.state.agents[0]?.id ?? '');
+  const [sipHost, setSipHost] = useState('');
+  const [sipUser, setSipUser] = useState('');
+  const [saved, setSaved] = useState<string[]>(() => {
+    try { return JSON.parse(window.localStorage.getItem('aw_phone_setups') ?? '[]') as string[]; } catch { return []; }
+  });
+  const dial = COUNTRIES.find((c) => c.name === country)?.dial ?? '+1';
+  const agentNumber = `${dial} ···· ···· (assigned in Phase 2)`;
+  const fwdTarget = existingNumber.replace(/\D/g, '');
+  const forwardCode = country === 'United States' || country === 'Canada'
+    ? `*72${fwdTarget || '<agent-number>'}`
+    : `**21*${fwdTarget || '<agent-number>'}#`;
+  const cancelCode = country === 'United States' || country === 'Canada' ? '*73' : '##21#';
+  function saveSetup(text: string) {
+    const next = [text, ...saved];
+    setSaved(next);
+    try { window.localStorage.setItem('aw_phone_setups', JSON.stringify(next)); } catch { /* private mode */ }
+  }
+  const agentName = p.state.agents.find((a) => a.id === agentId)?.name ?? 'your agent';
   return (
-    <div className="card wide">
-      <h2>Phone Numbers</h2>
-      <p className="muted">
-        Real phone numbers will be available in Phase 2 once telephony is connected — the number price
-        comes from platform settings: <strong>${p.state.settings.phonePriceUsd}/number/month</strong>.
-        For now, test each agent using the test call simulation.
-      </p>
-      <ul className="list">
-        {p.state.agents.map((a) => {
-          const client = p.state.clients.find((c) => c.id === a.clientId);
-          return (
-            <li key={a.id} className="client-row">
-              <div className="client-main">
-                <strong>{a.name}</strong> <span className="tag">{statusBadge(a)}</span>
-                <div className="muted">{client?.businessName ?? '—'} · Number: To be connected in Phase 2</div>
-              </div>
-              <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Test call</button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+    <>
+      <div className="card wide">
+        <h2>Phone Numbers — connect a number to your agent</h2>
+        <p className="muted">
+          Three ways to give a client a working number. Real telephony connects in Phase 2
+          (number price from platform settings: <strong>${p.state.settings.phonePriceUsd}/number/month</strong>),
+          so every setup below is saved as <strong>Setup pending</strong> — nothing is shown as
+          connected until telephony is live and a test call passes. Test each agent today with the test call.
+        </p>
+        <div className="cta-row" role="tablist" aria-label="Number setup path">
+          <button type="button" className={path === 'new' ? 'btn primary' : 'btn'} onClick={() => setPath('new')}>1 · Get a new number</button>
+          <button type="button" className={path === 'existing' ? 'btn primary' : 'btn'} onClick={() => setPath('existing')}>2 · Connect my existing number</button>
+          <button type="button" className={path === 'sip' ? 'btn primary' : 'btn'} onClick={() => setPath('sip')}>3 · SIP / BYON</button>
+        </div>
+        <div className="form-grid">
+          <label>Country
+            <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
+              {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.dial})</option>)}
+            </select>
+          </label>
+          <label>Agent
+            <select value={agentId} onChange={(e) => setAgentId(e.target.value)} aria-label="Agent">
+              {p.state.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+          </label>
+        </div>
+
+        {path === 'new' && (
+          <>
+            <h3>Get a new number</h3>
+            <p className="muted">Pick a country above and we reserve a fresh local number for {agentName} when telephony goes live in Phase 2. The number will look like <strong>{agentNumber}</strong>. No number is bought or charged today.</p>
+            <button type="button" className="btn primary" onClick={() => saveSetup(`New ${country} number for ${agentName} — Setup pending (Phase 2)`)}>
+              Request new number — Setup pending
+            </button>
+          </>
+        )}
+
+        {path === 'existing' && (
+          <>
+            <h3>Connect your existing number (call forwarding)</h3>
+            <p className="muted">Keep the number your customers already know. Forward its calls to the agent number — no porting, no new SIM, and you can switch it off any time.</p>
+            <div className="form-grid">
+              <label>Your existing number
+                <input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="Existing number" />
+              </label>
+            </div>
+            <ol className="muted">
+              <li>Save this setup — status stays <strong>Setup pending — turn forwarding on</strong> until telephony is live.</li>
+              <li>When your agent number is assigned in Phase 2, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
+              <li>Call your existing number from another phone — {agentName} should answer. That test call is what marks it connected.</li>
+              <li>To stop forwarding at any time, dial <strong>{cancelCode}</strong>.</li>
+            </ol>
+            <p className="muted small">Forwarding codes vary by carrier — if the code above does not work, ask your carrier for “unconditional call forwarding” to the agent number, or use the SIP/BYON path.</p>
+            <button type="button" className="btn primary" disabled={!existingNumber.trim()}
+              onClick={() => saveSetup(`Existing number ${existingNumber.trim()} (${country}) → ${agentName} — Setup pending — turn forwarding on (${forwardCode})`)}>
+              Save existing-number setup — Setup pending
+            </button>
+          </>
+        )}
+
+        {path === 'sip' && (
+          <>
+            <h3>SIP / BYON — bring your own number</h3>
+            <p className="muted">For businesses with a PBX or a VoIP provider (Twilio, Telnyx, Vonage and similar). Enter the SIP details; the trunk is verified in Phase 2 — saving here does not connect anything yet, and no SIP password is stored in the browser.</p>
+            <div className="form-grid">
+              <label>SIP host / domain<input value={sipHost} onChange={(e) => setSipHost(e.target.value)} placeholder="sip.yourprovider.com" aria-label="SIP host" /></label>
+              <label>SIP username<input value={sipUser} onChange={(e) => setSipUser(e.target.value)} placeholder="username" aria-label="SIP username" /></label>
+              <label>Number (E.164)<input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="BYON number" /></label>
+            </div>
+            <button type="button" className="btn primary" disabled={!sipHost.trim() || !existingNumber.trim()}
+              onClick={() => saveSetup(`SIP/BYON ${existingNumber.trim()} via ${sipHost.trim()} → ${agentName} — Setup pending (trunk verification Phase 2)`)}>
+              Save SIP setup — Setup pending
+            </button>
+          </>
+        )}
+
+        {saved.length > 0 && (
+          <>
+            <h3>Saved number setups</h3>
+            <ul className="list">{saved.map((s, i) => <li key={i}>{s}</li>)}</ul>
+          </>
+        )}
+      </div>
+      <div className="card wide">
+        <h2>Agents</h2>
+        <ul className="list">
+          {p.state.agents.map((a) => {
+            const client = p.state.clients.find((c) => c.id === a.clientId);
+            return (
+              <li key={a.id} className="client-row">
+                <div className="client-main">
+                  <strong>{a.name}</strong> <span className="tag">{statusBadge(a)}</span>
+                  <div className="muted">{client?.businessName ?? '—'} · Number: Setup pending — connect in Phase 2</div>
+                </div>
+                <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Test call</button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </>
   );
 }
 
@@ -1633,7 +1739,7 @@ function ProspectsTab(p: Props) {
         <p className="muted">Create a free demo agent for each prospect, email them the test link, and let the prospect test the agent themselves. Everything is tracked here.</p>
         <div className="form-grid">
           <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
-          <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.pk" /></label>
+          <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
           <label>Industry
             <select value={industry} onChange={(e) => setIndustry(e.target.value)} aria-label="Prospect industry">
               {INDUSTRIES.map((i) => <option key={i.name}>{i.name}</option>)}
@@ -1734,7 +1840,7 @@ function LandingTab(p: Props) {
       <div className="card wide">
         <h2>Seller landing page</h2>
         <p className="muted">
-          Your landing page displays the platform fee of <strong>PKR {(p.state.settings.foundingFeePkr ?? p.state.settings.yearlyFeePkr).toLocaleString()}/year</strong> (set by the platform owner), and a live demo agent explains the platform to visitors.
+          Your landing page displays the platform fee of <strong>${effectiveYearlyFee(p.state.settings).toLocaleString('en-US')} USD/year</strong> (set by the platform owner), and a live demo agent explains the platform to visitors.
           A custom domain will be connected in Phase 2 (${p.state.settings.domainPriceUsd}/month, from settings).
         </p>
         <div className="cta-row">
@@ -1908,15 +2014,17 @@ function LeadsTab(p: Props) {
 function PaymentsTab(p: Props) {
   const [clientId, setClientId] = useState(p.state.clients[0]?.id ?? '');
   const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState('15000');
-  const [method, setMethod] = useState<PaymentRecord['method']>('JazzCash');
+  const [amount, setAmount] = useState('499');
+  const [method, setMethod] = useState<PaymentRecord['method']>('Bank');
+  const [currency, setCurrency] = useState(sellerCurrency());
   const [status, setStatus] = useState<PaymentRecord['status']>('Paid');
   const [msg, setMsg] = useState('');
   // Payment-link creator state (Batch 5).
   const [linkClientId, setLinkClientId] = useState(p.state.clients[0]?.id ?? '');
   const [linkLabel, setLinkLabel] = useState('');
-  const [linkAmount, setLinkAmount] = useState('15000');
-  const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>('JazzCash');
+  const [linkAmount, setLinkAmount] = useState('499');
+  const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>('Bank');
+  const [linkCurrency, setLinkCurrency] = useState(sellerCurrency());
   const [linkMsg, setLinkMsg] = useState('');
   // Batch 9 (double-verify guard): link ids whose Verify was already
   // tapped — the button disables immediately, before state settles, so a
@@ -1945,7 +2053,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payments — manual records</h2>
-        <p className="muted">Payments are recorded manually via JazzCash, bank, or cash. A card gateway will be added in Phase 2.</p>
+        <p className="muted">Payments are recorded manually in your chosen currency — bank transfer (USD/GBP/EUR/AED…) first, card (Stripe) and PayPal arrive in Phase 2. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
         <div className="form-grid">
           <label>Client
             <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
@@ -1953,10 +2061,11 @@ function PaymentsTab(p: Props) {
             </select>
           </label>
           <label>Label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
-          <label>Amount (Rs.)<input type="number" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <label>Amount<input type="number" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={method} onChange={(e) => setMethod(e.target.value as PaymentRecord['method'])}>
-              <option>JazzCash</option><option>Bank</option><option>Cash</option><option>Other</option>
+              <option value="Card">Card (Stripe) — Phase 2</option><option value="PayPal">PayPal — Phase 2</option><option value="Bank">Bank transfer</option><option>Cash</option><option>JazzCash</option><option>Easypaisa</option><option>Other</option>
             </select>
           </label>
           <label>Status
@@ -1975,18 +2084,18 @@ function PaymentsTab(p: Props) {
           e.preventDefault();
           if (!linkLabel.trim()) { setLinkMsg('A label is required, e.g. "December monthly".'); return; }
           if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
-          const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), method: linkMethod });
+          const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), currency: linkCurrency, method: linkMethod });
           setLinkLabel('');
           setLinkMsg(`Payment link created — copy it below and send it to the client. Link: ${paymentLinkFor(link.token)}`);
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
-        <p className="muted">The client opens the link, pays by JazzCash, Easypaisa or bank using your payment details (Settings tab), and taps “I Have Paid”. You verify the payment below before it counts as received. Card payments arrive with a gateway in Phase 2.</p>
+        <p className="muted">The client opens the link and pays in the currency you pick below (USD default; GBP, EUR, AED and more) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout arrive in Phase 2 — no card payment is taken until then.</p>
         {!hasSellerPayDetails && (
           <p className="err">
             You have not added your payment details in Settings yet. Clients who open your link will see
             “The seller has not added payment details yet” and cannot tap “I Have Paid”. Add your
-            JazzCash, Easypaisa or bank details in Settings first, then send the link.
+            bank transfer details in Settings first, then send the link.
           </p>
         )}
         <div className="form-grid">
@@ -1996,10 +2105,11 @@ function PaymentsTab(p: Props) {
             </select>
           </label>
           <label>Label<input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
-          <label>Amount (Rs.)<input type="number" min="1" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
+          <label>Amount<input type="number" min="1" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
+          <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={linkMethod} onChange={(e) => setLinkMethod(e.target.value as PaymentLink['method'])}>
-              <option value="JazzCash">JazzCash</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="Other">Other</option>
+              <option value="Card">Card (Stripe) — Phase 2</option><option value="PayPal">PayPal — Phase 2</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
             </select>
           </label>
         </div>
@@ -2024,16 +2134,16 @@ function PaymentsTab(p: Props) {
             return (
               <li key={link.id} className="client-row">
                 <div className="client-main">
-                  <strong>Rs. {link.amountPkr.toLocaleString()}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
+                  <strong>{formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {link.method} · {link.createdAt}{link.reference ? ` · Ref: ${link.reference}` : ''}</div>
                 </div>
                 <div className="row-actions">
                   <button className="btn small" onClick={async () => setLinkMsg((await copyText(url)) ? 'Payment link copied.' : 'Copy failed.')}>Copy Link</button>
                   {client && (client.contactPhone || client.phone) && (
-                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — Rs. ${link.amountPkr.toLocaleString()}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
                   )}
                   {client?.contactEmail && (
-                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — Rs. ${link.amountPkr.toLocaleString()}: ${url}`)}`}>Send by Email</a>
+                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`}>Send by Email</a>
                   )}
                   {link.status === 'paid' && !alreadyVerified && (
                     <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={() => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
@@ -2049,14 +2159,14 @@ function PaymentsTab(p: Props) {
       </div>
 
       <div className="card wide">
-        <h2>Payment records ({p.state.payments.length}) — Paid total: Rs. {totalPaid.toLocaleString()}</h2>
+        <h2>Payment records ({p.state.payments.length}) — Paid total: {formatMoney(totalPaid, sellerCurrency())}</h2>
         <ul className="list">
           {[...p.state.payments].reverse().map((pay) => {
             const client = p.state.clients.find((c) => c.id === pay.clientId);
             return (
               <li key={pay.id} className="client-row">
                 <div className="client-main">
-                  <strong>Rs. {pay.amount.toLocaleString()}</strong> — {pay.label} <span className="tag">{pay.status}</span> {pay.demo && <span className="tag">Demo</span>}
+                  <strong>{formatMoney(pay.amount, sellerCurrency())}</strong> — {pay.label} <span className="tag">{pay.status}</span> {pay.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {pay.method} · {pay.at}</div>
                 </div>
                 {pay.status === 'Pending' && (
@@ -2075,10 +2185,12 @@ function PaymentsTab(p: Props) {
 }
 
 function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
+  const [currency, setCurrency] = useState(sellerCurrency());
   const total = p.state.clients.reduce((n, c) => n + c.monthlyPrice, 0);
   return (
     <div className="card wide">
-      <h2>Client Billing — monthly total Rs. {total.toLocaleString()}</h2>
+      <h2>Client Billing — monthly total {formatMoney(total, currency)}</h2>
+      <div className="form-grid"><CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} label="Billing currency" /></div>
       <p className="muted">Change a price and the total updates automatically. Client subscriptions from your billing records are shown when available.</p>
       <ul className="list">
         {p.state.clients.map((c) => {
@@ -2090,9 +2202,9 @@ function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
               <div className="client-main">
                 <strong>{c.businessName}</strong> {c.demo && <span className="tag">Demo</span>}
                 <div className="muted">
-                  Agent: {agent ? `${agent.name} (${statusBadge(agent)})` : 'not created yet'} · Last payment: {lastPay ? `Rs. ${lastPay.amount.toLocaleString()} (${lastPay.status}, ${lastPay.at})` : 'none'}
+                  Agent: {agent ? `${agent.name} (${statusBadge(agent)})` : 'not created yet'} · Last payment: {lastPay ? `${formatMoney(lastPay.amount, currency)} (${lastPay.status}, ${lastPay.at})` : 'none'}
                 </div>
-                {sub && <div className="muted">Subscription: Rs. {sub.amountPkr.toLocaleString()} · {sub.status} · {sub.periodStart} to {sub.periodEnd}</div>}
+                {sub && <div className="muted">Subscription: {formatMoney(sub.amountPkr, currency)} · {sub.status} · {sub.periodStart} to {sub.periodEnd}</div>}
               </div>
               <PriceEditor price={c.monthlyPrice} onSave={(v) => p.onSetPrice(c.id, v)} />
             </li>
@@ -2115,7 +2227,7 @@ function ReferralsTab(p: Props & { sellerId: string }) {
         <h2>Referrals — invite other sellers</h2>
         <p className="muted">
           Share your referral link. When another seller signs up through it and the platform owner verifies
-          their payment, the signup is recorded here under your name. Commission is Rs. 0 for now — the
+          their payment, the signup is recorded here under your name. Commission is $0 (USD) for now — the
           owner sets the referral rate, and only then does any amount appear here. Nothing is shown as
           earned before that.
         </p>
@@ -2137,13 +2249,13 @@ function ReferralsTab(p: Props & { sellerId: string }) {
           <ul className="list">
             {referrals.map((r) => (
               <li key={r.id}>
-                <strong>{r.referredEmail}</strong> · {r.status === 'paid' ? 'Paid' : 'Signed up'} · Commission: Rs. {r.commissionPkr.toLocaleString()} · {r.at}
+                <strong>{r.referredEmail}</strong> · {r.status === 'paid' ? 'Paid' : 'Signed up'} · Commission: {formatMoney(r.commissionPkr, sellerCurrency())} · {r.at}
               </li>
             ))}
           </ul>
         )}
         {referrals.length > 0 && (
-          <p className="muted">Total commission recorded: Rs. {totalCommission.toLocaleString()}.</p>
+          <p className="muted">Total commission recorded: {formatMoney(totalCommission, sellerCurrency())}.</p>
         )}
       </div>
 

@@ -3,6 +3,7 @@ import type { Agent, AppState, Client, DemoCall } from '../lib/types';
 import type { PortalCall, PortalSubscription } from '../lib/realData';
 import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
 import { formatMinutes } from '../lib/usage';
+import { formatMoney, sellerCurrency } from '../lib/config';
 
 interface Props {
   client: Client;
@@ -138,11 +139,11 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
       <div className="card wide">
         <h2>Billing</h2>
         <p>
-          <strong>Monthly price: Rs. {client.monthlyPrice.toLocaleString('en-PK')}</strong>
+          <strong>Monthly price: {formatMoney(client.monthlyPrice, sellerCurrency())}</strong>
         </p>
         {subscription ? (
           <p className="muted">
-            Subscription: {subscription.status} · Rs. {subscription.amountPkr.toLocaleString('en-PK')} · valid until {subscription.periodEnd}
+            Subscription: {subscription.status} · {formatMoney(subscription.amountPkr, sellerCurrency())} · valid until {subscription.periodEnd}
           </p>
         ) : (
           <p className="muted">No subscription record yet — your seller manages billing. Ask them in Support below if you need an invoice.</p>
@@ -154,7 +155,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
               {state.paymentLinks.filter((l) => l.clientId === client.id).map((l) => (
                 <li key={l.id} className="client-row">
                   <div className="client-main">
-                    <strong>Rs. {l.amountPkr.toLocaleString('en-PK')}</strong> — {l.label} <span className="tag">{l.status}</span>
+                    <strong>{formatMoney(l.amountPkr, l.currency ?? sellerCurrency())}</strong> — {l.label} <span className="tag">{l.status}</span>
                     <div className="muted">{l.method} · {l.createdAt}</div>
                   </div>
                   {l.status === 'active' && (

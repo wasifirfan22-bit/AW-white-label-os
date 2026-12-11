@@ -77,7 +77,7 @@ Wasif ke feedback aur live test ke baad — Phase 1.3 mein:
 | Landing | Cinematic hero: top bar (logo, Sound toggle, "Sign in", "Get Started" pill), "SELL AI AGENTS." / "under your own brand." headline, glowing orb + Ava greeting ("Hi, I'm Ava."), orb click se working demo chat panel khulta hai, 3 white cards hero ke neeche edge par (centre "Become a Seller" → checkout). Koi footer nahi, koi scroll-clutter nahi; mobile par stack hota hai, clipping nahi |
 | Ambience + voice | Soft ambient pad (WebAudio, in-browser, default OFF) + Sound toggle; Ava English voice mein jawab deti hai (speechSynthesis, English voice); mic button (SpeechRecognition, English) jahan browser support kare |
 | Pricing view | `#/pricing`: sticky white header, centred headline, ek wide split card (fee left, 12-item checklist right), BYOK + phone $5/mo / domain $1/mo infra cards, CTA band + footer |
-| Checkout | `#/checkout`: split-screen 2-step funnel — Step 1 order summary + promo row + name/email/phone (invalid email par Continue band), Step 2 payment methods (Bank/JazzCash/Easypaisa, Copy buttons) + receipt upload + Submit. Confirmation screen: payment verification ke liye receive hua, approval ke baad usi email se sign up/sign in |
+| Checkout | `#/checkout`: split-screen 2-step funnel — Step 1 order summary + promo row + name/email/phone (invalid email par Continue band), Step 2 payment methods (Bank transfer USD pehle, Card/Stripe + PayPal Phase 2 disabled, JazzCash/Easypaisa aakhir mein, Copy buttons) + receipt upload + Submit. Confirmation screen: payment verification ke liye receive hua, approval ke baad usi email se sign up/sign in |
 | Seller payment flow | Checkout submit → `payment_requests` (pending). Owner Payment Requests tab: Verify → sellers row banti hai (email + phone), seller usi email se claim karta hai; Reject → rejected + note. Verify/Reject ke baad prominent "Send WhatsApp" button (wa.me prefilled message, "WhatsApp opened [time]" — opened, delivered nahi). Fully automatic sending ke liye WhatsApp Business API + approved template chahiye = Phase 2 |
 | Promo codes | Owner-managed: Generate code, manual entry, discount % (1–100) edit, active toggle, delete, usage count (payment_requests count). Checkout `validate_promo` RPC se validate karta hai; real mode khaali shuru hota hai, demo mode mein sample WELCOME10 = 10% (labeled demo) |
 | Unified Sign in | Ek hi sign-in form sab ke liye ("Sign in" header se ya `#/owner` se). Role routing: platform_admins → Owner Dashboard; active seller → AI Home; suspended seller → blocked screen; client row → Client Portal; koi role nahi → "pending approval" screen. Signed-in header "Sign in" ki jagah "Dashboard" dikhata hai. Sign out owner + seller + portal headers mein hai |
@@ -112,7 +112,7 @@ hai: sirf wahi user owner data dekh/badla sakta hai jiski row `platform_admins` 
 **Platform Owner dashboard → Platform Settings** (owner route `#/owner` se khulta hai).
 Wahan seller yearly fee, founding/discount fee + label, phone price aur domain price edit hota hai.
 Landing page ki price seedha usi setting se aati hai — edit karte hi landing badal jati hai.
-Seed fee PKR 69,900 hai; final fee Wasif apne hisaab se rakhega.
+Seed fee $249 USD/year hai; final fee Wasif owner dashboard EDIT se rakhega. Seller/client billing worldwide currencies (USD default, GBP/EUR/AED/SAR/QAR/KWD/PKR/INR/CAD/AUD+) mein hoti hai. Phone Numbers: naya number, purana number forwarding se, ya SIP/BYON — asal telephony Phase 2, status Setup pending.
 
 ## Wasif ke AI Studio steps (ek dafa)
 
@@ -139,7 +139,7 @@ Seed fee PKR 69,900 hai; final fee Wasif apne hisaab se rakhega.
 - Asal telephony: number connect, inbound AI call agent live (Twilio/Telnyx class + LLM + voice)
 - Appointment booking action (calendar), call transfer to human, SMS follow-ups
 - Usage metering (minutes/chats per client), call recordings + transcripts portal mein
-- Client subscriptions + payments (pehle manual JazzCash/bank, phir gateway)
+- Client subscriptions + payments (pehle manual bank transfer, phir Stripe/PayPal gateway Phase 2)
 - Custom domain per seller, client self-signup seller ki landing page se
 - Demo-from-website: "website URL dein, 30 second mein auto demo chatbot" — website fetching + LLM chahiye; Phase 1 ka landing demo agent tayyar knowledge + business demo modes se chalta hai, URL auto-build abhi NAHI chalta (landing par ye saaf likha hai)
 - API keys encrypted server-side storage (browser mein kabhi nahi)

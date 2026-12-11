@@ -142,7 +142,7 @@ export default function App() {
   const [sellerState, setSellerState] = useState<AppState | null>(null);
   const effState = isRealMode && sellerState ? sellerState : state;
   const [screen, setScreen] = useState<Screen>(() => screenFromHash() ?? { kind: 'landing' });
-  const [email, setEmail] = useState(isRealMode ? '' : 'seller@demo.pk');
+  const [email, setEmail] = useState(isRealMode ? '' : 'seller@example.com');
   const [password, setPassword] = useState('');
 
   // Real-mode auth state. session === undefined means "still checking".
@@ -958,7 +958,7 @@ export default function App() {
   // by JazzCash / Easypaisa / bank, taps "I Have Paid" → the link shows as
   // paid in the seller's Payments tab → seller verifies it. In real mode
   // Dashboard overrides these with Supabase-backed versions.
-  function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; method: PaymentLink['method'] }): PaymentLink {
+  function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
     const link: PaymentLink = {
       ...input,
       id: uid(),

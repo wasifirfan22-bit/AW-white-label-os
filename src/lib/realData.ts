@@ -156,7 +156,7 @@ export function mapSupportRow(row: SupportMessageRow): SupportMessage {
 
 function mapSettingsRow(row: PlatformSettingsRow): PlatformSettings {
   return {
-    yearlyFeePkr: Number(row.yearly_fee_pkr) || 69900,
+    yearlyFeePkr: Number(row.yearly_fee_pkr) || 249,
     foundingFeePkr: row.founding_fee_pkr === null ? null : Number(row.founding_fee_pkr),
     foundingLabel: row.founding_label,
     phonePriceUsd: Number(row.phone_price_usd) || 0,
@@ -917,7 +917,7 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
   }
   const { error } = await supabase.from('payment_requests').update({ status: 'verified' }).eq('id', req.id);
   if (!error) {
-    await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), PKR ${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
+    await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
   }
   return { error: error ? error.message : null };
 }

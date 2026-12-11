@@ -88,7 +88,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   const padRef = useRef<PadNodes | null>(null);
 
   const effectiveFee = effectiveYearlyFee(settings);
-  const feeText = `PKR ${effectiveFee.toLocaleString()}/year`;
+  const feeText = `$${effectiveFee.toLocaleString('en-US')} USD/year`;
 
   const goCheckout = useCallback(() => {
     if (onGetStarted) onGetStarted();
@@ -331,7 +331,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               {feeText}
               {settings.foundingFeePkr !== null ? ` · ${settings.foundingLabel}` : ''}
             </span>
-            <span>Unlimited agents, clients, your dashboard.</span>
+            <span>Unlimited agents and clients for a full year — sell to the US, UK, Dubai and worldwide, under your own brand.</span>
           </p>
           <button type="button" className="cine-cta" onClick={goCheckout}>Become a Seller</button>
           <a className="cine-wa" href={WA} target="_blank" rel="noreferrer">Questions? WhatsApp us</a>

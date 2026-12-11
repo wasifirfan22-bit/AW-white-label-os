@@ -5,6 +5,7 @@ import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from 
 import { portalInviteText, waDigits } from '../lib/clientShare';
 import ChatWidget from './ChatWidget';
 import { buildDemoFromUrl } from '../lib/websiteDemo';
+import { TIMEZONES } from '../lib/config';
 
 interface Props {
   agent: Agent;
@@ -47,11 +48,8 @@ const STUDIO_TABS: { tab: StudioTab; label: string }[] = [
   { tab: 'connect', label: 'Connect' },
 ];
 
-const TIMEZONES = [
-  'Asia/Karachi', 'Europe/London', 'America/New_York', 'America/Chicago',
-  'America/Los_Angeles', 'Asia/Dubai', 'Asia/Kolkata', 'Australia/Sydney', 'UTC',
-];
-const LANGUAGES = ['English', 'Urdu', 'English+Urdu mix', 'Punjabi', 'Arabic'];
+// Worldwide timezone list lives in lib/config (target markets first).
+const LANGUAGES = ['English', 'Spanish', 'French', 'German', 'Arabic', 'Urdu', 'Hindi'];
 import { resolveGeminiModel, GEMINI_MODELS } from '../lib/gemini';
 
 // Only models this app can actually call (Gemini API). Batch 9: the old
@@ -605,7 +603,7 @@ export default function AgentStudio(p: Props) {
                 )}
                 <div className="form-grid">
                   <label>Action name<input value={newTransferName} onChange={(e) => setNewTransferName(e.target.value)} placeholder="e.g. Transfer to owner" /></label>
-                  <label>Phone number<input value={newTransferPhone} onChange={(e) => setNewTransferPhone(e.target.value)} placeholder="e.g. 0300-1234567" /></label>
+                  <label>Phone number<input value={newTransferPhone} onChange={(e) => setNewTransferPhone(e.target.value)} placeholder="e.g. +44 20 7946 0958" /></label>
                 </div>
                 <button
                   className="btn small"

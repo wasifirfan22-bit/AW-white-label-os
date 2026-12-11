@@ -37,7 +37,7 @@ export function expiryLabel(expiresAt: string | null | undefined, now: Date = ne
   const status = expiryStatus(expiresAt, now);
   if (status === 'none') return 'No expiry set';
   const d = new Date(expiresAt as string);
-  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const date = d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
   if (status === 'expired') return `Expired ${date}`;
   const days = daysUntilExpiry(expiresAt, now) as number;
   return days === 0 ? `Expires today (${date})` : `Expires ${date} (${days} days left)`;

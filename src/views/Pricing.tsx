@@ -56,7 +56,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <h1 className="pricing-headline">One plan. Your brand.<br />Your clients.</h1>
           <p className="pricing-para">
             {PLATFORM_NAME} gives you a complete white-label platform to build and sell AI agents
-            under your own name. One yearly fee covers your dashboard, your agents and your clients.
+            under your own name. One yearly fee in US dollars covers your dashboard, your agents and your clients — sell to businesses in the US, UK, Dubai/UAE and worldwide, under your own brand. Your clients can be billed in their own currency (USD, GBP, EUR, AED and more).
           </p>
           <p className="pricing-para">
             You set the prices your clients pay. We keep the platform running, updated and ready
@@ -67,11 +67,11 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         <section className="pricing-split" aria-label="Annual plan">
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
-            <p className="pricing-fee-amount">PKR {fee.toLocaleString()}</p>
-            <p className="pricing-fee-note">Billed annually.</p>
+            <p className="pricing-fee-amount">${fee.toLocaleString()}</p>
+            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout arrive in Phase 2; bank transfer (USD) is available now.</p>
             {settings.foundingFeePkr !== null && (
               <p className="pricing-fee-sub">
-                {settings.foundingLabel} · Regular fee PKR {settings.yearlyFeePkr.toLocaleString()}
+                {settings.foundingLabel} · Regular fee ${settings.yearlyFeePkr.toLocaleString()}
               </p>
             )}
             <p className="pricing-fee-sub">Unlimited agents and clients for a full year.</p>
@@ -110,7 +110,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
 
         <section className="pricing-cta">
-          <p className="pricing-cta-fee">Annual Plan Fee · PKR {fee.toLocaleString()} · Billed annually</p>
+          <p className="pricing-cta-fee">Annual Plan Fee · ${fee.toLocaleString()} · Billed annually</p>
           <h2>Start selling AI agents under your own brand.</h2>
           <button type="button" className="pill-btn black big" onClick={onGetStarted}>Get Started</button>
         </section>

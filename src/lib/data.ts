@@ -302,7 +302,7 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     firstMessage: r.first_message || r.greeting,
     systemPrompt: r.system_prompt ?? '',
     personalityDefault: r.personality_default !== false,
-    timezone: r.timezone || 'Asia/Karachi',
+    timezone: r.timezone || 'America/New_York',
     language: r.language || 'English',
     llmModel: resolveGeminiModel(r.llm_model),
     responsiveness: r.responsiveness ?? 50,
@@ -853,7 +853,7 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     support_email: string | null;
   };
   return {
-    yearlyFeePkr: Number(r.yearly_fee_pkr) || 69900,
+    yearlyFeePkr: Number(r.yearly_fee_pkr) || 249,
     foundingFeePkr: r.founding_fee_pkr,
     foundingLabel: r.founding_label || 'Founding seller offer',
     phonePriceUsd: Number(r.phone_price_usd),
@@ -870,16 +870,22 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
 // ---------- Invoices + subscriptions (Client Billing / Payments) ----------
 
 function invoiceMethodToUi(m: string | null): PaymentRecord['method'] {
+  if (m === 'card') return 'Card';
+  if (m === 'paypal') return 'PayPal';
   if (m === 'jazzcash') return 'JazzCash';
+  if (m === 'easypaisa') return 'Easypaisa';
   if (m === 'bank') return 'Bank';
   if (m === 'cash') return 'Cash';
   return 'Other';
 }
 
 function invoiceMethodToDb(m: PaymentRecord['method']): string | null {
+  if (m === 'Card') return 'card';
   if (m === 'JazzCash') return 'jazzcash';
+  if (m === 'Easypaisa') return 'easypaisa';
   if (m === 'Bank') return 'bank';
   if (m === 'Cash') return 'cash';
+  // PayPal has no DB method value yet (Phase 2 gateway) — stored as null.
   return null;
 }
 
@@ -933,16 +939,22 @@ interface PaymentLinkRow {
 }
 
 function paymentLinkMethodToUi(m: string | null): PaymentLink['method'] {
+  if (m === 'card') return 'Card';
+  if (m === 'paypal') return 'PayPal';
   if (m === 'jazzcash') return 'JazzCash';
+  if (m === 'easypaisa') return 'Easypaisa';
   if (m === 'bank') return 'Bank';
   if (m === 'cash') return 'Cash';
   return 'Other';
 }
 
 function paymentLinkMethodToDb(m: PaymentLink['method']): string | null {
+  if (m === 'Card') return 'card';
   if (m === 'JazzCash') return 'jazzcash';
+  if (m === 'Easypaisa') return 'easypaisa';
   if (m === 'Bank') return 'bank';
   if (m === 'Cash') return 'cash';
+  // PayPal has no DB method value yet (Phase 2 gateway) — stored as null.
   return null;
 }
 

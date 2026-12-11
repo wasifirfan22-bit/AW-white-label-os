@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AppState, PaymentRequest, PlatformSettings, PromoCode } from '../lib/types';
-import { PLATFORM_NAME } from '../lib/config';
+import { PLATFORM_NAME, effectiveYearlyFee } from '../lib/config';
 import type { PlatformLeadRow } from '../lib/supabase';
 import {
   addPromoCode,
@@ -205,7 +205,7 @@ export default function OwnerDashboard({
     onSaveSettings(settings);
     // Batch 9: a fee change leaves an audit record (who + when + new fee).
     if (settings.yearlyFeePkr !== state.settings.yearlyFeePkr) {
-      const detail = `yearly fee PKR ${state.settings.yearlyFeePkr.toLocaleString()} -> PKR ${settings.yearlyFeePkr.toLocaleString()}`;
+      const detail = `yearly fee $${state.settings.yearlyFeePkr.toLocaleString()} -> $${settings.yearlyFeePkr.toLocaleString()}`;
       if (realMode) {
         void logOwnerAction('fee_change', 'settings', '1', detail);
       } else {
@@ -426,7 +426,7 @@ export default function OwnerDashboard({
       return;
     }
     onVerifyPaymentRequest(r.id);
-    appendAudit(demoAuditEntry('verify_payment', 'payment_request', r.id, `${r.name} (${r.email}), PKR ${r.amountPkr.toLocaleString()} — access 1 year`));
+    appendAudit(demoAuditEntry('verify_payment', 'payment_request', r.id, `${r.name} (${r.email}), $${r.amountPkr.toLocaleString()} — access 1 year`));
     setRequestMsg(`Verified (demo). Seller ${r.email} is now active — now tap Send WhatsApp on their request to notify them.`);
   }
 
@@ -574,7 +574,7 @@ export default function OwnerDashboard({
   const selectedSeller = oversightData.sellers.find((s) => s.id === selectedSellerId) ?? null;
   const selectedClient = oversightData.clients.find((c) => c.id === selectedClientId) ?? null;
 
-  const effectiveFee = state.settings.foundingFeePkr ?? state.settings.yearlyFeePkr;
+  const effectiveFee = effectiveYearlyFee(state.settings);
   const methodsSet = [
     state.settings.iban ? 'Bank' : null,
     state.settings.jazzcash ? 'JazzCash' : null,
@@ -613,13 +613,13 @@ export default function OwnerDashboard({
       {activeTab === 'settings' && (
       <div className="card wide">
         <h2>Platform Settings</h2>
-        <p className="muted">Set the yearly fee sellers pay. The landing, pricing and checkout pages always show the values set here.</p>
+        <p className="muted">Set the yearly fee sellers pay, in US dollars (seed $249/year — change it here any time). The landing, pricing and checkout pages always show the values set here.</p>
         <div className="form-grid">
-          <label>Yearly platform fee (PKR)
+          <label>Yearly platform fee (USD $)
             <input type="number" min="0" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
-          <label>Founding / discount fee (PKR, leave blank for no discount)
-            <input type="number" min="0" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 49900" />
+          <label>Founding / discount fee (USD $, leave blank for no discount)
+            <input type="number" min="0" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 199" />
           </label>
           <label>Founding offer label
             <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} />
@@ -633,22 +633,22 @@ export default function OwnerDashboard({
         </div>
 
         <h3>Checkout payment details</h3>
-        <p className="muted">Shown to sellers on checkout Step 2. A method with empty details is hidden on checkout. Bank transfer needs an IBAN to appear.</p>
+        <p className="muted">Shown to sellers on checkout Step 2, bank transfer (USD) first. Card (Stripe) and PayPal arrive in Phase 2 and are shown disabled until connected. JazzCash/Easypaisa stay available last for Pakistan-based sellers. A method with empty details is hidden on checkout.</p>
         <div className="form-grid">
           <label>Bank name
-            <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Meezan Bank" />
+            <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" />
           </label>
           <label>Account title
             <input value={accountTitle} onChange={(e) => setAccountTitle(e.target.value)} placeholder="e.g. AW Tech Solutions" />
           </label>
           <label>IBAN
-            <input value={iban} onChange={(e) => setIban(e.target.value)} placeholder="PK00 XXXX 0000 0000 0000 0000" />
+            <input value={iban} onChange={(e) => setIban(e.target.value)} placeholder="GB00 XXXX 0000 0000 0000 00 / account number" />
           </label>
-          <label>JazzCash number
-            <input value={jazzcashNum} onChange={(e) => setJazzcashNum(e.target.value)} placeholder="03xx-xxxxxxx" />
+          <label>JazzCash number (Pakistan, optional)
+            <input value={jazzcashNum} onChange={(e) => setJazzcashNum(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" />
           </label>
-          <label>Easypaisa number
-            <input value={easypaisaNum} onChange={(e) => setEasypaisaNum(e.target.value)} placeholder="03xx-xxxxxxx" />
+          <label>Easypaisa number (Pakistan, optional)
+            <input value={easypaisaNum} onChange={(e) => setEasypaisaNum(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" />
           </label>
           <label>Support email (optional)
             <input value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} type="email" placeholder="Leave blank to hide" />
@@ -657,8 +657,8 @@ export default function OwnerDashboard({
         <p className="muted small">Support email is shown in the pricing footer and on checkout only when set. It never defaults to your login email.</p>
 
         <p className="muted">
-          Currently live: <strong>PKR {effectiveFee.toLocaleString()}/year</strong>
-          {state.settings.foundingFeePkr !== null && <> ({state.settings.foundingLabel}, standard fee PKR {state.settings.yearlyFeePkr.toLocaleString()})</>}
+          Currently live: <strong>${effectiveFee.toLocaleString()}/year</strong>
+          {state.settings.foundingFeePkr !== null && <> ({state.settings.foundingLabel}, standard fee ${state.settings.yearlyFeePkr.toLocaleString()})</>}
           {' '}· Phone ${state.settings.phonePriceUsd}/month · Domain ${state.settings.domainPriceUsd}/month
           {' '}· Checkout methods: {methodsSet.length ? methodsSet.join(', ') : 'none set yet'}
         </p>
@@ -815,7 +815,7 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Sellers</h2>
         <p className="owner-summary-line">
-          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon · PKR {oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
+          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon · ${oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
         </p>
 
         {selectedClient && selectedSeller ? (
@@ -849,7 +849,7 @@ export default function OwnerDashboard({
               const latest = subs[0];
               return (
                 <p>
-                  Status: <strong>{latest.status}</strong> · PKR {latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                  Status: <strong>{latest.status}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
                 </p>
               );
             })()}
@@ -1080,7 +1080,7 @@ export default function OwnerDashboard({
                     {r.email} · {r.phone} · {r.at}
                   </div>
                   <div className="small">
-                    PKR {r.amountPkr.toLocaleString()} · {METHOD_LABELS[r.method]}
+                    ${r.amountPkr.toLocaleString()} · {METHOD_LABELS[r.method]}
                     {r.promoCode ? ` · Promo ${r.promoCode}${r.discountPercent !== null ? ` (−${r.discountPercent}%)` : ''}` : ''}
                     {r.referrerSellerId ? ` · Referred by seller ${r.referrerSellerId.slice(0, 8)}…` : ''}
                   </div>

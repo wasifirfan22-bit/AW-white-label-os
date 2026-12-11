@@ -13,7 +13,7 @@ function check(name, fn) {
 const full = buildOutreachDraft({
   businessName: 'Glow Salon',
   industry: 'Salon',
-  city: 'Karachi',
+  city: 'London',
   sellerName: 'Wasif',
   brandName: 'AW Tech Solutions',
   landingLink: 'https://example.com/#/join/seller-1',
@@ -31,7 +31,7 @@ check('brand, seller and landing link filled in', () => {
 });
 
 check('city and industry used', () => {
-  assert.ok(full.body.includes('Karachi'));
+  assert.ok(full.body.includes('London'));
   assert.ok(full.body.toLowerCase().includes('salon businesses'));
 });
 
@@ -72,6 +72,12 @@ const blank = buildOutreachDraft({ businessName: '   ' });
 check('blank business name falls back cleanly', () => {
   assert.ok(blank.body.includes('your business'));
   assert.ok(!blank.subject.includes('  '));
+});
+
+check('price in dollars when set', () => {
+  const d = buildOutreachDraft({ businessName: 'Glow Salon', city: 'Dubai', priceUsd: 499 });
+  assert.ok(d.body.includes('$499/month'));
+  assert.ok(!d.body.includes('Rs.'));
 });
 
 console.log(`\n${passed} tests passed`);

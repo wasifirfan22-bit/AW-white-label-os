@@ -90,7 +90,7 @@ export interface Client {
   website?: string; // business website (demo mode; no clients.website column in Phase 1)
   reviewUrl?: string; // Google review link — used by "Ask for review" (demo mode; no column in Phase 1)
   city: string;
-  monthlyPrice: number; // PKR, seller sets this
+  monthlyPrice: number; // in seller currency (USD default), seller sets this
   demo: boolean;
   // Batch 6 client self-signup: a client who joins from the seller's signup
   // link starts as 'pending' — the seller approves them in the Clients tab,
@@ -198,7 +198,7 @@ export interface PaymentRecord {
   clientId: string; // '' = platform-level / other
   label: string;
   amount: number;
-  method: 'JazzCash' | 'Bank' | 'Cash' | 'Other';
+  method: 'Card' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
   status: 'Paid' | 'Pending';
   at: string;
   /** Batch 9: payment-link id this record verifies (double-verify guard). */
@@ -242,6 +242,7 @@ export interface Brand {
   logoUrl: string; // seller logo (data URL in demo, empty = default AW Tech logo)
   // Payment details the seller receives client payments on — shown on the
   // seller's payment links so a client can pay by JazzCash, Easypaisa or bank.
+  currency?: string; // seller billing currency code, USD default
   payJazzcash?: string;
   payEasypaisa?: string;
   payBankName?: string;
@@ -274,8 +275,9 @@ export interface PaymentLink {
   sellerId: string; // '' in demo mode
   clientId: string;
   label: string;
-  amountPkr: number;
-  method: 'JazzCash' | 'Bank' | 'Cash' | 'Other';
+  amountPkr: number; // amount in `currency` (DB column name kept)
+  currency?: string;
+  method: 'Card' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
   status: 'active' | 'paid' | 'cancelled';
   reference?: string; // client-entered payment reference
   paidAt?: string;
@@ -340,7 +342,8 @@ export interface PaymentRequest {
   phone: string;
   promoCode: string | null;
   discountPercent: number | null; // snapshot of percent at submit time
-  amountPkr: number;
+  amountPkr: number; // amount in `currency` (DB column name kept)
+  currency?: string;
   method: CheckoutMethod;
   receiptPath: string | null; // real: storage path; demo: receipt file name
   status: PaymentRequestStatus;

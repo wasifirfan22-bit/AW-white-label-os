@@ -59,7 +59,7 @@ function platformKnowledge(settings: PlatformSettings): string {
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
     `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: first view a demo, then take a yearly platform account. You receive a branded dashboard, a landing page and a client portal. To arrange your demo, leave your name and number here or message us on WhatsApp.`,
-    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is PKR ${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee PKR ${settings.yearlyFeePkr.toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is $${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee $${settings.yearlyFeePkr.toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
     `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
     `Q: Whose API keys are used LLM voice cost charges? A: The LLM and voice API keys belong to the seller — usage is billed directly to the seller's own provider account. AW Tech does not provide free keys, so the seller's costs stay fully under their own control.`,
@@ -75,10 +75,10 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
     business: 'Demo Salon',
     greeting: 'Welcome to Demo Salon. (This is demo mode — a real salon agent would reply just like this.) Ask about prices or booking to try it.',
     knowledge: [
-      'Q: What is the haircut price cost charges? A: Haircuts start at Rs. 800, or Rs. 1,200 with styling. (Demo prices)',
-      'Q: Bridal package price services? A: Bridal packages start at Rs. 25,000, including a makeup trial. (Demo prices)',
+      'Q: What is the haircut price cost charges? A: Haircuts start at $25, or $40 with styling. (Demo prices)',
+      'Q: Bridal package price services? A: Bridal packages start at $499, including a makeup trial. (Demo prices)',
       'Q: What are your timings hours opening times? A: We are open every day from 11 am to 9 pm.',
-      'Q: Facial price services treatments? A: HydraFacial is Rs. 4,500 and a cleanup is Rs. 1,500. (Demo prices)',
+      'Q: Facial price services treatments? A: HydraFacial is $120 and a cleanup is $45. (Demo prices)',
       'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
   },
@@ -86,9 +86,9 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
     business: 'Demo Dental Clinic',
     greeting: 'Welcome to Demo Dental Clinic. (This is demo mode.) Ask about appointments or fees to try it.',
     knowledge: [
-      'Q: What is the consultation fee price cost? A: The consultation fee is Rs. 1,000. (Demo prices)',
+      'Q: What is the consultation fee price cost? A: The consultation fee is $60. (Demo prices)',
       'Q: What are your timings hours opening times? A: The clinic is open Monday to Saturday, from 10 am to 10 pm.',
-      'Q: Root canal price cost charges? A: Root canal treatment starts at Rs. 12,000. (Demo prices)',
+      'Q: Root canal price cost charges? A: Root canal treatment starts at $12,000. (Demo prices)',
       'Q: What services treatments do you offer? A: We offer consultations and root canal treatment, with more services confirmed by the clinic team. (Demo services)',
       'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
@@ -98,7 +98,7 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
     greeting: 'Welcome to Demo Restaurant. (This is demo mode.) Ask about table booking or the menu to try it.',
     knowledge: [
       'Q: Can I book a table reservation booking? A: Of course — please share your name and number and we will reserve your table.',
-      'Q: What are your menu prices food dishes services? A: Chicken karahi Rs. 1,800, biryani Rs. 450, BBQ platter Rs. 2,500. (Demo prices)',
+      'Q: What are your menu prices food dishes services? A: Grilled chicken $18, biryani $14, BBQ platter $32. (Demo prices)',
       'Q: What are your timings hours opening times? A: We are open every day from 12 noon to 12 midnight.',
       'Q: Do you offer home delivery? A: Yes, home delivery is available within 5 km and takes about 45 minutes.',
       'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
@@ -108,7 +108,7 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
     business: 'Demo Gym',
     greeting: 'Welcome to Demo Gym. (This is demo mode.) Ask about membership or a trial to try it.',
     knowledge: [
-      'Q: What is the monthly fee membership price cost? A: Monthly membership is Rs. 5,000 with free admission. (Demo prices)',
+      'Q: What is the monthly fee membership price cost? A: Monthly membership is $49 with free admission. (Demo prices)',
       'Q: What are your timings hours opening times? A: The gym is open from 6 am to 11 pm, and on Sundays from 8 am to 2 pm.',
       'Q: Do you offer a trial demo? A: Yes, your first day is a free trial — please share your name and number and we will book your trial.',
       'Q: What services facilities do you offer? A: Membership includes full gym access during opening hours, with a free first-day trial. (Demo services)',
@@ -451,7 +451,7 @@ export default function LandingDemoAgent({
     if (leadStage === 'askPhone') {
       const digits = text.replace(/\D/g, '');
       if (digits.length < 7) {
-        agentReply(withUser, 'That number does not look right. Please enter your mobile/WhatsApp number again, for example 0300-1234567.');
+        agentReply(withUser, 'That number does not look right. Please enter your mobile/WhatsApp number again, for example +44 20 7946 0958.');
         return;
       }
       if (!isSupabaseConfigured || !supabase) {

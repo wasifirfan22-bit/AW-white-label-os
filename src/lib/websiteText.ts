@@ -52,7 +52,7 @@ function isJunkSentence(s: string): boolean {
 export function pickKnowledgeLines(text: string, businessName: string, maxLines = 12): string[] {
   const lines: string[] = [`Business: ${businessName}`];
   const seen = new Set<string>();
-  // Protect abbreviations whose period is not a sentence end ("Rs. 800"
+  // Protect abbreviations whose period is not a sentence end ("$800"
   // must stay one sentence, not split into "Rs." + "800 ...").
   const protectedText = (text || '')
     .replace(/\bRs\./g, 'Rs\u0001')

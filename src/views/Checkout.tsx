@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
+import { COMPANY_NAME, COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { submitPaymentRequest, validatePromo } from '../lib/realData';
 import { referralFromHash } from '../lib/clientShare';
@@ -33,7 +33,7 @@ interface AppliedPromo {
 const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello Wasif, I need help with my ${PLATFORM_NAME} checkout.`);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const METHOD_LABELS: Record<CheckoutMethod, string> = {
-  bank: 'Bank transfer',
+  bank: 'Bank transfer (USD)',
   jazzcash: 'JazzCash',
   easypaisa: 'Easypaisa',
 };
@@ -89,6 +89,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [country, setCountry] = useState(COUNTRIES[0].name);
   const [consent, setConsent] = useState(false);
   const [touched, setTouched] = useState({ name: false, email: false, phone: false });
 
@@ -201,7 +202,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         const updated = { code: appliedPromo.code, percentOff };
         setAppliedPromo(updated);
         setSubmitting(false);
-        setSubmitNotice(`Promo updated: your total is now PKR ${discountedFee(baseFee, percentOff).toLocaleString()}. Please review and submit again.`);
+        setSubmitNotice(`Promo updated: your total is now $${discountedFee(baseFee, percentOff).toLocaleString()}. Please review and submit again.`);
         return;
       }
       snapshotPromo = appliedPromo;
@@ -264,7 +265,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         </button>
         <div className="checkout-brand-bottom">
           <h1>Build your AI agent business.</h1>
-          <p>Your brand. Your clients. One yearly plan.</p>
+          <p>Your brand. Your clients — US, UK, Dubai and worldwide. One yearly plan in USD, unlimited agents and clients.</p>
         </div>
       </aside>
 
@@ -282,11 +283,11 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
                 <span>Annual plan — 1 year</span>
                 {appliedPromo ? (
                   <span>
-                    <s>PKR {baseFee.toLocaleString()}</s>{' '}
-                    <strong>PKR {total.toLocaleString()}</strong>
+                    <s>${baseFee.toLocaleString()}</s>{' '}
+                    <strong>${total.toLocaleString()}</strong>
                   </span>
                 ) : (
-                  <strong>PKR {total.toLocaleString()} /year</strong>
+                  <strong>${total.toLocaleString()} /year</strong>
                 )}
               </div>
               {appliedPromo && (
@@ -297,7 +298,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
               )}
               <div className="co-summary-row co-summary-total">
                 <span>Total to pay</span>
-                <strong>PKR {total.toLocaleString()}</strong>
+                <strong>${total.toLocaleString()}</strong>
               </div>
               <p className="muted small">Billed annually. One payment for a full year.</p>
             </div>
@@ -314,7 +315,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
                 {promoBusy ? 'Checking…' : 'Apply'}
               </button>
             </div>
-            {appliedPromo && <p className="ok">Promo applied — your total is now PKR {total.toLocaleString()}.</p>}
+            {appliedPromo && <p className="ok">Promo applied — your total is now ${total.toLocaleString()}.</p>}
             {promoError && <p className="err">{promoError}</p>}
             {!isRealMode && <p className="muted small">Demo mode: try promo code WELCOME10 (10% off, demo).</p>}
 
@@ -342,12 +343,17 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
             <p className="muted small">Use the email you will sign up with — your seller account is claimed with this same email after approval.</p>
 
+            <label className="co-field">Country
+              <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
+                {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.dial})</option>)}
+              </select>
+            </label>
             <label className="co-field">Phone / WhatsApp number
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 onBlur={() => setTouched((t) => ({ ...t, phone: true }))}
-                placeholder="03xx-xxxxxxx"
+                placeholder="+1 555 000 0000 / +44 20 0000 0000"
                 type="tel"
                 autoComplete="tel"
               />
@@ -376,8 +382,8 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
           <>
             <button type="button" className="co-text-btn co-back" onClick={() => setStep(1)}>← Back to Step 1</button>
             <p className="co-step">Step 2 of 2</p>
-            <h2 className="co-title">Pay PKR {total.toLocaleString()}</h2>
-            <p className="muted">Pay using one method below, then upload your receipt. We verify it and activate your seller account.</p>
+            <h2 className="co-title">Pay ${total.toLocaleString()}</h2>
+            <p className="muted">Pay in USD using one method below, then upload your receipt. We verify it and activate your seller account. Card (Stripe) and PayPal checkout arrive in Phase 2 — they are not connected yet, so no card payment is taken here.</p>
 
             {availableMethods.length === 0 ? (
               <div className="co-summary">
@@ -387,6 +393,10 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
               </div>
             ) : (
               <>
+                <div className="co-methods" aria-label="Coming in Phase 2">
+                  <button type="button" className="co-method" disabled title="Phase 2">Card (Stripe) — Phase 2</button>
+                  <button type="button" className="co-method" disabled title="Phase 2">PayPal — Phase 2</button>
+                </div>
                 <div className="co-methods" role="radiogroup" aria-label="Payment method">
                   {availableMethods.map((m) => (
                     <button
@@ -416,7 +426,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
                   {selectedMethod === 'easypaisa' && settings.easypaisa?.trim() && (
                     <CopyField label="Easypaisa number" value={settings.easypaisa.trim()} />
                   )}
-                  <p className="muted small">Send PKR {total.toLocaleString()} to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
+                  <p className="muted small">Send ${total.toLocaleString()} to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
                 </div>
 
                 <div className="co-upload">
@@ -465,7 +475,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             </p>
             <div className="co-summary">
               <div className="co-summary-row"><span>Email</span><strong>{email.trim().toLowerCase()}</strong></div>
-              <div className="co-summary-row"><span>Amount</span><strong>PKR {total.toLocaleString()}</strong></div>
+              <div className="co-summary-row"><span>Amount</span><strong>${total.toLocaleString()}</strong></div>
               <div className="co-summary-row"><span>Method</span><strong>{selectedMethod ? METHOD_LABELS[selectedMethod] : '—'}</strong></div>
               {appliedPromo && (
                 <div className="co-summary-row"><span>Promo</span><strong>{appliedPromo.code} (−{appliedPromo.percentOff}%)</strong></div>

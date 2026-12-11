@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { isRealMode } from '../lib/supabase';
 import { getPaymentLink, type PublicPaymentLink } from '../lib/realData';
 import type { AppState, Brand, PaymentLink } from '../lib/types';
+import { formatMoney, sellerCurrency } from '../lib/config';
 
 interface Props {
   token: string;
@@ -27,7 +28,10 @@ type Resolved =
   | { kind: 'remote'; link: PublicPaymentLink };
 
 function methodLabel(method: string): string {
+  if (method === 'card') return 'Card (Stripe) — Phase 2';
+  if (method === 'paypal') return 'PayPal — Phase 2';
   if (method === 'jazzcash') return 'JazzCash';
+  if (method === 'easypaisa') return 'Easypaisa';
   if (method === 'bank') return 'Bank transfer';
   if (method === 'cash') return 'Cash';
   return 'Other';
@@ -120,7 +124,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
           <>
             <h2>{businessName}</h2>
             <p className="muted">{label}</p>
-            <p className="big-amount">Rs. {amount.toLocaleString()}</p>
+            <p className="big-amount">{formatMoney(amount, resolved?.kind === 'local' ? resolved.link.currency ?? sellerCurrency() : sellerCurrency())}</p>
             <p className="muted">Pay by {method}</p>
             {status === 'cancelled' && (
               <p className="err">This payment link was cancelled by the seller. Please ask for a new link.</p>
@@ -133,26 +137,26 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
                 <h3>How to pay</h3>
                 {hasPayDetails ? (
                   <ul className="list">
-                    {pay?.jazzcash && <li><strong>JazzCash:</strong> {pay.jazzcash}</li>}
-                    {pay?.easypaisa && <li><strong>Easypaisa:</strong> {pay.easypaisa}</li>}
                     {(pay?.bankName || pay?.accountNumber) && (
                       <li>
-                        <strong>Bank{pay?.bankName ? ` (${pay.bankName})` : ''}:</strong>{' '}
+                        <strong>Bank transfer{pay?.bankName ? ` (${pay.bankName})` : ''}:</strong>{' '}
                         {pay?.accountTitle ? `${pay.accountTitle} — ` : ''}{pay?.accountNumber ?? ''}
                       </li>
                     )}
+                    {pay?.jazzcash && <li><strong>JazzCash (Pakistan):</strong> {pay.jazzcash}</li>}
+                    {pay?.easypaisa && <li><strong>Easypaisa (Pakistan):</strong> {pay.easypaisa}</li>}
+                    <li className="muted">Card (Stripe) and PayPal checkout arrive in Phase 2 — pay by bank transfer above for now.</li>
                   </ul>
                 ) : (
                   <p className="muted">
-                    The seller has not added payment details yet — please contact them for the JazzCash
-                    or bank details before paying.
+                    The seller has not added payment details yet — please contact them for the bank transfer details before paying.
                   </p>
                 )}
                 <label className="block">Payment reference (optional)
                   <input
                     value={reference}
                     onChange={(e) => setReference(e.target.value)}
-                    placeholder="e.g. JazzCash transaction ID"
+                    placeholder="e.g. bank transfer reference"
                     aria-label="Payment reference"
                   />
                 </label>

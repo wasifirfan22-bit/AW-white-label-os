@@ -1,8 +1,11 @@
 import type { Client } from './types';
 
-/** WhatsApp digits for a Pakistani number: strip non-digits, 0 → 92. */
+/** WhatsApp digits for any country: keep the full international number
+ *  (+1 US, +44 UK, +971 UAE, +92 PK …). A leading 00 becomes the country
+ *  code; a bare local 0 number cannot be guessed, so sellers enter the
+ *  country code — the placeholders show +1 / +44 examples. */
 export function waDigits(phone: string): string {
-  return phone.replace(/\D/g, '').replace(/^0/, '92');
+  return phone.replace(/\D/g, '').replace(/^00/, '');
 }
 
 /** Prepared portal-access message the seller sends in one tap (WhatsApp / email). */

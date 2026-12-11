@@ -399,7 +399,7 @@ interface FinderBlockProps {
   results: FinderResult[];
   requested: number;
   note: string;
-  // Parsed from the finder query ("... in Karachi"); used in the draft.
+  // Parsed from the finder query ("... in London"); used in the draft.
   city?: string;
   sellerName?: string;
   brandName?: string;
@@ -672,8 +672,8 @@ export default function AIHome(p: AIHomeProps) {
           role: 'agent',
           source: 'offline',
           text: aiStatus === 'ready'
-            ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of salons in Karachi" to search your prospects and draft an outreach email.'
-            : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of salons in Karachi" to search your prospects and draft an outreach email.',
+            ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of salons in London" to search your prospects and draft an outreach email.'
+            : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of salons in London" to search your prospects and draft an outreach email.',
         };
     setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...withUser, reply] } : c)));
     setAsking(false);
@@ -800,7 +800,7 @@ export default function AIHome(p: AIHomeProps) {
               <input
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Ask anything… or type: Find me 10 emails of salons in Karachi"
+                placeholder="Ask anything… or type: Find me 10 emails of salons in London"
                 aria-label="Ask Ava, describe the agent you want to build, or ask for leads"
               />
               <button

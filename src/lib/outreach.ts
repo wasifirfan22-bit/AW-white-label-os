@@ -13,6 +13,8 @@ export interface OutreachDraftInput {
   sellerName?: string;
   brandName?: string;
   landingLink?: string;
+  /** Optional monthly price in USD; shown only when the seller sets it. */
+  priceUsd?: number;
 }
 
 export interface OutreachDraft {
@@ -63,6 +65,9 @@ export function buildOutreachDraft(input: OutreachDraftInput): OutreachDraft {
     );
   }
 
+  if (input.priceUsd && input.priceUsd > 0) {
+    lines.push(`Plans start from $${input.priceUsd.toLocaleString('en-US')}/month, with no long-term contract.`, '');
+  }
   lines.push('Would a short demo this week work for you?', '');
 
   if (seller && brand) lines.push('Best regards,', seller, brand);

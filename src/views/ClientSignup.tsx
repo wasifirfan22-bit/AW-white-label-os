@@ -8,7 +8,7 @@ import { useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { registerClient } from '../lib/data';
 import type { BusinessType } from '../lib/types';
-import { PLATFORM_NAME } from '../lib/config';
+import { COUNTRIES, PLATFORM_NAME } from '../lib/config';
 
 export default function ClientSignup({ sellerId }: { sellerId: string }) {
   const [businessName, setBusinessName] = useState('');
@@ -16,6 +16,7 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
   const [contactName, setContactName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [country, setCountry] = useState(COUNTRIES[0].name);
   const [city, setCity] = useState('');
   const [website, setWebsite] = useState('');
   const [password, setPassword] = useState('');
@@ -106,11 +107,16 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
                 <option value="other">Other</option>
               </select>
             </label>
-            <label>Your name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Ayesha Khan" required /></label>
-            <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.pk" required autoComplete="email" /></label>
+            <label>Your name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Sarah Smith" required /></label>
+            <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" required autoComplete="email" /></label>
             <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" required autoComplete="new-password" /></label>
-            <label>Phone / WhatsApp<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="03xx-xxxxxxx" /></label>
-            <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="Karachi" /></label>
+            <label>Country
+              <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
+                {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.dial})</option>)}
+              </select>
+            </label>
+            <label>Phone / WhatsApp<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
+            <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
             <label>Website (optional)<input type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://yourwebsite.com" /></label>
             {error && <p className="err">{error}</p>}
             <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Request account'}</button>
