@@ -1160,3 +1160,33 @@ input, select, textarea { border-radius: 12px; }
   .cine-agent { flex-direction: column; align-items: flex-start; }
   .cine-cards { margin-top: -64px; }
 }
+
+/* ---- Hero blend fix 2026-12-11: seamless head mask + agent column
+   moved off the face. Live screen showed a square image edge and the
+   role/greeting text sitting over the cheek/nose/chin. ---- */
+.cine-head {
+  left: 46%; top: 44%;
+  transform: translate(-64%, -52%);
+  width: clamp(300px, 32vw, 470px);
+  opacity: .97;
+  -webkit-mask-image: radial-gradient(ellipse 56% 58% at 50% 46%, #000 34%, rgba(0,0,0,.62) 54%, rgba(0,0,0,.22) 68%, transparent 80%);
+  mask-image: radial-gradient(ellipse 56% 58% at 50% 46%, #000 34%, rgba(0,0,0,.62) 54%, rgba(0,0,0,.22) 68%, transparent 80%);
+}
+.cine-agent {
+  justify-self: end;
+  align-self: end;
+  width: min(340px, 100%);
+  padding-bottom: 2px;
+}
+.cine-agent-name,
+.cine-agent-role,
+.cine-agent-id .cine-greet-2,
+.cine-greet-hint {
+  text-shadow: 0 1px 14px rgba(10,25,45,.6), 0 1px 3px rgba(10,25,45,.45);
+}
+.cine-agent-role { color: rgba(255,255,255,.94); }
+.cine-agent-id .cine-greet-2 { max-width: 320px; }
+.cine-greet-hint { color: rgba(255,255,255,.78); }
+@media (max-width: 920px) {
+  .cine-agent { justify-self: auto; width: auto; }
+}
