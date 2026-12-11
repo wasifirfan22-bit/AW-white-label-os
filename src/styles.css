@@ -1116,9 +1116,10 @@ input, select, textarea { border-radius: 12px; }
 .cine-h-light { font-weight: 800; color: #fff; letter-spacing: -0.03em; }
 .cine-head {
   position: absolute; left: 50%; top: 46%; transform: translate(-38%, -50%);
-  width: clamp(280px, 30vw, 440px); height: auto; z-index: 1;
-  filter: drop-shadow(0 24px 60px rgba(8,25,45,.45));
-  pointer-events: none;
+  width: clamp(340px, 38vw, 560px); height: auto; z-index: 1;
+  pointer-events: none; user-select: none;
+  -webkit-mask-image: radial-gradient(ellipse 72% 72% at 50% 50%, #000 58%, transparent 98%);
+  mask-image: radial-gradient(ellipse 72% 72% at 50% 50%, #000 58%, transparent 98%);
 }
 .cine-agent { position: relative; z-index: 2; align-self: end; padding-bottom: 6px; }
 .cine-orb { width: clamp(84px, 8vw, 112px); }
@@ -1149,7 +1150,7 @@ input, select, textarea { border-radius: 12px; }
 .co-summary-total strong { color: #fff; }
 
 @media (max-width: 920px) {
-  .cine-head { left: auto; right: -30px; top: 30%; transform: translateY(-50%); width: 240px; opacity: .55; }
+  .cine-head { left: auto; right: -60px; top: 30%; transform: translateY(-50%); width: 300px; opacity: .6; }
   .cine-agent { align-self: auto; }
   .cine-orb { width: 84px; }
 }

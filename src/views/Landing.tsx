@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
 import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
 import LandingDemoAgent from '../components/LandingDemoAgent';
+import { HERO_HEAD_IMAGE } from '../assets/heroHead';
 
 interface Props {
   onSellerLogin: () => void;
@@ -57,35 +58,16 @@ function SparkleIcon() {
 
 
 function AgentHeadVisual() {
-  // Own CSS/SVG focal visual: AI head silhouette with a glowing visor and
-  // plus marks. No external image.
-  const plus = [
-    [18, 30], [82, 22], [90, 48], [12, 58], [70, 12], [28, 14], [94, 74], [8, 82],
-  ] as const;
+  // Premium AI head image, blended into the blue-grey hero with a soft
+  // radial mask so no square box edge shows.
   return (
-    <svg className="cine-head" viewBox="0 0 200 240" aria-hidden="true">
-      <defs>
-        <linearGradient id="aw-head" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#dbe7f5" />
-          <stop offset="55%" stopColor="#8fb0d4" />
-          <stop offset="100%" stopColor="#4d6f96" />
-        </linearGradient>
-        <linearGradient id="aw-visor" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#7dd3fc" />
-          <stop offset="55%" stopColor="#e0f2fe" />
-          <stop offset="100%" stopColor="#38bdf8" />
-        </linearGradient>
-      </defs>
-      {plus.map(([x, y], i) => (
-        <path key={i} d={`M${x} ${y - 4}v8M${x - 4} ${y}h8`} stroke="rgba(255,255,255,.75)" strokeWidth="1.6" strokeLinecap="round" />
-      ))}
-      <ellipse cx="100" cy="105" rx="58" ry="74" fill="url(#aw-head)" opacity="0.95" />
-      <path d="M42 105c0-48 26-82 58-82s58 34 58 82c0 40-24 74-58 74S42 145 42 105Z" fill="none" stroke="rgba(255,255,255,.5)" strokeWidth="1.5" />
-      <rect x="52" y="88" width="96" height="26" rx="13" fill="#0b1c30" />
-      <rect x="58" y="94" width="84" height="14" rx="7" fill="url(#aw-visor)" />
-      <path d="M78 150c7 6 15 9 22 9s15-3 22-9" fill="none" stroke="rgba(11,28,48,.55)" strokeWidth="3" strokeLinecap="round" />
-      <path d="M62 196c10-14 24-21 38-21s28 7 38 21l10 34H52Z" fill="rgba(219,231,245,.85)" />
-    </svg>
+    <img
+      className="cine-head"
+      src={HERO_HEAD_IMAGE}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+    />
   );
 }
 
