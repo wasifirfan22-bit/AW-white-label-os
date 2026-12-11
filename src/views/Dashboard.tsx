@@ -732,6 +732,7 @@ export default function Dashboard(p: Props) {
                       sellerName={sellerName}
                       sellerId={sellerIdForLink || 'demo'}
                       brandName={eff.state.brand.name}
+                      landingLink={signupLink}
                       prospects={eff.state.prospects}
                       onCreate={createGuidedAgent}
                       onCreated={openStudio}

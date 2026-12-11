@@ -8,6 +8,7 @@ import {
   saveGuidedDraft,
   type GuidedDraft,
 } from '../lib/drafts';
+import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
 
 export interface GuidedAgentInput {
   businessName: string;
@@ -397,11 +398,38 @@ interface FinderBlockProps {
   results: FinderResult[];
   requested: number;
   note: string;
+  // Parsed from the finder query ("... in Karachi"); used in the draft.
+  city?: string;
+  sellerName?: string;
+  brandName?: string;
+  // Seller's client signup / landing link, filled into every draft.
+  landingLink?: string;
 }
 
 export function FinderResults(p: FinderBlockProps) {
   const [copied, setCopied] = useState('');
   const [sourceFor, setSourceFor] = useState<string | null>(null);
+  const [draftFor, setDraftFor] = useState<string | null>(null);
+
+  function draftForResult(r: FinderResult) {
+    return buildOutreachDraft({
+      businessName: r.businessName,
+      industry: r.industry,
+      city: p.city,
+      sellerName: p.sellerName,
+      brandName: p.brandName,
+      landingLink: p.landingLink,
+    });
+  }
+
+  async function copyDraft(r: FinderResult) {
+    try {
+      await navigator.clipboard.writeText(outreachDraftText(draftForResult(r)));
+      setCopied(`Email draft for ${r.businessName} copied — paste it into Gmail.`);
+    } catch {
+      setCopied('Copy failed — please select the draft text and copy it manually.');
+    }
+  }
 
   async function copyAll() {
     const text = p.results.map((r) => `${r.businessName} <${r.email}>`).join('\n');
@@ -442,7 +470,9 @@ export function FinderResults(p: FinderBlockProps) {
         </p>
       ) : (
         <ul className="list">
-          {p.results.map((r) => (
+          {p.results.map((r) => {
+            const draft = draftForResult(r);
+            return (
             <li key={r.email} className="client-row">
               <div className="client-main">
                 <strong>{r.businessName}</strong>
@@ -450,9 +480,33 @@ export function FinderResults(p: FinderBlockProps) {
                 {sourceFor === r.email && (
                   <div className="muted small">Source: your Prospects list (added by you or your team).</div>
                 )}
+                {draftFor === r.email && (
+                  <div className="outreach-draft">
+                    <div className="muted small">Subject</div>
+                    <strong>{draft.subject}</strong>
+                    <pre className="outreach-draft-body">{draft.body}</pre>
+                    <div className="row-actions">
+                      <button className="btn small" onClick={() => copyDraft(r)}>Copy email</button>
+                      <a
+                        className="btn small"
+                        href={`mailto:${r.email}?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(draft.body)}`}
+                      >
+                        Send Email
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="row-actions">
-                <a className="btn small" href={`mailto:${r.email}?subject=${encodeURIComponent('Your AI agent demo')}`}>Send Email</a>
+                <button className="btn small" onClick={() => setDraftFor(draftFor === r.email ? null : r.email)}>
+                  {draftFor === r.email ? 'Hide email' : 'Write email'}
+                </button>
+                <a
+                  className="btn small"
+                  href={`mailto:${r.email}?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(draft.body)}`}
+                >
+                  Send Email
+                </a>
                 <a
                   className="btn small"
                   href={`https://www.google.com/search?q=${encodeURIComponent(r.businessName)}`}
@@ -464,7 +518,8 @@ export function FinderResults(p: FinderBlockProps) {
                 <button className="btn small" onClick={() => setSourceFor(sourceFor === r.email ? null : r.email)}>Source</button>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {p.note && <p className="muted small">{p.note}</p>}
@@ -483,6 +538,7 @@ interface ChatRecord {
   results?: FinderResult[];
   requested?: number;
   note?: string;
+  city?: string;
 }
 
 interface AIHomeProps {
@@ -494,6 +550,8 @@ interface AIHomeProps {
   usageSummary?: string;
   sellerName: string;
   brandName: string;
+  // Seller's client signup / landing link for outreach email drafts.
+  landingLink?: string;
   // Seller id for the GuidedBuilder draft key ('demo' when absent).
   sellerId?: string;
   prospects: Prospect[];
@@ -561,6 +619,7 @@ export default function AIHome(p: AIHomeProps) {
       results,
       requested: parsed.count,
       note,
+      city: parsed.city,
     }, ...cs]);
     setActiveId(id);
     setPrompt('');
@@ -722,8 +781,9 @@ export default function AIHome(p: AIHomeProps) {
             <div className="transcript">
               <div className="bubble user">{active.prompt}</div>
               <div className="bubble agent">
-                Here are the businesses I found in your prospects list. Use Send Email to reach out, or
-                add more prospects to widen the search.
+                Here are the businesses I found in your prospects list. Use Write email to get a
+                ready-to-send draft with your brand and landing link, or add more prospects to widen
+                the search.
               </div>
             </div>
             <FinderResults
@@ -731,6 +791,10 @@ export default function AIHome(p: AIHomeProps) {
               results={active.results ?? []}
               requested={active.requested ?? 10}
               note={active.note ?? ''}
+              city={active.city}
+              sellerName={p.sellerName}
+              brandName={p.brandName}
+              landingLink={p.landingLink}
             />
             <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
               <input
