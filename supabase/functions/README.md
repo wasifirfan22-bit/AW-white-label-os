@@ -17,11 +17,16 @@ https://<project-ref>.supabase.co/functions/v1/<function-name>
 
 1. Run DELTA #10 (`seller_secrets`, `phone_setup_requests`,
    `webhook_events`, `calls.provider_call_sid` / `calls.recording_sid`) in
-   the Supabase SQL Editor. It is the last section of `../schema.sql` and
-   is idempotent.
-2. Install the Supabase CLI and link the project:
+   the Supabase SQL Editor. The ready-to-paste file is
+   `../delta10_phase2.sql` (also the last section of `../schema.sql`); it
+   is idempotent, so re-running it is safe.
+2. Deploy each function either from the Supabase dashboard (no CLI
+   needed — see "Deploy from the dashboard" below) or with the Supabase
+   CLI linked to the project:
    `supabase link --project-ref <project-ref>`
-3. Set the secrets you have (names only below — never commit values):
+3. Set the secrets you have (names only below — never commit values).
+   Dashboard: **Edge Functions → Secrets** (or Project Settings → Edge
+   Functions → Secrets) → add each name/value. CLI:
 
    ```bash
    supabase secrets set GEMINI_API_KEY=<value>
@@ -34,6 +39,29 @@ https://<project-ref>.supabase.co/functions/v1/<function-name>
    injected by Supabase automatically; do not set them manually. The
    service-role key is used only inside these functions for database
    writes and must never ship to the browser.
+
+## Deploy from the dashboard (no CLI)
+
+Every function here is a single self-contained `index.ts` with no imports,
+so it can be deployed entirely from the browser:
+
+1. Supabase dashboard → project **AW white label hub**
+   (ref `qnftoibnbvivdxkbliuw`) → **Edge Functions** → **Deploy a new
+   function** → **Via Editor**.
+2. Name it exactly as the folder (`gemini-proxy`, `telephony-webhook`,
+   `whatsapp-webhook`, `stripe-webhook`, `create-checkout`), delete the
+   sample code, paste the whole matching `index.ts` from this repo, and
+   click **Deploy**.
+3. JWT verification per function: **ON** for `gemini-proxy` and
+   `create-checkout`; **OFF** for `telephony-webhook`, `whatsapp-webhook`
+   and `stripe-webhook` (providers send no Supabase JWT; each webhook
+   verifies its provider signature instead). In the dashboard this is the
+   function's **Details → Enforce JWT Verification** toggle — set it
+   right after the first deploy, before pointing any provider at the URL.
+4. Add the secrets (step 3 under Prerequisites), then reload the app and
+   check Settings → Phase 2 connections: a function only counts as live
+   when its status there and a real request agree — until then it stays
+   "Setup pending" / `503 not_configured`, which is the honest state.
 
 ## Functions
 
@@ -57,8 +85,10 @@ Response: `{ text, model, source: "server" }`
   20,000 each, history last 8 turns.
 - Secrets: `GEMINI_API_KEY`.
 - Status: **setup pending** until deployed with the secret set. The
-  frontend still calls Gemini directly until it is switched to this
-  endpoint; do not claim the browser key is hidden before that switch.
+  frontend is already proxy-first and falls back to a direct browser-key
+  call only while the proxy is not responding; do not claim the browser
+  key is hidden until the proxy answers on screen and the fallback key
+  is removed from the build.
 
 ### telephony-webhook — Twilio voice calls + SMS
 
@@ -199,8 +229,10 @@ entered on Stripe's hosted page and never touch this platform.
 - **Live today:** nothing in this folder. These functions are code-ready;
   each one becomes live only after deploy + secrets + provider setup, and
   answers `503 not_configured` until then.
-- **Database:** DELTA #10 must be run once in the SQL Editor.
-- **Frontend switch still required:** the app must be pointed at
-  `gemini-proxy` (and `create-checkout` for card payment links) before
-  the browser-side Gemini key can be removed. Until then, do not claim
-  the platform key is hidden from the browser.
+- **Database:** DELTA #10 (`../delta10_phase2.sql`) must be run once in
+  the SQL Editor.
+- **Frontend:** already proxy-first for Gemini answers, with a direct
+  browser-key fallback while the proxy is not responding. The
+  browser-side Gemini key can be removed only after `gemini-proxy`
+  answers on screen; until then, do not claim the platform key is hidden
+  from the browser.
