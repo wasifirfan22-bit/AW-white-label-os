@@ -37,7 +37,16 @@ export function resolveGeminiModel(raw?: string | null): GeminiModel {
 
 function readEnv(key: string): string {
   try {
-    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    // Static references first: some build variants (AI Studio) only
+    // substitute literal import.meta.env.VITE_* accesses, so a purely
+    // dynamic lookup can miss a secret that is Applied in the build.
+    const viteEnv = import.meta.env as Record<string, string | undefined> | undefined;
+    const staticValue =
+      key === 'VITE_GEMINI_API_KEY' ? import.meta.env?.VITE_GEMINI_API_KEY
+      : key === 'VITE_SUPABASE_URL' ? import.meta.env?.VITE_SUPABASE_URL
+      : key === 'VITE_SUPABASE_ANON_KEY' ? import.meta.env?.VITE_SUPABASE_ANON_KEY
+      : undefined;
+    if (staticValue) return staticValue;
     if (viteEnv && viteEnv[key]) return viteEnv[key];
   } catch { /* not Vite — fall through */ }
   try {
@@ -49,12 +58,21 @@ function readEnv(key: string): string {
 
 /** The platform (fallback) Gemini key from the environment, or '' when unset. */
 export function getPlatformGeminiKey(): string {
-  return readEnv('VITE_GEMINI_API_KEY').trim();
+  // Secrets pasted with surrounding quotes are common; strip one pair.
+  return readEnv('VITE_GEMINI_API_KEY').trim().replace(/^["']|["']$/g, '');
 }
 
-/** True when the value looks like a Gemini API key (starts with "AIza"). */
+/**
+ * True when the value plausibly is a Gemini API key. Older keys start
+ * with "AIza"; current Google AI Studio keys use a different prefix
+ * (e.g. "AQ."), so a prefix-only check wrongly rejected a valid Applied
+ * key, read as "AI not connected" and blocked the direct fallback.
+ * Accept any single token of plausible key length; the API itself is
+ * the real validator, and a rejected key still falls back honestly.
+ */
 export function isGeminiApiKey(value: string): boolean {
-  return value.trim().startsWith('AIza');
+  const v = value.trim().replace(/^["']|["']$/g, '');
+  return v.length >= 20 && !/\s/.test(v);
 }
 
 export function isGeminiConfigured(): boolean {
@@ -265,7 +283,7 @@ export async function askGeminiDetailed(
       history: opts.history ?? [],
       brainPrompt: opts.brainPrompt ?? '',
     },
-    10000,
+    6000,
   );
   if (proxied) return proxied;
   const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
@@ -305,6 +323,7 @@ export async function askGeminiDetailed(
       console.info('[Gemini] empty answer — keyword answers will be used');
       return null;
     }
+    cachedGeminiStatus = 'ready';
     console.info('[Gemini] AI answer received');
     return { text, model };
   } catch {
@@ -396,7 +415,7 @@ export async function askSellerAssistant(
       history,
       brainPrompt: system,
     },
-    15000,
+    8000,
   );
   if (proxied) return proxied;
   const key = getPlatformGeminiKey();
@@ -426,6 +445,7 @@ export async function askSellerAssistant(
     const data = (await res.json()) as GeminiResponse;
     const text = (data.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').trim();
     if (!text) return null;
+    cachedGeminiStatus = 'ready';
     console.info('[Gemini] AI Home answer received');
     return { text, model };
   } catch {

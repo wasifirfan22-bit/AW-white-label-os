@@ -592,8 +592,37 @@ function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// AI Home chat history survives leaving for the Advanced Dashboard and
+// coming back (AIHome unmounts on tab switch, so useState alone lost
+// every chat and the sidebar read "No chats yet"). History is the
+// seller's own prompts/answers only — no keys or secrets are stored.
+function chatHistoryKey(sellerId?: string): string {
+  return `aw-ai-home-chats:${sellerId ?? 'demo'}`;
+}
+function loadChatHistory(sellerId?: string): ChatRecord[] {
+  try {
+    const raw = window.localStorage.getItem(chatHistoryKey(sellerId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (c): c is ChatRecord =>
+        Boolean(c) && typeof c === 'object'
+        && typeof (c as ChatRecord).id === 'string'
+        && typeof (c as ChatRecord).title === 'string'
+        && ['build', 'finder', 'ask'].includes((c as ChatRecord).kind),
+    ).slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
 export default function AIHome(p: AIHomeProps) {
-  const [chats, setChats] = useState<ChatRecord[]>([]);
+  const [chats, setChats] = useState<ChatRecord[]>(() => loadChatHistory(p.sellerId));
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(chatHistoryKey(p.sellerId), JSON.stringify(chats.slice(0, 30)));
+    } catch { /* storage full/blocked — history stays in memory */ }
+  }, [chats, p.sellerId]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [initialType, setInitialType] = useState<AgentType>('both');

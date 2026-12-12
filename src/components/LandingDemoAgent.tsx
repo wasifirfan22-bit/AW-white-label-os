@@ -234,6 +234,7 @@ export default function LandingDemoAgent({
   // When the current recognition session started — guards the auto-resume
   // below against instant restart loops when the browser ends a session.
   const recStartedAtRef = useRef(0);
+  const recRestartAttemptsRef = useRef(0);
   // One place for mic errors: panel line + landing hero (orb path).
   const reportMicError = useCallback((msg: string) => {
     setMicError(msg);
@@ -319,7 +320,10 @@ export default function LandingDemoAgent({
 
   // Speak each new agent reply while sound is on; stay silent (but in sync) while off.
   useEffect(() => {
-    if (!soundOn) {
+    if (!soundOn || listeningRef.current) {
+      // Never speak while the mic is open: Ava's own voice (e.g. the
+      // greeting added on an orb tap) ends the recognition session in
+      // Chrome, so the orb silently dropped out of Listening.
       spokenCountRef.current = messages.length;
       return;
     }
@@ -533,6 +537,7 @@ export default function LandingDemoAgent({
       // seconds, so the orb silently stops "Listening…" on its own.
       rec.continuous = true;
       rec.onresult = (event) => {
+        recRestartAttemptsRef.current = 0;
         let interim = '';
         let finalText = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -574,8 +579,20 @@ export default function LandingDemoAgent({
         // pause — stop and show it instead of looping restarts.
         if (!listeningRef.current) { setListening(false); return; }
         if (Date.now() - recStartedAtRef.current > 4000) {
+          recRestartAttemptsRef.current = 0;
           try { startListening(); } catch { setListening(false); }
+        } else if (recRestartAttemptsRef.current < 2) {
+          // Instant end (common right after an orb tap, while Ava's
+          // greeting/TTS settles): retry briefly instead of dropping
+          // out of Listening on the first tap. Listening stays shown.
+          recRestartAttemptsRef.current += 1;
+          window.setTimeout(() => {
+            if (listeningRef.current) {
+              try { startListening(); } catch { setListening(false); }
+            }
+          }, 350);
         } else {
+          listeningRef.current = false;
           setListening(false);
           reportMicError('Voice input stopped unexpectedly — tap the mic again to keep talking.');
         }
@@ -613,6 +630,12 @@ export default function LandingDemoAgent({
 
   const talkToAvaRef = useRef(talkToAva);
   talkToAvaRef.current = talkToAva;
+  const startListeningRef = useRef(startListening);
+  startListeningRef.current = startListening;
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
+  const onToggleSoundRef = useRef(onToggleSound);
+  onToggleSoundRef.current = onToggleSound;
 
   // Hero orb mic toggle: each tap on Ava's image toggles the mic WITHOUT
   // opening the side panel. Mic ON: greet (spoken via the messages effect)
@@ -626,11 +649,25 @@ export default function LandingDemoAgent({
     // Only mark an orb voice session when the mic can actually start;
     // otherwise the panel-close cleanup must stay able to stop voice.
     orbVoiceRef.current = !wasListening && getRecognitionCtor() !== null;
-    if (!wasListening && messagesRef.current.length === 0) {
+    if (wasListening) {
+      talkToAvaRef.current();
+      cancelSpeechRef.current();
+      return;
+    }
+    if (!micAvailable) {
+      reportMicError('Voice input needs Chrome or Edge to talk to Ava.');
+      return;
+    }
+    // Mic FIRST, greeting/sound after: enabling sound + adding the
+    // greeting before recognition started let Ava's TTS greeting kill
+    // the fresh mic session, so the orb never showed Listening (the
+    // panel mic button, which starts recognition directly, worked).
+    recRestartAttemptsRef.current = 0;
+    startListeningRef.current();
+    if (messagesRef.current.length === 0) {
       setMessages([{ role: 'agent', text: greetingText, at: new Date().toISOString() }]);
     }
-    talkToAvaRef.current();
-    if (wasListening) cancelSpeechRef.current();
+    if (!soundOnRef.current && onToggleSoundRef.current) onToggleSoundRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [talkToggleRequest]);
 

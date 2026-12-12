@@ -645,11 +645,19 @@ export default function Dashboard(p: Props) {
                 {section.items.map(navButton)}
               </div>
             ))}
-            <button className="side-item side-advanced" onClick={() => selectTab('overview')}>
+            <button
+              className={`side-item side-advanced${tab === 'overview' && !studioAgent ? ' active' : ''}`}
+              aria-current={tab === 'overview' && !studioAgent ? 'page' : undefined}
+              onClick={() => selectTab('overview')}
+            >
               Advanced Dashboard
             </button>
             <div className="side-bottom">
-              <button className="side-item" onClick={() => selectTab('settings')}>⚙ Settings</button>
+              <button
+                className={`side-item${tab === 'settings' && !studioAgent ? ' active' : ''}`}
+                aria-current={tab === 'settings' && !studioAgent ? 'page' : undefined}
+                onClick={() => selectTab('settings')}
+              >⚙ Settings</button>
               <div className="side-bell-wrap">
                 <button
                   className="side-item side-bell"
@@ -1190,7 +1198,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </label>
       </div>
       <h3>AI answers — Gemini</h3>
-      <p className="muted">Your agents answer visitors through the secure server proxy first{aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — check the Phase 2 setup)' : ' (setup pending — connect in Phase 2 setup)'}{aiKeyConfigured ? ', with the platform key in this build as fallback' : ', with keyword matching as fallback until the proxy answers'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
+      <p className="muted">Your agents answer visitors through the secure server proxy first (the Supabase Edge Function gemini-proxy){aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — deploy the gemini-proxy Edge Function in Supabase and set its GEMINI_API_KEY secret, then reload)' : ' (setup pending — connect in Phase 2 setup)'}{aiKeyConfigured ? ', with the platform key in this build as fallback' : ', with keyword matching as fallback until the proxy answers'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
@@ -1272,15 +1280,15 @@ function Phase2ConnectionsCard(p: Props) {
   const hasRecordings = p.state.calls.some((c) => Boolean(c.recordingUrl));
   const rows: Array<{ name: string; status: string }> = [
     {
-      name: 'AI server proxy',
+      name: 'AI proxy (Supabase Edge Function)',
       status:
         proxyStatus === 'verified'
-          ? 'Connected — AI answers are served through the secure server proxy, so no AI key reaches the browser.'
+          ? 'Connected — AI answers are served through the Supabase Edge Function gemini-proxy, so no AI key reaches the browser.'
           : proxyStatus === 'configured'
             ? `Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use ${fallback}.`
             : proxyStatus === 'unavailable'
-              ? `Not responding this session — agents are using ${fallback}. Check the Phase 2 setup, then reload.`
-              : `Setup pending — connect in Phase 2 setup. Agents currently use ${fallback}.`,
+              ? `Proxy not responding this session — agents are using ${fallback}. The proxy is the Supabase Edge Function gemini-proxy: deploy it in Supabase and set its GEMINI_API_KEY secret there, then reload.`
+              : `Setup pending — deploy the Supabase Edge Function gemini-proxy and set its GEMINI_API_KEY secret in Supabase. Agents currently use ${fallback}.`,
     },
     {
       name: 'Phone calls (Twilio)',
