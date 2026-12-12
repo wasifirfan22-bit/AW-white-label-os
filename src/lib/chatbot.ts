@@ -17,6 +17,10 @@
 import type { Agent, DataField, KnowledgeSource } from './types';
 import type { ChatTurn } from './gemini';
 import { getPlatformGeminiKey, isGeminiApiKey } from './gemini';
+import {
+  buildBrainPrompt, classifyIntent, escalationReply, unknownReply,
+  type BrainChannel, type BrainIntent,
+} from './brain';
 
 const STOP = new Set([
   'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
@@ -41,8 +45,11 @@ const BOOKING_WORDS = [
 // Shared booking-intent check (test call + chatbot): does this message ask
 // to book, reserve or place an order?
 export function isBookingIntent(text: string): boolean {
-  const lower = text.toLowerCase();
-  return BOOKING_WORDS.some((w) => lower.includes(w));
+  return classifyIntent(text) === 'booking';
+}
+
+export function isEscalationIntent(text: string): boolean {
+  return classifyIntent(text) === 'escalation';
 }
 
 const PRICE_WORDS = [
@@ -125,9 +132,10 @@ export function answerQuestion(
   const q = question.toLowerCase();
   const entries = parseKnowledge(knowledge);
 
-  // Booking intent first — it is the money action for these businesses.
-  if (BOOKING_WORDS.some((w) => q.includes(w))) {
-    return `Of course! To book with ${businessName}, please share your name, phone number and preferred time — I will note it right away. (Demo: real bookings will connect to the calendar in Phase 2.)`;
+  // Escalation first, then booking — the money action for these businesses.
+  if (classifyIntent(question) === 'escalation') return escalationReply(businessName);
+  if (isBookingIntent(question)) {
+    return `Of course! To book with ${businessName}, please share your name, phone number and preferred time — I will note it right away and the team will confirm shortly.`;
   }
 
   const qTokens = expandTokens(new Set(tokens(question)));
@@ -147,9 +155,12 @@ export function answerQuestion(
     }
   }
 
-  if (best && bestScore >= 1) return best.answer;
+  // Confident only: one shared common word is not an answer. A weak match
+  // becomes an honest unknown + lead offer instead of a wrong reply.
+  const qSize = Math.max(1, qTokens.size);
+  if (best && (bestScore >= 2 || bestScore / qSize >= 0.6)) return best.answer;
 
-  return `I do not have the answer to that yet. You can call ${businessName}, or leave your name and number for a booking — the team will get back to you shortly.`;
+  return unknownReply(businessName);
 }
 
 // ---- LLM key precedence + agent prompt (Batch 9, LLM A–Z gaps 4, 5) ----
@@ -161,6 +172,8 @@ export type AnswerSource = 'ai-platform' | 'keyword';
 
 export interface AnswerContext {
   agent?: Agent;
+  /** Same brain, speaking style only: voice call or website chat. */
+  channel?: BrainChannel;
   /** Reserved for the Phase 2 server proxy (seller id, never a key). */
   sellerId?: string;
   /** Last turns of this conversation, oldest first. */
@@ -170,6 +183,9 @@ export interface AnswerContext {
 export interface AnswerResult {
   text: string;
   source: AnswerSource;
+  intent: BrainIntent;
+  /** True when the caller should collect name + phone (unknown/escalation). */
+  needsLead: boolean;
   /** Gemini model actually called, when the answer came from the LLM. */
   model?: string;
 }
@@ -218,12 +234,23 @@ export async function answerQuestionDetailed(
   businessName: string,
   ctx: AnswerContext = {},
 ): Promise<AnswerResult> {
-  // LLM first (grounded in the same knowledge, with the agent's own prompt
-  // and the last turns for context); keyword matcher is the fallback when
-  // no Gemini key is configured or the call fails, so the chat always answers.
+  const intent = classifyIntent(question);
+  const agent = ctx.agent;
+  // Upset visitor / human request: deterministic, instant, never argues —
+  // the LLM is not needed to apologise and route to a person.
+  if (intent === 'escalation') {
+    return {
+      text: escalationReply(businessName, agent?.transferPhone),
+      source: 'keyword',
+      intent,
+      needsLead: true,
+    };
+  }
+  // LLM first, trained by the brain prompt (grounded facts, booking rules,
+  // escalation, dollar prices); keyword matcher is the honest fallback.
   try {
     const { askGeminiDetailed, isGeminiConfigured, resolveGeminiModel } = await import('./gemini');
-    const resolved = resolveLlmKey(ctx.agent, ctx.sellerId);
+    const resolved = resolveLlmKey(agent, ctx.sellerId);
     const configured = Boolean(resolved) || isGeminiConfigured();
     if (loggedGeminiConfig !== configured) {
       loggedGeminiConfig = configured;
@@ -232,24 +259,33 @@ export async function answerQuestionDetailed(
       );
     }
     if (resolved) {
-      const agent = ctx.agent;
       const temperature = agent ? 0.1 + ((agent.responsiveness ?? 50) / 100) * 0.6 : undefined;
+      const brainPrompt = buildBrainPrompt({
+        businessName,
+        agentName: agent?.name,
+        knowledge,
+        channel: ctx.channel ?? 'chat',
+        builderSettings: agent ? buildAgentSystemPrompt(agent) : undefined,
+        bookingFields: agent ? enabledFields(agent).map((f) => f.label) : undefined,
+        transferPhone: agent?.transferPhone,
+      });
       const ai = await askGeminiDetailed(question, knowledge, businessName, {
         apiKey: resolved.key,
         model: resolveGeminiModel(agent?.botLlmModel || agent?.llmModel),
-        systemPrompt: agent ? buildAgentSystemPrompt(agent) : undefined,
+        brainPrompt,
         history: ctx.history,
         temperature,
       });
       if (ai) {
-        return { text: ai.text, source: 'ai-platform', model: ai.model };
+        return { text: ai.text, source: 'ai-platform', model: ai.model, intent, needsLead: false };
       }
       console.info('[Gemini] no AI answer — using keyword answers');
     }
   } catch {
     // Fall through to the keyword matcher below.
   }
-  return { text: answerQuestion(question, knowledge, businessName), source: 'keyword' };
+  const text = answerQuestion(question, knowledge, businessName);
+  return { text, source: 'keyword', intent, needsLead: text === unknownReply(businessName) };
 }
 
 export async function answerQuestionAsync(

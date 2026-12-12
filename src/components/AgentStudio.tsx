@@ -6,6 +6,7 @@ import { portalInviteText, waDigits } from '../lib/clientShare';
 import ChatWidget from './ChatWidget';
 import { buildDemoFromUrl } from '../lib/websiteDemo';
 import { TIMEZONES } from '../lib/config';
+import { trainingChecklist } from '../lib/brain';
 
 interface Props {
   agent: Agent;
@@ -719,6 +720,28 @@ export default function AgentStudio(p: Props) {
           <div className="card wide">
             <h2>Knowledge Base</h2>
             <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. Add a website URL and it is read now — its facts become part of the agent&apos;s knowledge straight away.</p>
+            {(() => {
+              const training = trainingChecklist({
+                knowledge,
+                firstMessage,
+                transferPhone,
+                bookingFieldCount: fields.filter((f) => f.enabled).length,
+              });
+              return (
+                <div className="card" style={{ margin: '14px 0' }}>
+                  <h3>Agent training — {training.score}% ready</h3>
+                  <p className="muted small">The calling agent and chatbot share this brain. It answers only from these facts and never invents a price or timing — complete the list so it can handle every caller.</p>
+                  <ul className="list">
+                    {training.checks.map((c) => (
+                      <li key={c.label}>
+                        {c.ok ? '✓' : '○'} {c.label}
+                        {!c.ok && <span className="muted small"> — {c.hint}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
             <input
               value={kbSearch}
               onChange={(e) => setKbSearch(e.target.value)}

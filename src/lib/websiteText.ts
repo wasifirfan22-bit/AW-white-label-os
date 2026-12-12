@@ -62,7 +62,15 @@ export function pickKnowledgeLines(text: string, businessName: string, maxLines 
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.replace(/\u0001/g, '.').replace(/\s+/g, ' ').trim())
     .filter((s) => s.length > 0);
-  for (const s of sentences) {
+  // Train the brain on what callers actually ask: prices first, then
+  // timings, then services, then everything else — not just page order.
+  const rank = (t: string) =>
+    /\$\s?\d|price|fee|charge/i.test(t) ? 0
+    : /\b(mon|tue|wed|thu|fri|sat|sun|daily|am|pm|open|close|hours)\b/i.test(t) ? 1
+    : /service|treatment|menu|offer|package|class|session/i.test(t) ? 2
+    : 3;
+  const ordered = [...sentences].sort((a, b) => rank(a) - rank(b));
+  for (const s of ordered) {
     if (lines.length - 1 >= maxLines) break;
     if (isJunkSentence(s)) continue;
     const key = s.toLowerCase();

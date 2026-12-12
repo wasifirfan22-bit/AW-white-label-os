@@ -76,7 +76,9 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const [leadNote, setLeadNote] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const fields = enabledFields(agent);
+  const [leadOnly, setLeadOnly] = useState(false);
+  const allFields = enabledFields(agent);
+  const fields = leadOnly ? allFields.filter((f) => f.key === 'name' || f.key === 'phone') : allFields;
   const currentField = collecting ? fields[fieldIdx] : undefined;
   const w = agent.widget;
   // The client-facing widget uses the widget colour theme chosen in Bot
@@ -120,6 +122,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       .map((f) => `${f.label}: ${data[f.key]}`)
       .join(' · ');
     onLead(name, phone, `${leadNote}${summary ? ` | ${summary}` : ''}`, data);
+    setLeadOnly(false);
     setCollecting(false);
     setFieldIdx(0);
     setCollected({});
@@ -160,6 +163,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
 
     const lower = text.toLowerCase();
     if (LEAD_INTENT.some((w2) => lower.includes(w2))) {
+      setLeadOnly(false);
       setCollecting(true);
       setFieldIdx(0);
       setCollected({});
@@ -171,8 +175,19 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     // Batch 9: agent's own prompt + last turns go to Gemini with the
     // question; keyword matcher stays the fallback.
     const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
-    const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, { agent, history });
+    const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, { agent, history, channel: 'chat' });
     setAnswerSource(answerSourceLabel(result.source));
+    if (result.needsLead) {
+      // Unknown or escalation: honest reply, then collect name + phone so
+      // the business follows up instead of losing the visitor.
+      setLeadOnly(true);
+      setCollecting(true);
+      setFieldIdx(0);
+      setCollected({});
+      setLeadNote(`Callback request from widget: "${text}"`);
+      agentReply(withUser, `${result.text} ${fieldPrompt(allFields.find((f) => f.key === 'name') ?? allFields[0])}`);
+      return;
+    }
     agentReply(withUser, result.text);
   }
 

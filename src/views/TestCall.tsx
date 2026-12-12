@@ -8,6 +8,7 @@ import {
   isBookingIntent,
   validateField,
 } from '../lib/chatbot';
+import { bookingSummary } from '../lib/brain';
 import type { Agent, CallDoneResult, Client, DataField, KnowledgeSource } from '../lib/types';
 
 interface Props {
@@ -61,6 +62,7 @@ function getRecognitionCtor(): RecognitionCtor | null {
 interface Collecting {
   fields: DataField[];
   index: number;
+  purpose: 'booking' | 'lead';
 }
 
 // A real interactive test call. The agent speaks ONLY its greeting, then
@@ -286,17 +288,21 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       collectedRef.current[field.key] = text.trim();
       const nextIndex = collecting.index + 1;
       if (nextIndex < collecting.fields.length) {
-        collectingRef.current = { fields: collecting.fields, index: nextIndex };
+        collectingRef.current = { fields: collecting.fields, index: nextIndex, purpose: collecting.purpose };
         agentSay(fieldPrompt(collecting.fields[nextIndex]));
       } else {
+        const purpose = collecting.purpose;
         collectingRef.current = null;
-        agentSay('Thank you! Your booking has been noted. Our team will confirm shortly. Is there anything else I can help with?');
+        const summary = bookingSummary(collecting.fields, collectedRef.current);
+        agentSay(purpose === 'booking'
+          ? `Thank you! Let me confirm: ${summary}. Your booking request is noted and our team will confirm shortly. Is there anything else I can help with?`
+          : `Thank you! I have noted: ${summary}. Our team will call you back shortly. Is there anything else I can help with?`);
       }
       return;
     }
     if (isBookingIntent(text)) {
       const fields = enabledFields(agent);
-      collectingRef.current = { fields, index: 0 };
+      collectingRef.current = { fields, index: 0, purpose: 'booking' };
       agentSay(`Of course! I'll take a few details to complete your booking. ${fieldPrompt(fields[0])}`);
       return;
     }
@@ -304,9 +310,17 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     // the question, so answers follow the conversation instead of starting
     // fresh every time. Keyword matcher stays the fallback.
     const history = turnsRef.current.slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
-    const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history });
+    const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history, channel: 'voice' });
     if (stageRef.current !== 'live') return;
     setAnswerSource(answerSourceLabel(result.source));
+    if (result.needsLead) {
+      // Unknown answer or upset caller: apologise (result.text) and take
+      // name + phone so a human follows up — never leave them stranded.
+      const leadFields = enabledFields(agent).filter((f) => f.key === 'name' || f.key === 'phone');
+      collectingRef.current = { fields: leadFields, index: 0, purpose: 'lead' };
+      agentSay(`${result.text} ${fieldPrompt(leadFields[0])}`);
+      return;
+    }
     agentSay(result.text);
   }
 

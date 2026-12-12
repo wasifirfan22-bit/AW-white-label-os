@@ -66,6 +66,9 @@ export interface ChatTurn {
 }
 
 export interface AskGeminiOptions {
+  /** Trained brain system prompt (brain.ts buildBrainPrompt). When set it
+   *  is sent as Gemini's systemInstruction — the agent's real training. */
+  brainPrompt?: string;
   /** Caller's key. Batch 9 (secure): only the platform env key is ever
    *  passed here. A seller's own key must come from a server proxy in
    *  Phase 2 — never pass a raw seller key from the browser. */
@@ -98,25 +101,28 @@ function buildContents(
   knowledge: string,
   businessName: string,
   opts: AskGeminiOptions,
-): Array<{ role: string; parts: Array<{ text: string }> }> {
-  const system = [
-    `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
-    'Rules: keep the answer short (1-3 sentences), professional English, friendly and natural — like a helpful receptionist, not a search result.',
-    'If the knowledge does not contain the answer, say "I don\'t have that information yet — please leave your name and number and the team will get back to you."',
-    'Never invent prices, timings, addresses, phone numbers, services or offers. Never mention that you are an AI model, and never mention how you work.',
-  ];
-  if (opts.systemPrompt && opts.systemPrompt.trim()) {
-    system.push('', 'About this assistant (from its own builder settings):', opts.systemPrompt.trim());
-  }
-  system.push('', 'Business knowledge:', knowledge.trim() || '(No business knowledge has been added yet.)');
+): { systemInstruction: { parts: Array<{ text: string }> }; contents: Array<{ role: string; parts: Array<{ text: string }> }> } {
+  // Brain prompt (trained, grounded) wins; the short fallback below only
+  // covers callers that have no agent/brain context yet.
+  const system = opts.brainPrompt && opts.brainPrompt.trim()
+    ? opts.brainPrompt.trim()
+    : [
+        `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
+        'Keep the answer short (1-3 sentences), professional English, friendly and natural.',
+        'If the knowledge does not contain the answer, say you do not have that information yet and offer to take a name and phone number for a callback.',
+        'Never invent prices, timings, addresses, phone numbers, services or offers.',
+        '',
+        'Business knowledge:',
+        knowledge.trim() || '(No business knowledge has been added yet.)',
+      ].join('\n');
   const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
-  for (const turn of (opts.history ?? []).slice(-6)) {
+  for (const turn of (opts.history ?? []).slice(-8)) {
     const text = (turn.text ?? '').trim();
     if (!text) continue;
     contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
   }
-  contents.push({ role: 'user', parts: [{ text: [...system, '', `Visitor question: ${question}`].join('\n') }] });
-  return contents;
+  contents.push({ role: 'user', parts: [{ text: question }] });
+  return { systemInstruction: { parts: [{ text: system }] }, contents };
 }
 
 /**
@@ -153,7 +159,7 @@ export async function askGeminiDetailed(
         'x-goog-api-key': key,
       },
       body: JSON.stringify({
-        contents: buildContents(question, knowledge, businessName, opts),
+        ...buildContents(question, knowledge, businessName, opts),
         generationConfig: { temperature, maxOutputTokens: 240 },
       }),
       signal: controller.signal,
@@ -229,14 +235,14 @@ export async function askSellerAssistant(
     const text = (turn.text ?? '').trim();
     if (text) contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
   }
-  contents.push({ role: 'user', parts: [{ text: `${system}\n\nSeller question: ${question}` }] });
+  contents.push({ role: 'user', parts: [{ text: question }] });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents, generationConfig: { temperature: 0.4, maxOutputTokens: 500 } }),
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature: 0.4, maxOutputTokens: 500 } }),
       signal: controller.signal,
     });
     if (!res.ok) {
