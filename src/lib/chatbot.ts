@@ -249,16 +249,20 @@ export async function answerQuestionDetailed(
   // LLM first, trained by the brain prompt (grounded facts, booking rules,
   // escalation, dollar prices); keyword matcher is the honest fallback.
   try {
-    const { askGeminiDetailed, isGeminiConfigured, resolveGeminiModel } = await import('./gemini');
+    const { askGeminiDetailed, isGeminiConfigured, isGeminiProxyConfigured, resolveGeminiModel } = await import('./gemini');
     const resolved = resolveLlmKey(agent, ctx.sellerId);
-    const configured = Boolean(resolved) || isGeminiConfigured();
+    // Phase 2: a configured server proxy is enough to attempt an AI answer
+    // even with no browser key — askGeminiDetailed tries the proxy first
+    // and only falls back to the direct key path if the proxy fails.
+    const proxyConfigured = isGeminiProxyConfigured();
+    const configured = Boolean(resolved) || isGeminiConfigured() || proxyConfigured;
     if (loggedGeminiConfig !== configured) {
       loggedGeminiConfig = configured;
       console.info(
-        `[Gemini] API key configured: ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
+        `[Gemini] AI configured (server proxy or platform key): ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
       );
     }
-    if (resolved) {
+    if (resolved || proxyConfigured) {
       const temperature = agent ? 0.1 + ((agent.responsiveness ?? 50) / 100) * 0.6 : undefined;
       const brainPrompt = buildBrainPrompt({
         businessName,
@@ -270,7 +274,7 @@ export async function answerQuestionDetailed(
         transferPhone: agent?.transferPhone,
       });
       const ai = await askGeminiDetailed(question, knowledge, businessName, {
-        apiKey: resolved.key,
+        apiKey: resolved?.key,
         model: resolveGeminiModel(agent?.botLlmModel || agent?.llmModel),
         brainPrompt,
         history: ctx.history,

@@ -65,6 +65,19 @@ function blankToNull(v: string): string | null {
   return t ? t : null;
 }
 
+// Owner data export (Phase 2 owner authority): download the rows already
+// loaded on screen as CSV. No keys or secrets are ever included.
+function downloadCsv(filename: string, rows: Array<Array<string | number>>): void {
+  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function OwnerDashboard({
   state,
   realMode,
@@ -817,6 +830,10 @@ export default function OwnerDashboard({
         <p className="owner-summary-line">
           {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon · ${oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
         </p>
+        <div className="cta-row">
+          <button type="button" className="btn small" onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', s.status, s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
+          <button type="button" className="btn small" onClick={() => downloadCsv('aw-clients.csv', [['Business', 'Industry', 'Status', 'Joined', 'Contact name', 'Contact email', 'Contact phone'], ...oversightData.clients.map((c) => [c.businessName, c.industry, c.status, c.createdAt, c.contactName ?? '', c.contactEmail ?? '', c.contactPhone ?? ''])])}>Export clients CSV</button>
+        </div>
 
         {selectedClient && selectedSeller ? (
           <div>
@@ -1064,6 +1081,9 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Payment Requests ({pendingCount} pending)</h2>
         <p className="muted">Checkout payments waiting for verification. Verify creates the seller account; the seller then signs up or signs in with the same email to claim it.</p>
+        <div className="cta-row">
+          <button type="button" className="btn small" onClick={() => downloadCsv('aw-payment-requests.csv', [['Name', 'Email', 'Phone', 'Amount USD', 'Method', 'Status', 'Promo', 'At'], ...requests.map((r) => [r.name, r.email, r.phone, r.amountPkr, METHOD_LABELS[r.method], r.status, r.promoCode ?? '', r.at])])}>Export payment requests CSV</button>
+        </div>
         {requestMsg && <p className="ok">{requestMsg}</p>}
         {realMode && loading ? (
           <p className="muted">Loading payment requests…</p>

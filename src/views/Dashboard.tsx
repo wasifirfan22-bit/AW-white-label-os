@@ -5,7 +5,7 @@ import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from 
 import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
 import CurrencySelect from '../components/CurrencySelect';
 import { isSupabaseConfigured } from '../lib/supabase';
-import { isGeminiConfigured } from '../lib/gemini';
+import { getGeminiProxyStatus, isGeminiConfigured } from '../lib/gemini';
 import {
   createAgent as createAgentRow,
   createBooking as createBookingRow,
@@ -1152,6 +1152,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   // storage arrives in Phase 2 as encrypted server-side storage behind a
   // server proxy; the browser will only ever see "key set / not set".
   const aiKeyConfigured = isGeminiConfigured();
+  const aiProxyStatus = getGeminiProxyStatus();
   // Payment details (Batch 5): shown on the seller's payment links so a
   // client knows where to pay by JazzCash, Easypaisa or bank.
   const [payJazzcash, setPayJazzcash] = useState(p.state.brand.payJazzcash ?? '');
@@ -1189,7 +1190,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </label>
       </div>
       <h3>AI answers — Gemini</h3>
-      <p className="muted">Your agents answer visitors from the platform Gemini key{aiKeyConfigured ? ' (configured — AI answers are on)' : ' (not configured in this build — agents answer from keyword matching until the platform key is set)'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy.</p>
+      <p className="muted">Your agents answer visitors through the secure server proxy first{aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — check the Phase 2 setup)' : ' (setup pending — connect in Phase 2 setup)'}{aiKeyConfigured ? ', with the platform key in this build as fallback' : ', with keyword matching as fallback until the proxy answers'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
@@ -1248,8 +1249,85 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         {saved && <p className="ok">{saved}</p>}
       </div>
     </div>
+    <Phase2ConnectionsCard {...p} />
     <WebhooksCard {...p} />
     </>
+  );
+}
+
+// Phase 2 connections: one honest status line per integration, derived
+// from real state/env wherever that exists (proxy session state, saved
+// WhatsApp/calendar/payment details, recorded calls). Nothing reads
+// "Connected" unless the underlying data says so — everything else is
+// "Setup pending", never dressed up.
+function Phase2ConnectionsCard(p: Props) {
+  const brand = p.state.brand;
+  const proxyStatus = getGeminiProxyStatus();
+  const fallback = isGeminiConfigured()
+    ? 'the platform key in this build'
+    : 'keyword matching';
+  const hasManualPayments = Boolean(
+    brand.payBankName || brand.payAccountNumber || brand.payJazzcash || brand.payEasypaisa,
+  );
+  const hasRecordings = p.state.calls.some((c) => Boolean(c.recordingUrl));
+  const rows: Array<{ name: string; status: string }> = [
+    {
+      name: 'AI server proxy',
+      status:
+        proxyStatus === 'verified'
+          ? 'Connected — AI answers are served through the secure server proxy, so no AI key reaches the browser.'
+          : proxyStatus === 'configured'
+            ? `Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use ${fallback}.`
+            : proxyStatus === 'unavailable'
+              ? `Not responding this session — agents are using ${fallback}. Check the Phase 2 setup, then reload.`
+              : `Setup pending — connect in Phase 2 setup. Agents currently use ${fallback}.`,
+    },
+    {
+      name: 'Phone calls (Twilio)',
+      status:
+        'Setup pending — connect in Phase 2 setup (new number, forwarding or SIP). Browser test calls work now; real inbound and outbound phone calls are not live yet.',
+    },
+    {
+      name: 'WhatsApp Business',
+      status:
+        brand.whatsappStatus === 'connected'
+          ? 'Connected — your agent answers on WhatsApp.'
+          : brand.whatsappNumber
+            ? 'Number saved, not connected yet — Setup pending: WhatsApp Business (Meta) verification connects in Phase 2 setup.'
+            : 'Setup pending — connect in Phase 2 setup. Add your WhatsApp number above to get started.',
+    },
+    {
+      name: 'Card payments (Stripe)',
+      status: hasManualPayments
+        ? 'Setup pending — card payments connect in Phase 2 setup. Your payment links currently take bank, JazzCash and Easypaisa transfers.'
+        : 'Setup pending — card payments connect in Phase 2 setup. Add bank details above so payment links can take manual transfers meanwhile.',
+    },
+    {
+      name: 'Call recordings',
+      status: hasRecordings
+        ? 'Available — recordings are attached to recorded calls.'
+        : 'Setup pending — connect in Phase 2 setup with live phone calls. Test-call transcripts are saved now; no call audio is recorded yet.',
+    },
+    {
+      name: 'Google Calendar',
+      status: brand.googleCalendarEmail
+        ? 'Email saved, live sync not connected — Setup pending: Google sign-in connects in Phase 2 setup. Bookings are saved in the app meanwhile.'
+        : 'Setup pending — connect in Phase 2 setup. Add your Google Calendar email above; bookings are saved in the app meanwhile.',
+    },
+  ];
+  return (
+    <div className="card wide">
+      <h2>Phase 2 connections</h2>
+      <p className="muted">
+        Live status for each integration. Anything not verified shows as Setup pending —
+        nothing here is marked connected until it really is.
+      </p>
+      {rows.map((row) => (
+        <p className="muted" key={row.name}>
+          <strong>{row.name}:</strong> {row.status}
+        </p>
+      ))}
+    </div>
   );
 }
 

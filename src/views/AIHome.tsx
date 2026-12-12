@@ -677,6 +677,8 @@ export default function AIHome(p: AIHomeProps) {
       clientCount: p.clientCount,
       leadCount: p.leadCount,
     }, history);
+    // A first successful proxy answer flips the honest status to ready.
+    setAiStatus(getGeminiStatus());
     const reply: AskMessage = ai
       ? { role: 'agent', text: ai.text, source: 'ai' }
       : {

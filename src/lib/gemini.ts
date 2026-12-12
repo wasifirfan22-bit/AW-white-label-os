@@ -7,15 +7,16 @@
 // fails, callers fall back to the keyword matcher in chatbot.ts, so the
 // chat always answers.
 //
-// SECURITY NOTE (Batch 9, OPEN — Phase 2 server proxy): the platform key
-// is a browser env key, so it IS visible in the shipped JS bundle and in
-// network requests (x-goog-api-key header) to anyone who opens devtools.
-// That is the pre-existing design for the platform's own key (Wasif's key,
-// AI Studio secret, rotatable) and it is NOT claimed secure against key
-// theft. Seller keys are never handled this way at all — they are not
-// shipped in this batch. The fix for both is the same Phase 2 server
-// proxy: the browser calls our own endpoint, the key is attached
-// server-side, and no key ever reaches the browser.
+// SECURITY NOTE (Phase 2 server proxy): when Supabase env is set, answers
+// go through our own server endpoint first (gemini-proxy Edge Function) —
+// the Gemini key is attached server-side and never reaches the browser.
+// Only if the proxy is not configured / not answering does this module
+// fall back to the pre-existing direct path with the platform browser env
+// key, which IS visible in the shipped JS bundle and in network requests
+// (x-goog-api-key header) to anyone who opens devtools; that fallback is
+// NOT claimed secure against key theft, and removing the browser key once
+// the proxy is verified live is the end state. Seller keys are never
+// handled in the browser at all.
 
 // Only models this app can actually call (Gemini API). Legacy stored names
 // such as "GPT-4.1" or "Claude Sonnet" are normalised to the default below
@@ -58,6 +59,117 @@ export function isGeminiApiKey(value: string): boolean {
 
 export function isGeminiConfigured(): boolean {
   return Boolean(getPlatformGeminiKey());
+}
+
+// ---- Phase 2 server proxy (gemini-proxy Edge Function) ----
+// Contract: POST {VITE_SUPABASE_URL}/functions/v1/gemini-proxy with the
+// Supabase anon key in `apikey` + `Authorization: Bearer …` headers and
+// body {question, knowledge, businessName, model, temperature, history,
+// brainPrompt}. A 200 reply is {text, model}. Anything else — 503/404, a
+// `not_configured` error body, a network error, an empty answer — means
+// "proxy unavailable": the caller falls back to the direct browser-key
+// path, and the proxy is not tried again this session (one failure is
+// enough; retrying every message would add a slow failed request to every
+// answer). Reloading the app resets the flag.
+export function getGeminiProxyConfig(): { url: string; anonKey: string } | null {
+  const url = readEnv('VITE_SUPABASE_URL').trim().replace(/\/+$/, '');
+  const anonKey = readEnv('VITE_SUPABASE_ANON_KEY').trim();
+  return url && anonKey ? { url, anonKey } : null;
+}
+
+/** True when the proxy endpoint can be attempted (Supabase env present).
+ *  Configured is NOT verified — see getGeminiProxyStatus. */
+export function isGeminiProxyConfigured(): boolean {
+  return getGeminiProxyConfig() !== null;
+}
+
+export type GeminiProxyStatus = 'not-configured' | 'configured' | 'verified' | 'unavailable';
+
+let proxyVerified = false;
+let proxyFailedThisSession = false;
+// Cached connection status, initialised by initGeminiStatus below and
+// upgraded to 'ready' the moment the proxy actually answers.
+let cachedGeminiStatus: GeminiConnectionStatus | null = null;
+
+/** Honest proxy state for the UI: 'verified' only after a real proxy
+ *  answer this session, 'unavailable' after a failed attempt. */
+export function getGeminiProxyStatus(): GeminiProxyStatus {
+  if (!isGeminiProxyConfigured()) return 'not-configured';
+  if (proxyVerified) return 'verified';
+  if (proxyFailedThisSession) return 'unavailable';
+  return 'configured';
+}
+
+/** Clear the session proxy flags (tests; a page reload does this too). */
+export function resetGeminiProxySession(): void {
+  proxyVerified = false;
+  proxyFailedThisSession = false;
+  cachedGeminiStatus = null;
+}
+
+interface GeminiProxyPayload {
+  question: string;
+  knowledge: string;
+  businessName: string;
+  model: GeminiModel;
+  temperature: number;
+  history: ChatTurn[];
+  brainPrompt: string;
+}
+
+/**
+ * Try the server proxy once. Returns the answer, or null when the proxy
+ * is not configured, already failed this session, or this attempt failed
+ * (which sets the session flag). Never sends any Gemini key — only the
+ * public Supabase anon key the rest of the app already uses.
+ */
+async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): Promise<GeminiAnswer | null> {
+  const config = getGeminiProxyConfig();
+  if (!config || proxyFailedThisSession) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${config.url}/functions/v1/gemini-proxy`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: config.anonKey,
+        Authorization: `Bearer ${config.anonKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      proxyFailedThisSession = true;
+      let reason = '';
+      try {
+        const errBody = (await res.json()) as { error?: string; code?: string };
+        reason = String(errBody.error ?? errBody.code ?? '');
+      } catch { /* non-JSON error body — status alone is enough */ }
+      console.warn(
+        '[Gemini] server proxy unavailable (status', res.status,
+        reason ? `, ${reason}` : '', ') — falling back for this session',
+      );
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as { text?: string; model?: string } | null;
+    const text = typeof data?.text === 'string' ? data.text.trim() : '';
+    if (!text) {
+      proxyFailedThisSession = true;
+      console.warn('[Gemini] server proxy returned no answer — falling back for this session');
+      return null;
+    }
+    proxyVerified = true;
+    cachedGeminiStatus = 'ready';
+    console.info('[Gemini] AI answer received via server proxy');
+    return { text, model: resolveGeminiModel(data?.model ?? payload.model) };
+  } catch {
+    proxyFailedThisSession = true;
+    console.warn('[Gemini] server proxy request error — falling back for this session');
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export interface ChatTurn {
@@ -137,18 +249,34 @@ export async function askGeminiDetailed(
   businessName: string,
   opts: AskGeminiOptions = {},
 ): Promise<GeminiAnswer | null> {
-  const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
-  if (!key) {
-    // Visible in the AI Studio debug panel: distinguishes "no key in this
-    // build" from "key present but the call failed". Never log the key.
-    console.info('[Gemini] no API key configured — keyword answers will be used');
-    return null;
-  }
   const model = resolveGeminiModel(opts.model);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const temperature = typeof opts.temperature === 'number'
     ? Math.min(0.7, Math.max(0.1, opts.temperature))
     : 0.3;
+  // Phase 2: server proxy first (key stays server-side). On any proxy
+  // failure this returns null and the direct path below runs unchanged.
+  const proxied = await tryGeminiProxy(
+    {
+      question,
+      knowledge,
+      businessName,
+      model,
+      temperature,
+      history: opts.history ?? [],
+      brainPrompt: opts.brainPrompt ?? '',
+    },
+    10000,
+  );
+  if (proxied) return proxied;
+  const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
+  if (!key) {
+    // Visible in the AI Studio debug panel: distinguishes "no proxy answer
+    // and no key in this build" from "key present but the call failed".
+    // Never log the key.
+    console.info('[Gemini] no server proxy answer and no API key configured — keyword answers will be used');
+    return null;
+  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -200,8 +328,16 @@ export async function askGemini(
 
 export type GeminiConnectionStatus = 'ready' | 'missing-key' | 'invalid-key';
 
-/** Connection state for the UI status dot — presence/format only, never the key. */
+/**
+ * Connection state for the UI status dot — never the key itself.
+ * 'ready' is honest only: either the server proxy has actually answered
+ * this session, or a usable browser key is present (the pre-Phase-2
+ * behaviour). A merely configured-but-unverified proxy does NOT read as
+ * ready — until its first real answer, with no browser key this stays
+ * 'missing-key' and the UI shows AI as not connected.
+ */
 export function geminiConnectionStatus(): GeminiConnectionStatus {
+  if (proxyVerified) return 'ready';
   const key = getPlatformGeminiKey();
   if (!key) return 'missing-key';
   if (!isGeminiApiKey(key)) return 'invalid-key';
@@ -211,11 +347,11 @@ export function geminiConnectionStatus(): GeminiConnectionStatus {
 // Cached status, initialised once at app start. AI Studio's server-backed
 // build variant imports initGeminiStatus from this module — it must exist
 // here (with the brain support above) or the preview goes blank after a
-// Pull. The check is honest: it only reads whether a usable platform key
-// is present in this build; it never logs or returns the key itself, and
-// 'ready' still only means "key present" — an answer is labelled AI only
-// when a real Gemini reply comes back (askGeminiDetailed/askSellerAssistant).
-let cachedGeminiStatus: GeminiConnectionStatus | null = null;
+// Pull. The check is honest: 'ready' means a usable platform key is
+// present in this build or the server proxy has already answered (the
+// cache is upgraded by tryGeminiProxy on its first success); it never
+// logs or returns the key itself, and an answer is labelled AI only when
+// a real Gemini reply comes back (askGeminiDetailed/askSellerAssistant).
 
 export async function initGeminiStatus(): Promise<GeminiConnectionStatus> {
   cachedGeminiStatus = geminiConnectionStatus();
@@ -239,11 +375,6 @@ export async function askSellerAssistant(
   context: { sellerName: string; brandName: string; agentCount: number; clientCount: number; leadCount: number },
   history: ChatTurn[] = [],
 ): Promise<GeminiAnswer | null> {
-  const key = getPlatformGeminiKey();
-  if (!key || !isGeminiApiKey(key)) {
-    console.info('[Gemini] AI Home: no usable API key — offline answer will be shown');
-    return null;
-  }
   const model = DEFAULT_GEMINI_MODEL;
   const system = [
     `You are Ava, the AI assistant inside ${context.brandName}, a white-label platform where sellers build and resell AI call agents and chatbots to businesses.`,
@@ -252,6 +383,27 @@ export async function askSellerAssistant(
     'Dashboard facts you may use: AI Home builds agents from a chat prompt or the chips; typing "find me 10 emails of salons in London" searches their prospects list and Write email drafts an outreach email; agents are edited in Agent Studio tabs; clients get a portal link and a signup link; payment links are created in Payments; bookings appear in Calendar.',
     'Never invent features, prices, phone numbers or results. If you do not know, say so plainly. Never mention API keys or how you work.',
   ].join('\n');
+  // Phase 2: server proxy first, same contract as askGeminiDetailed — the
+  // seller-assistant system prompt travels as brainPrompt. On any proxy
+  // failure the direct browser-key path below runs unchanged.
+  const proxied = await tryGeminiProxy(
+    {
+      question,
+      knowledge: '',
+      businessName: context.brandName,
+      model,
+      temperature: 0.4,
+      history,
+      brainPrompt: system,
+    },
+    15000,
+  );
+  if (proxied) return proxied;
+  const key = getPlatformGeminiKey();
+  if (!key || !isGeminiApiKey(key)) {
+    console.info('[Gemini] AI Home: no server proxy answer and no usable API key — offline answer will be shown');
+    return null;
+  }
   const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
   for (const turn of history.slice(-6)) {
     const text = (turn.text ?? '').trim();
