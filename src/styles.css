@@ -1453,3 +1453,15 @@ body:has(.ai-home-layout) { background: #0a0c11; }
 }
 .kb-paste-fallback .err { color: #b91c1c; text-decoration: none; }
 .kb-paste-fallback textarea { width: 100%; margin-top: 6px; background: #fff; color: #111; }
+
+/* Regression fix 2026-12-12: orb is a real mic button; active sidebar
+   item stays highlighted (hover must not wash it out). */
+button.ai-orb {
+  display: block; border: none; background: transparent; padding: 0;
+  cursor: pointer; font: inherit; -webkit-tap-highlight-color: transparent;
+}
+button.ai-orb:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 6px; border-radius: 50%; }
+.side-nav .side-item.active,
+.side-nav .side-item.active:hover {
+  background: #fff !important; color: #111 !important; font-weight: 750;
+}

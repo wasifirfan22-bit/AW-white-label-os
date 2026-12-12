@@ -36,9 +36,9 @@ await check('current-format key is accepted as a Gemini key', () => {
   assert.equal(isGeminiApiKey('has spaces in it ..........'), false);
 });
 
-await check('status reads ready with current-format key (not AI not connected)', async () => {
-  assert.equal(geminiConnectionStatus(), 'ready');
-  assert.equal(await initGeminiStatus(), 'ready');
+await check('status honest: key present but no answer yet reads unverified, never connected', async () => {
+  assert.equal(geminiConnectionStatus(), 'unverified');
+  assert.equal(await initGeminiStatus(), 'unverified');
 });
 
 await check('proxy 404 falls back to direct Gemini for AI Home', async () => {

@@ -607,6 +607,7 @@ export default function Dashboard(p: Props) {
       <button
         key={item.tab}
         className={`side-item ${tab === item.tab && !studioAgent ? 'active' : ''}`}
+        aria-current={tab === item.tab && !studioAgent ? 'page' : undefined}
         onClick={() => selectTab(item.tab)}
       >
         {item.label}{countFor(item.tab)}

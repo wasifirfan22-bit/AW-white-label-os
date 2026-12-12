@@ -105,6 +105,12 @@ export type GeminiProxyStatus = 'not-configured' | 'configured' | 'verified' | '
 
 let proxyVerified = false;
 let proxyFailedThisSession = false;
+// A real direct answer this session is the only thing that may read as
+// "AI connected" when the proxy has not answered. A key merely present
+// in the build is 'unverified' — the live retest showed a present key
+// whose call was blocked upstream while the pill claimed connected.
+let directVerified = false;
+let directFailedThisSession = false;
 // Cached connection status, initialised by initGeminiStatus below and
 // upgraded to 'ready' the moment the proxy actually answers.
 let cachedGeminiStatus: GeminiConnectionStatus | null = null;
@@ -122,6 +128,8 @@ export function getGeminiProxyStatus(): GeminiProxyStatus {
 export function resetGeminiProxySession(): void {
   proxyVerified = false;
   proxyFailedThisSession = false;
+  directVerified = false;
+  directFailedThisSession = false;
   cachedGeminiStatus = null;
 }
 
@@ -255,6 +263,80 @@ function buildContents(
   return { systemInstruction: { parts: [{ text: system }] }, contents };
 }
 
+
+interface DirectContents {
+  systemInstruction: { parts: Array<{ text: string }> };
+  contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+}
+
+/**
+ * Direct browser-key call. First the exact generateContent request that
+ * live-passed on 2026-12-12 (same endpoint, model, x-goog-api-key
+ * header). If that is blocked upstream — the AI Studio preview can
+ * intercept generateContent and answer PROXY_GENERATION_DISABLED even
+ * though the key is valid — retry once through Gemini's
+ * OpenAI-compatible chat endpoint with the same key and model, which
+ * does not go through that interception. Returns answer text or null;
+ * sets the honest session status either way. Key is never logged.
+ */
+async function directGeminiText(
+  key: string,
+  model: GeminiModel,
+  built: DirectContents,
+  temperature: number,
+  maxOutputTokens: number,
+  timeoutMs: number,
+): Promise<string | null> {
+  const attempt = async (url: string, headers: Record<string, string>, body: unknown): Promise<unknown | null> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+      if (!res.ok) {
+        console.warn('[Gemini] direct request failed with status', res.status);
+        return null;
+      }
+      return await res.json().catch(() => null);
+    } catch {
+      console.warn('[Gemini] direct request error');
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  const data = (await attempt(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    { ...built, generationConfig: { temperature, maxOutputTokens } },
+  )) as GeminiResponse | null;
+  let text = (data?.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').trim();
+  if (!text) {
+    const messages = [
+      { role: 'system', content: built.systemInstruction.parts.map((part) => part.text).join('\n') },
+      ...built.contents.map((c) => ({
+        role: c.role === 'model' ? 'assistant' : 'user',
+        content: c.parts.map((part) => part.text).join(''),
+      })),
+    ];
+    const compat = (await attempt(
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      { model, messages, temperature, max_tokens: maxOutputTokens },
+    )) as { choices?: { message?: { content?: string } }[] } | null;
+    text = (compat?.choices?.[0]?.message?.content ?? '').trim();
+    if (text) console.info('[Gemini] AI answer received via compatible endpoint');
+  }
+  if (!text) {
+    directFailedThisSession = true;
+    if (!proxyVerified) cachedGeminiStatus = 'failed';
+    return null;
+  }
+  directVerified = true;
+  directFailedThisSession = false;
+  cachedGeminiStatus = 'ready';
+  return text;
+}
+
 /**
  * Ask Gemini a visitor question, grounded ONLY in the supplied knowledge.
  * Returns the answer + the model actually called, or null when no usable
@@ -294,44 +376,13 @@ export async function askGeminiDetailed(
     console.info('[Gemini] no server proxy answer and no API key configured — keyword answers will be used');
     return null;
   }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': key,
-      },
-      body: JSON.stringify({
-        ...buildContents(question, knowledge, businessName, opts),
-        generationConfig: { temperature, maxOutputTokens: 240 },
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      console.warn('[Gemini] request failed with status', res.status, '— keyword answers will be used');
-      return null;
-    }
-    const data = (await res.json()) as GeminiResponse;
-    const text = (data.candidates?.[0]?.content?.parts ?? [])
-      .map((p) => p.text ?? '')
-      .join('')
-      .trim();
-    if (!text) {
-      console.info('[Gemini] empty answer — keyword answers will be used');
-      return null;
-    }
-    cachedGeminiStatus = 'ready';
-    console.info('[Gemini] AI answer received');
-    return { text, model };
-  } catch {
-    console.warn('[Gemini] request error — keyword answers will be used');
+  const text = await directGeminiText(key, model, buildContents(question, knowledge, businessName, opts), temperature, 240, 10000);
+  if (!text) {
+    console.info('[Gemini] no direct answer — keyword answers will be used');
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
+  console.info('[Gemini] AI answer received');
+  return { text, model };
 }
 
 /** Backwards-compatible wrapper: answer text only, or null on fallback. */
@@ -345,29 +396,32 @@ export async function askGemini(
   return answer ? answer.text : null;
 }
 
-export type GeminiConnectionStatus = 'ready' | 'missing-key' | 'invalid-key';
+export type GeminiConnectionStatus = 'ready' | 'unverified' | 'failed' | 'missing-key' | 'invalid-key';
 
 /**
  * Connection state for the UI status dot — never the key itself.
- * 'ready' is honest only: either the server proxy has actually answered
- * this session, or a usable browser key is present (the pre-Phase-2
- * behaviour). A merely configured-but-unverified proxy does NOT read as
- * ready — until its first real answer, with no browser key this stays
- * 'missing-key' and the UI shows AI as not connected.
+ * 'ready' is honest only: the server proxy or the direct path has
+ * actually answered this session. A key merely present in the build
+ * reads 'unverified' (live retest 2026-12-12: present key, blocked
+ * call, pill wrongly claimed connected), and a failed direct call
+ * reads 'failed' until a real answer lands.
  */
 export function geminiConnectionStatus(): GeminiConnectionStatus {
-  if (proxyVerified) return 'ready';
+  // 'ready' only after a real answer this session (proxy or direct).
+  if (proxyVerified || directVerified) return 'ready';
   const key = getPlatformGeminiKey();
   if (!key) return 'missing-key';
   if (!isGeminiApiKey(key)) return 'invalid-key';
-  return 'ready';
+  // Key present but no answer yet, or the last direct call failed:
+  // never claim connected.
+  return directFailedThisSession ? 'failed' : 'unverified';
 }
 
 // Cached status, initialised once at app start. AI Studio's server-backed
 // build variant imports initGeminiStatus from this module — it must exist
 // here (with the brain support above) or the preview goes blank after a
 // Pull. The check is honest: 'ready' means a usable platform key is
-// present in this build or the server proxy has already answered (the
+// actually answered this session, proxy or direct (the
 // cache is upgraded by tryGeminiProxy on its first success); it never
 // logs or returns the key itself, and an answer is labelled AI only when
 // a real Gemini reply comes back (askGeminiDetailed/askSellerAssistant).
@@ -429,29 +483,12 @@ export async function askSellerAssistant(
     if (text) contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
   }
   contents.push({ role: 'user', parts: [{ text: question }] });
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature: 0.4, maxOutputTokens: 500 } }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      console.warn('[Gemini] AI Home request failed with status', res.status);
-      return null;
-    }
-    const data = (await res.json()) as GeminiResponse;
-    const text = (data.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').trim();
-    if (!text) return null;
-    cachedGeminiStatus = 'ready';
-    console.info('[Gemini] AI Home answer received');
-    return { text, model };
-  } catch {
-    console.warn('[Gemini] AI Home request error');
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
+  const text = await directGeminiText(
+    key, model,
+    { systemInstruction: { parts: [{ text: system }] }, contents },
+    0.4, 500, 15000,
+  );
+  if (!text) return null;
+  console.info('[Gemini] AI Home answer received');
+  return { text, model };
 }

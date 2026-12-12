@@ -147,7 +147,7 @@ await check('no Supabase env: proxy skipped, direct path unchanged', async () =>
   const answer = await askGeminiDetailed('Hi?', 'k', 'Biz');
   assert.equal(answer.text, 'Direct answer');
   assert.equal(proxyCalls().length, 0);
-  assert.equal(geminiConnectionStatus(), 'ready', 'browser key still reads ready as before');
+  assert.equal(geminiConnectionStatus(), 'ready', 'ready only after the real direct answer');
 });
 
 await check('empty proxy answer counts as failure and falls back', async () => {

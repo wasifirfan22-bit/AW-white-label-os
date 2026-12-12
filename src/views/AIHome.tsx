@@ -766,7 +766,7 @@ export default function AIHome(p: AIHomeProps) {
         lang: string;
         onresult: ((e: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
         onend: (() => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((e: { error?: string }) => void) | null;
         start: () => void;
         stop: () => void;
       };
@@ -776,7 +776,18 @@ export default function AIHome(p: AIHomeProps) {
         if (t) setPrompt((prev) => (prev ? `${prev} ${t}` : t));
       };
       rec.onend = () => { setListening(false); recogRef.current = null; };
-      rec.onerror = () => { setListening(false); recogRef.current = null; };
+      rec.onerror = (e) => {
+        setListening(false);
+        recogRef.current = null;
+        // Never silent: a blocked mic must say so on screen.
+        setMicHint(
+          e?.error === 'not-allowed' || e?.error === 'service-not-allowed'
+            ? 'Microphone is blocked — allow mic access for this site, then tap Ava or the mic again.'
+            : e?.error === 'no-speech'
+              ? 'No speech heard — tap Ava or the mic and speak again.'
+              : 'Microphone could not start — check mic permission, then tap Ava or the mic again.',
+        );
+      };
       recogRef.current = rec;
       rec.start();
       setListening(true);
@@ -820,9 +831,24 @@ export default function AIHome(p: AIHomeProps) {
 
       <div className="ai-home-main">
         <div className="ai-home-top">
-          <span className={`ai-status ${aiStatus === 'ready' ? 'on' : 'off'}`} title={aiStatus === 'ready' ? 'Gemini AI is connected' : 'AI key is not connected in this build'}>
+          <span
+            className={`ai-status ${aiStatus === 'ready' ? 'on' : 'off'}`}
+            title={
+              aiStatus === 'ready'
+                ? 'Gemini AI answered this session'
+                : aiStatus === 'unverified'
+                  ? 'AI key is present — the first answer verifies the connection'
+                  : aiStatus === 'failed'
+                    ? 'The last AI call failed — ask again to retry'
+                    : 'AI key is not connected in this build'
+            }
+          >
             <span className="ai-status-dot" aria-hidden="true" />
-            {aiStatus === 'ready' ? 'AI connected' : 'AI not connected'}
+            {aiStatus === 'ready'
+              ? 'AI connected'
+              : aiStatus === 'unverified'
+                ? 'AI checking…'
+                : 'AI not connected'}
           </span>
           <button className="btn small ghost ai-advanced-btn" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
         </div>
@@ -830,11 +856,19 @@ export default function AIHome(p: AIHomeProps) {
         {!active ? (
           <>
             <div className="ai-hero">
-              <div className={`ai-orb ${listening ? 'listening' : ''}`} aria-hidden="true">
-                <span className="ai-orb-ring r1" />
-                <span className="ai-orb-ring r2" />
-                <span className="ai-orb-core" />
-              </div>
+              <button
+                type="button"
+                className={`ai-orb ${listening ? 'listening' : ''}`}
+                onClick={toggleMic}
+                aria-label={listening ? 'Stop listening' : 'Talk to Ava'}
+                aria-pressed={listening}
+                title={listening ? 'Listening… tap to stop' : 'Tap to talk to Ava'}
+              >
+                <span className="ai-orb-ring r1" aria-hidden="true" />
+                <span className="ai-orb-ring r2" aria-hidden="true" />
+                <span className="ai-orb-core" aria-hidden="true" />
+              </button>
+              {listening && <p className="ai-mic-hint" role="status">Listening… speak now, tap Ava again to stop.</p>}
               <h1 className="ai-greet">Hey, {firstName}</h1>
               <p className="ai-sub">I&apos;m Ava, your AI assistant. Build an agent, find clients, or ask me anything.</p>
             </div>
