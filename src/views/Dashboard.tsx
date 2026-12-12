@@ -5,7 +5,7 @@ import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from 
 import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
 import CurrencySelect from '../components/CurrencySelect';
 import { isSupabaseConfigured } from '../lib/supabase';
-import { getGeminiProxyStatus, isGeminiConfigured } from '../lib/gemini';
+import { getGeminiProxyStatus, initGeminiStatus, isGeminiConfigured } from '../lib/gemini';
 import {
   createAgent as createAgentRow,
   createBooking as createBookingRow,
@@ -1160,7 +1160,16 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   // because anything in the browser can be stolen from devtools. Seller-key
   // storage arrives in Phase 2 as encrypted server-side storage behind a
   // server proxy; the browser will only ever see "key set / not set".
-  const aiKeyConfigured = isGeminiConfigured();
+  const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean>(() => isGeminiConfigured());
+  useEffect(() => {
+    let active = true;
+    void initGeminiStatus().then(() => {
+      if (active) setAiKeyConfigured(isGeminiConfigured());
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const aiProxyStatus = getGeminiProxyStatus();
   // Payment details (Batch 5): shown on the seller's payment links so a
   // client knows where to pay by JazzCash, Easypaisa or bank.
@@ -1199,7 +1208,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </label>
       </div>
       <h3>AI answers — Gemini</h3>
-      <p className="muted">Your agents answer visitors through the secure server proxy first (the Supabase Edge Function gemini-proxy){aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — deploy the gemini-proxy Edge Function in Supabase and set its GEMINI_API_KEY secret, then reload)' : ' (setup pending — connect in Phase 2 setup)'}{aiKeyConfigured ? ', with the platform key in this build as fallback' : ', with keyword matching as fallback until the proxy answers'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
+      <p className="muted">Your agents answer visitors through the server (Express server or the Supabase Edge Function gemini-proxy){aiKeyConfigured || aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — check your server GEMINI_API_KEY secret or Supabase gemini-proxy, then reload)' : ' (setup pending — add GEMINI_API_KEY in server secrets)'}, with keyword matching as fallback. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
@@ -1271,25 +1280,32 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
 // "Setup pending", never dressed up.
 function Phase2ConnectionsCard(p: Props) {
   const brand = p.state.brand;
+  const [serverReady, setServerReady] = useState<boolean>(() => isGeminiConfigured());
+  useEffect(() => {
+    let active = true;
+    void initGeminiStatus().then(() => {
+      if (active) setServerReady(isGeminiConfigured());
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const proxyStatus = getGeminiProxyStatus();
-  const fallback = isGeminiConfigured()
-    ? 'the platform key in this build'
-    : 'keyword matching';
   const hasManualPayments = Boolean(
     brand.payBankName || brand.payAccountNumber || brand.payJazzcash || brand.payEasypaisa,
   );
   const hasRecordings = p.state.calls.some((c) => Boolean(c.recordingUrl));
   const rows: Array<{ name: string; status: string }> = [
     {
-      name: 'AI proxy (Supabase Edge Function)',
+      name: 'AI proxy (Server & Supabase Edge Function)',
       status:
-        proxyStatus === 'verified'
-          ? 'Connected — AI answers are served through the Supabase Edge Function gemini-proxy, so no AI key reaches the browser.'
+        serverReady || proxyStatus === 'verified'
+          ? 'Connected — AI answers are served through the server (Express backend or Supabase Edge Function gemini-proxy), so no AI key reaches the browser.'
           : proxyStatus === 'configured'
-            ? `Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use ${fallback}.`
+            ? 'Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use keyword matching.'
             : proxyStatus === 'unavailable'
-              ? `Proxy not responding this session — agents are using ${fallback}. The proxy is the Supabase Edge Function gemini-proxy: deploy it in Supabase and set its GEMINI_API_KEY secret there, then reload.`
-              : `Setup pending — deploy the Supabase Edge Function gemini-proxy and set its GEMINI_API_KEY secret in Supabase. Agents currently use ${fallback}.`,
+              ? 'Proxy not responding this session — agents are using keyword matching. Set GEMINI_API_KEY in server secrets or Supabase Edge Function gemini-proxy, then reload.'
+              : 'Setup pending — set GEMINI_API_KEY in server secrets or deploy Supabase Edge Function gemini-proxy. Agents currently use keyword matching.',
     },
     {
       name: 'Phone calls (Twilio)',

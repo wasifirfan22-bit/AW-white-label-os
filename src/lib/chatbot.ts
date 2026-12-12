@@ -1,22 +1,9 @@
 // Simple, honest chatbot brain: keyword matching over the agent's knowledge
-// lines plus enabled knowledge sources. Batch 9: Gemini (the platform key
-// only) answers first when a key is configured; the keyword matcher below
-// is the fallback, never the AI.
-//
-// SECURITY (Batch 9 correction, Wasif's rule — hard security, not
-// convenience): NO seller LLM/voice key is ever stored in this browser,
-// in localStorage, in a Supabase table the frontend can read, or in any
-// log. A seller's own key may only live in encrypted server-side storage
-// behind a server proxy (Supabase Edge Function) that attaches the key
-// server-side — that proxy does not exist yet, so seller-key storage is
-// NOT shipped in this batch: it is OPEN / Phase 2. Until then every agent
-// answers from the platform key (VITE_GEMINI_API_KEY) or the keyword
-// matcher. The browser never sees a seller key, so there is nothing in
-// localStorage, network traffic or devtools to steal.
+// lines plus enabled knowledge sources. Gemini (routed through the server)
+// answers first when configured; the keyword matcher below is the fallback.
 
 import type { Agent, DataField, KnowledgeSource } from './types';
 import type { ChatTurn } from './gemini';
-import { getPlatformGeminiKey, isGeminiApiKey } from './gemini';
 import {
   buildBrainPrompt, classifyIntent, escalationReply, unknownReply,
   type BrainChannel, type BrainIntent,
@@ -196,17 +183,12 @@ export function answerSourceLabel(source: AnswerSource): string {
 }
 
 /**
- * Which Gemini key answers this agent. Batch 9 (secure): the platform env
- * key ONLY. Seller keys are not read from anywhere in the browser — the
- * agent's llmKey field is always '' (never stored, see AgentStudio) and
- * there is no seller-key store. Returns null when no platform key is set.
+ * Keys stay on the server — the browser never inspects or holds an API key.
  */
 export function resolveLlmKey(
   _agent?: Agent | null,
   _sellerId?: string,
 ): { key: string; source: 'platform' } | null {
-  const platformKey = getPlatformGeminiKey();
-  if (isGeminiApiKey(platformKey)) return { key: platformKey, source: 'platform' };
   return null;
 }
 
@@ -249,20 +231,19 @@ export async function answerQuestionDetailed(
   // LLM first, trained by the brain prompt (grounded facts, booking rules,
   // escalation, dollar prices); keyword matcher is the honest fallback.
   try {
-    const { askGeminiDetailed, isGeminiConfigured, isGeminiProxyConfigured, resolveGeminiModel } = await import('./gemini');
-    const resolved = resolveLlmKey(agent, ctx.sellerId);
-    // Phase 2: a configured server proxy is enough to attempt an AI answer
-    // even with no browser key — askGeminiDetailed tries the proxy first
-    // and only falls back to the direct key path if the proxy fails.
+    const { askGeminiDetailed, initGeminiStatus, isGeminiConfigured, isGeminiProxyConfigured, resolveGeminiModel } = await import('./gemini');
+    if (!isGeminiConfigured()) {
+      await initGeminiStatus();
+    }
     const proxyConfigured = isGeminiProxyConfigured();
-    const configured = Boolean(resolved) || isGeminiConfigured() || proxyConfigured;
+    const configured = isGeminiConfigured() || proxyConfigured;
     if (loggedGeminiConfig !== configured) {
       loggedGeminiConfig = configured;
       console.info(
-        `[Gemini] AI configured (server proxy or platform key): ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
+        `[Gemini] AI configured (server): ${configured} — ${configured ? 'AI answers enabled' : 'keyword answers will be used'}`,
       );
     }
-    if (resolved || proxyConfigured) {
+    if (configured) {
       const temperature = agent ? 0.1 + ((agent.responsiveness ?? 50) / 100) * 0.6 : undefined;
       const brainPrompt = buildBrainPrompt({
         businessName,
@@ -274,7 +255,6 @@ export async function answerQuestionDetailed(
         transferPhone: agent?.transferPhone,
       });
       const ai = await askGeminiDetailed(question, knowledge, businessName, {
-        apiKey: resolved?.key,
         model: resolveGeminiModel(agent?.botLlmModel || agent?.llmModel),
         brainPrompt,
         history: ctx.history,
