@@ -9,7 +9,13 @@ import {
   type GuidedDraft,
 } from '../lib/drafts';
 import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
-import { askSellerAssistant, geminiConnectionStatus, type ChatTurn } from '../lib/gemini';
+import {
+  askSellerAssistant,
+  getGeminiStatus,
+  initGeminiStatus,
+  type ChatTurn,
+  type GeminiConnectionStatus,
+} from '../lib/gemini';
 
 export interface GuidedAgentInput {
   businessName: string;
@@ -596,7 +602,12 @@ export default function AIHome(p: AIHomeProps) {
   const [listening, setListening] = useState(false);
   const [micHint, setMicHint] = useState('');
   const [asking, setAsking] = useState(false);
-  const aiStatus = geminiConnectionStatus();
+  const [aiStatus, setAiStatus] = useState<GeminiConnectionStatus>(() => getGeminiStatus());
+  useEffect(() => {
+    let alive = true;
+    void initGeminiStatus().then((s) => { if (alive) setAiStatus(s); });
+    return () => { alive = false; };
+  }, []);
   const recogRef = useRef<{ stop: () => void } | null>(null);
 
   const active = chats.find((c) => c.id === activeId) ?? null;

@@ -198,12 +198,34 @@ export async function askGemini(
   return answer ? answer.text : null;
 }
 
+export type GeminiConnectionStatus = 'ready' | 'missing-key' | 'invalid-key';
+
 /** Connection state for the UI status dot — presence/format only, never the key. */
-export function geminiConnectionStatus(): 'ready' | 'missing-key' | 'invalid-key' {
+export function geminiConnectionStatus(): GeminiConnectionStatus {
   const key = getPlatformGeminiKey();
   if (!key) return 'missing-key';
   if (!isGeminiApiKey(key)) return 'invalid-key';
   return 'ready';
+}
+
+// Cached status, initialised once at app start. AI Studio's server-backed
+// build variant imports initGeminiStatus from this module — it must exist
+// here (with the brain support above) or the preview goes blank after a
+// Pull. The check is honest: it only reads whether a usable platform key
+// is present in this build; it never logs or returns the key itself, and
+// 'ready' still only means "key present" — an answer is labelled AI only
+// when a real Gemini reply comes back (askGeminiDetailed/askSellerAssistant).
+let cachedGeminiStatus: GeminiConnectionStatus | null = null;
+
+export async function initGeminiStatus(): Promise<GeminiConnectionStatus> {
+  cachedGeminiStatus = geminiConnectionStatus();
+  console.info('[Gemini] status initialised:', cachedGeminiStatus);
+  return cachedGeminiStatus;
+}
+
+/** Last initialised status, or a fresh check if init has not run yet. */
+export function getGeminiStatus(): GeminiConnectionStatus {
+  return cachedGeminiStatus ?? geminiConnectionStatus();
 }
 
 /**
