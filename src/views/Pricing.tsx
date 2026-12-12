@@ -56,7 +56,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <h1 className="pricing-headline">One plan. Your brand.<br />Your clients.</h1>
           <p className="pricing-para">
             {PLATFORM_NAME} gives you a complete white-label platform to build and sell AI agents
-            under your own name. One yearly fee in US dollars covers your dashboard, your agents and your clients — sell to businesses in the US, UK, Dubai/UAE and worldwide, under your own brand. Your clients can be billed in their own currency (USD, GBP, EUR, AED and more).
+            under your own name. One yearly fee in US dollars covers your dashboard, your agents and your clients — sell to businesses in the US, UK, Dubai/UAE and worldwide, under your own brand. Your clients are billed in US dollars (USD).
           </p>
           <p className="pricing-para">
             You set the prices your clients pay. We keep the platform running, updated and ready

@@ -423,6 +423,13 @@ export async function updateClient(
   fail(error);
 }
 
+export async function deleteAgent(agentId: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('agents').delete().eq('id', agentId).eq('seller_id', sellerId);
+  fail(error);
+}
+
 export async function deleteClient(clientId: string): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();

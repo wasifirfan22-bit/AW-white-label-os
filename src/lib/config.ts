@@ -21,85 +21,63 @@ export function effectiveYearlyFee(s: { yearlyFeePkr: number; foundingFeePkr: nu
   return saneUsdFee(s.foundingFeePkr) ?? saneUsdFee(s.yearlyFeePkr) ?? SEED_YEARLY_FEE_USD;
 }
 
-// Worldwide currencies. USD is the default (UK/US + Dubai/UAE + global
-// client base); the seller picks their own currency for client billing
-// and payment links. Amounts are entered/displayed in the chosen
-// currency — no silent FX conversion is applied anywhere.
+// USD only (Wasif, 2026-12-12 — supersedes the 2026-12-11 worldwide
+// currencies decision). Every amount in the platform — seller fee,
+// client billing, payment links, pay page, wallet/billing — is entered
+// and shown in US dollars. Old non-USD test rows are never deleted;
+// they simply display with the $ symbol (no FX conversion anywhere).
 export interface Currency { code: string; symbol: string; label: string }
 export const CURRENCIES: Currency[] = [
   { code: 'USD', symbol: '$', label: 'US Dollar' },
-  { code: 'GBP', symbol: '£', label: 'British Pound' },
-  { code: 'EUR', symbol: '€', label: 'Euro' },
-  { code: 'AED', symbol: 'AED ', label: 'UAE Dirham' },
-  { code: 'SAR', symbol: 'SAR ', label: 'Saudi Riyal' },
-  { code: 'QAR', symbol: 'QAR ', label: 'Qatari Riyal' },
-  { code: 'KWD', symbol: 'KWD ', label: 'Kuwaiti Dinar' },
-  { code: 'PKR', symbol: 'Rs. ', label: 'Pakistani Rupee' },
-  { code: 'INR', symbol: '₹', label: 'Indian Rupee' },
-  { code: 'CAD', symbol: 'CA$', label: 'Canadian Dollar' },
-  { code: 'AUD', symbol: 'A$', label: 'Australian Dollar' },
-  { code: 'SGD', symbol: 'S$', label: 'Singapore Dollar' },
-  { code: 'CHF', symbol: 'CHF ', label: 'Swiss Franc' },
-  { code: 'JPY', symbol: '¥', label: 'Japanese Yen' },
-  { code: 'ZAR', symbol: 'R', label: 'South African Rand' },
-  { code: 'NGN', symbol: '₦', label: 'Nigerian Naira' },
-  { code: 'BDT', symbol: '৳', label: 'Bangladeshi Taka' },
-  { code: 'LKR', symbol: 'Rs. ', label: 'Sri Lankan Rupee' },
-  { code: 'MYR', symbol: 'RM', label: 'Malaysian Ringgit' },
-  { code: 'TRY', symbol: '₺', label: 'Turkish Lira' },
 ];
 export const DEFAULT_CURRENCY = 'USD';
-export function currencySymbol(code: string | undefined): string {
-  return CURRENCIES.find((c) => c.code === code)?.symbol ?? '$';
+export function currencySymbol(_code?: string): string {
+  return '$';
 }
-export function formatMoney(amount: number, code: string = DEFAULT_CURRENCY): string {
+export function formatMoney(amount: number, _code: string = DEFAULT_CURRENCY): string {
   const n = Number.isFinite(amount) ? amount : 0;
   const body = n.toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 });
-  return `${currencySymbol(code)}${body}`;
+  return `$${body}`;
 }
 export function formatUsd(amount: number): string { return formatMoney(amount, 'USD'); }
 
-// Seller currency preference (client billing + payment links default).
-const CURRENCY_KEY = 'aw_seller_currency';
+// Billing currency is locked to USD; any old stored preference is ignored.
 export function sellerCurrency(): string {
-  try {
-    const v = window.localStorage.getItem(CURRENCY_KEY);
-    return v && CURRENCIES.some((c) => c.code === v) ? v : DEFAULT_CURRENCY;
-  } catch { return DEFAULT_CURRENCY; }
+  return DEFAULT_CURRENCY;
 }
-export function setSellerCurrency(code: string): void {
-  try { window.localStorage.setItem(CURRENCY_KEY, code); } catch { /* private mode */ }
+export function setSellerCurrency(_code: string): void {
+  try { window.localStorage.setItem('aw_seller_currency', DEFAULT_CURRENCY); } catch { /* private mode */ }
 }
 
 // Worldwide countries with dial codes. US/UK/UAE first (target markets).
 export interface Country { name: string; dial: string; currency: string }
 export const COUNTRIES: Country[] = [
   { name: 'United States', dial: '+1', currency: 'USD' },
-  { name: 'United Kingdom', dial: '+44', currency: 'GBP' },
-  { name: 'United Arab Emirates', dial: '+971', currency: 'AED' },
-  { name: 'Canada', dial: '+1', currency: 'CAD' },
-  { name: 'Australia', dial: '+61', currency: 'AUD' },
-  { name: 'Saudi Arabia', dial: '+966', currency: 'SAR' },
-  { name: 'Qatar', dial: '+974', currency: 'QAR' },
-  { name: 'Kuwait', dial: '+965', currency: 'KWD' },
-  { name: 'Pakistan', dial: '+92', currency: 'PKR' },
-  { name: 'India', dial: '+91', currency: 'INR' },
-  { name: 'Germany', dial: '+49', currency: 'EUR' },
-  { name: 'France', dial: '+33', currency: 'EUR' },
-  { name: 'Spain', dial: '+34', currency: 'EUR' },
-  { name: 'Italy', dial: '+39', currency: 'EUR' },
-  { name: 'Netherlands', dial: '+31', currency: 'EUR' },
-  { name: 'Ireland', dial: '+353', currency: 'EUR' },
-  { name: 'Switzerland', dial: '+41', currency: 'CHF' },
-  { name: 'Singapore', dial: '+65', currency: 'SGD' },
-  { name: 'Malaysia', dial: '+60', currency: 'MYR' },
-  { name: 'Bangladesh', dial: '+880', currency: 'BDT' },
-  { name: 'Sri Lanka', dial: '+94', currency: 'LKR' },
-  { name: 'South Africa', dial: '+27', currency: 'ZAR' },
-  { name: 'Nigeria', dial: '+234', currency: 'NGN' },
-  { name: 'Turkey', dial: '+90', currency: 'TRY' },
-  { name: 'Japan', dial: '+81', currency: 'JPY' },
-  { name: 'New Zealand', dial: '+64', currency: 'AUD' },
+  { name: 'United Kingdom', dial: '+44', currency: 'USD' },
+  { name: 'United Arab Emirates', dial: '+971', currency: 'USD' },
+  { name: 'Canada', dial: '+1', currency: 'USD' },
+  { name: 'Australia', dial: '+61', currency: 'USD' },
+  { name: 'Saudi Arabia', dial: '+966', currency: 'USD' },
+  { name: 'Qatar', dial: '+974', currency: 'USD' },
+  { name: 'Kuwait', dial: '+965', currency: 'USD' },
+  { name: 'Pakistan', dial: '+92', currency: 'USD' },
+  { name: 'India', dial: '+91', currency: 'USD' },
+  { name: 'Germany', dial: '+49', currency: 'USD' },
+  { name: 'France', dial: '+33', currency: 'USD' },
+  { name: 'Spain', dial: '+34', currency: 'USD' },
+  { name: 'Italy', dial: '+39', currency: 'USD' },
+  { name: 'Netherlands', dial: '+31', currency: 'USD' },
+  { name: 'Ireland', dial: '+353', currency: 'USD' },
+  { name: 'Switzerland', dial: '+41', currency: 'USD' },
+  { name: 'Singapore', dial: '+65', currency: 'USD' },
+  { name: 'Malaysia', dial: '+60', currency: 'USD' },
+  { name: 'Bangladesh', dial: '+880', currency: 'USD' },
+  { name: 'Sri Lanka', dial: '+94', currency: 'USD' },
+  { name: 'South Africa', dial: '+27', currency: 'USD' },
+  { name: 'Nigeria', dial: '+234', currency: 'USD' },
+  { name: 'Turkey', dial: '+90', currency: 'USD' },
+  { name: 'Japan', dial: '+81', currency: 'USD' },
+  { name: 'New Zealand', dial: '+64', currency: 'USD' },
   { name: 'Bahrain', dial: '+973', currency: 'USD' },
   { name: 'Oman', dial: '+968', currency: 'USD' },
   { name: 'Egypt', dial: '+20', currency: 'USD' },

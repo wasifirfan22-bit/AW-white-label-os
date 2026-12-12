@@ -641,6 +641,10 @@ export default function App() {
     setState((s) => ({ ...s, agents: s.agents.map((x) => (x.id === a.id ? { ...a, active: a.status === 'active' } : x)) }));
   }
 
+  function deleteAgent(agentId: string) {
+    setState((s) => ({ ...s, agents: s.agents.filter((a) => a.id !== agentId) }));
+  }
+
   function setAgentStatus(agentId: string, status: AgentStatus) {
     setState((s) => ({
       ...s,
@@ -961,6 +965,7 @@ export default function App() {
   function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
     const link: PaymentLink = {
       ...input,
+      currency: 'USD',
       id: uid(),
       // Unguessable public token — the token IS the link's only protection,
       // like a test link. No secret is ever in the URL.
@@ -1527,6 +1532,7 @@ export default function App() {
       onSaveAgent={saveAgent}
       onSaveAgentFull={saveAgentFull}
       onSetAgentStatus={setAgentStatus}
+      onDeleteAgent={deleteAgent}
       onSetPrice={setPrice}
       onSetBrand={setBrand}
       onSupportReply={supportReply}

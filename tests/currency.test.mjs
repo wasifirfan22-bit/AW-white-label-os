@@ -1,4 +1,4 @@
-// Worldwide currency + yearly-fee guard tests.
+// USD-only currency + yearly-fee guard tests (Wasif 2026-12-12).
 // Run: node tests/currency.test.mjs
 import assert from 'node:assert/strict';
 import { CURRENCIES, COUNTRIES, SEED_YEARLY_FEE_USD, effectiveYearlyFee, formatMoney } from '../src/lib/config.ts';
@@ -17,16 +17,16 @@ check('founding USD fee wins, insane founding ignored', () => {
   assert.equal(effectiveYearlyFee({ yearlyFeePkr: 399, foundingFeePkr: 199 }), 199);
   assert.equal(effectiveYearlyFee({ yearlyFeePkr: 399, foundingFeePkr: 49900 }), 399);
 });
-check('required currencies present, USD first', () => {
-  const codes = CURRENCIES.map((c) => c.code);
-  assert.equal(codes[0], 'USD');
-  for (const c of ['GBP', 'EUR', 'AED', 'SAR', 'QAR', 'KWD', 'PKR', 'INR', 'CAD', 'AUD']) assert.ok(codes.includes(c), c);
+check('USD is the only currency', () => {
+  assert.deepEqual(CURRENCIES.map((c) => c.code), ['USD']);
+  assert.equal(CURRENCIES[0].symbol, '$');
 });
-check('money formats with symbol', () => {
+check('money always formats in dollars, old non-USD rows fall back to $', () => {
   assert.equal(formatMoney(249, 'USD'), '$249');
-  assert.equal(formatMoney(1000, 'GBP'), '£1,000');
-  assert.equal(formatMoney(500, 'AED'), 'AED 500');
-  assert.equal(formatMoney(1500, 'PKR'), 'Rs. 1,500');
+  assert.equal(formatMoney(1000, 'GBP'), '$1,000');
+  assert.equal(formatMoney(500, 'AED'), '$500');
+  assert.equal(formatMoney(1500, 'PKR'), '$1,500');
+  assert.equal(formatMoney(99), '$99');
 });
 check('countries US/UK/UAE first with dial codes', () => {
   assert.deepEqual(COUNTRIES.slice(0, 3).map((c) => c.dial), ['+1', '+44', '+971']);

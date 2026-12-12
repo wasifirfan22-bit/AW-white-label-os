@@ -14,6 +14,7 @@ import {
   createPaymentLink as createPaymentLinkRow,
   createProspect as createProspectRow,
   createWebhook as createWebhookRow,
+  deleteAgent as deleteAgentRow,
   deleteClient as deleteClientRow,
   deleteSource as deleteSourceRow,
   deleteWebhook as deleteWebhookRow,
@@ -60,6 +61,7 @@ interface Props {
   onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => string;
   onSaveAgentFull: (a: Agent) => void;
   onSetAgentStatus: (agentId: string, status: AgentStatus) => void;
+  onDeleteAgent?: (agentId: string) => void;
   onSetPrice: (clientId: string, price: number) => void;
   onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) => void;
   onSupportReply: (clientId: string, text: string) => void;
@@ -285,6 +287,11 @@ export default function Dashboard(p: Props) {
     enqueue('Agent status', async () => { await updateAgentStatus(agentId, status); });
   }
 
+  function realDeleteAgent(agentId: string) {
+    setRealState((s) => ({ ...s, agents: s.agents.filter((a) => a.id !== agentId) }));
+    enqueue('Agent delete', async () => { await deleteAgentRow(agentId); });
+  }
+
   function realSetPrice(clientId: string, price: number) {
     setRealState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, monthlyPrice: price } : c)) }));
     enqueue('Price', async () => { await updateClientPrice(clientId, price); });
@@ -435,7 +442,7 @@ export default function Dashboard(p: Props) {
 
   // ---- Real-mode payment links (Batch 5) ----
   function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
-    const link: PaymentLink = { ...input, id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
+    const link: PaymentLink = { ...input, currency: 'USD', id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
     setRealState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
     enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
     return link;
@@ -481,6 +488,7 @@ export default function Dashboard(p: Props) {
         onSaveAgent: realSaveAgent,
         onSaveAgentFull: realSaveAgentFull,
         onSetAgentStatus: realSetAgentStatus,
+        onDeleteAgent: realDeleteAgent,
         onSetPrice: realSetPrice,
         onSetBrand: realSetBrand,
         onSupportReply: realSupportReply,
@@ -986,7 +994,7 @@ function ClientsTab(p: Props) {
           </label>
           <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
           <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
-          <label>Monthly price (your currency)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
+          <label>Monthly price (USD)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
           <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
         </div>
         <div className="cta-row">
@@ -1183,7 +1191,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       <h3>AI answers — Gemini</h3>
       <p className="muted">Your agents answer visitors from the platform Gemini key{aiKeyConfigured ? ' (configured — AI answers are on)' : ' (not configured in this build — agents answer from keyword matching until the platform key is set)'}. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
-      <p className="muted">Clients pay to these details when they open your payment link, in your billing currency (USD default; GBP, EUR, AED and more). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
+      <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
       <div className="form-grid">
         <label>Bank name
@@ -1444,6 +1452,9 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
                         <button onClick={() => { p.onOpenWidget(a.clientId); setMenuFor(null); }}>Widget demo</button>
                         <button onClick={() => { p.onOpenCall(a.clientId); setMenuFor(null); }}>Test call</button>
                         {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId); setMenuFor(null); }}>Dialer</button>}
+                        {p.onDeleteAgent && (
+                          <button onClick={() => { if (window.confirm(`Delete agent "${a.name}"? Its test link will stop working. This cannot be undone.`)) { p.onDeleteAgent!(a.id); setCopied(`Agent "${a.name}" deleted.`); } setMenuFor(null); }}>Delete agent</button>
+                        )}
                         {a.status !== 'active' ? (
                           <button onClick={() => { p.onSetAgentStatus(a.id, 'active'); setMenuFor(null); }}>Publish</button>
                         ) : (
@@ -2053,7 +2064,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payments — manual records</h2>
-        <p className="muted">Payments are recorded manually in your chosen currency — bank transfer (USD/GBP/EUR/AED…) first, card (Stripe) and PayPal arrive in Phase 2. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
+        <p className="muted">Payments are recorded manually in US dollars (USD) — bank transfer first, card (Stripe) and PayPal arrive in Phase 2. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
         <div className="form-grid">
           <label>Client
             <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
@@ -2090,7 +2101,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
-        <p className="muted">The client opens the link and pays in the currency you pick below (USD default; GBP, EUR, AED and more) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout arrive in Phase 2 — no card payment is taken until then.</p>
+        <p className="muted">The client opens the link and pays in US dollars (USD) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout arrive in Phase 2 — no card payment is taken until then.</p>
         {!hasSellerPayDetails && (
           <p className="err">
             You have not added your payment details in Settings yet. Clients who open your link will see

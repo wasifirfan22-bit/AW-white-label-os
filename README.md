@@ -112,7 +112,7 @@ hai: sirf wahi user owner data dekh/badla sakta hai jiski row `platform_admins` 
 **Platform Owner dashboard → Platform Settings** (owner route `#/owner` se khulta hai).
 Wahan seller yearly fee, founding/discount fee + label, phone price aur domain price edit hota hai.
 Landing page ki price seedha usi setting se aati hai — edit karte hi landing badal jati hai.
-Seed fee $249 USD/year hai; final fee Wasif owner dashboard EDIT se rakhega. Seller/client billing worldwide currencies (USD default, GBP/EUR/AED/SAR/QAR/KWD/PKR/INR/CAD/AUD+) mein hoti hai. Phone Numbers: naya number, purana number forwarding se, ya SIP/BYON — asal telephony Phase 2, status Setup pending.
+Seed fee $249 USD/year hai; final fee Wasif owner dashboard EDIT se rakhega. Seller/client billing sirf USD (dollar) mein hoti hai — Wasif 2026-12-12, worldwide currencies hata di gayin. Phone Numbers: naya number, purana number forwarding se, ya SIP/BYON — asal telephony Phase 2, status Setup pending.
 
 ## Wasif ke AI Studio steps (ek dafa)
 
