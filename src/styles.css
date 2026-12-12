@@ -1462,6 +1462,9 @@ button.ai-orb {
 }
 button.ai-orb:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 6px; border-radius: 50%; }
 .side-nav .side-item.active,
-.side-nav .side-item.active:hover {
+.side-nav .side-item.active:hover,
+.side-nav .side-item.active:focus,
+.side-nav .side-item.active:focus-visible,
+.side-nav .side-item[aria-current="page"] {
   background: #fff !important; color: #111 !important; font-weight: 750;
 }
