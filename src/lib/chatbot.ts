@@ -198,6 +198,9 @@ export function buildAgentSystemPrompt(agent: Agent): string {
   if (agent.systemPrompt?.trim()) lines.push(`System prompt: ${agent.systemPrompt.trim()}`);
   const goals = [agent.voiceGoal, agent.chatbotGoal, agent.botGoal].map((g) => (g ?? '').trim()).filter(Boolean);
   if (goals.length) lines.push(`Primary objective: ${goals.join(' / ')}`);
+  if (agent.botPersonality?.trim()) lines.push(`Chatbot personality: ${agent.botPersonality.trim()}`);
+  if (agent.botAdditionalInfo?.trim()) lines.push(`Additional business information: ${agent.botAdditionalInfo.trim()}`);
+  if (agent.botAnswerStyle?.trim()) lines.push(`Answer style: ${agent.botAnswerStyle.trim()}.`);
   lines.push(agent.personalityDefault
     ? 'Personality: polite default personality.'
     : 'Personality: follow the system prompt only, no added default personality.');

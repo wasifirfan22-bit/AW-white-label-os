@@ -48,6 +48,13 @@ export interface WidgetSettings {
   customWidth?: number; // px, used when size is 'custom'
   iconUrl?: string; // data URL for a custom uploaded fab icon (icon === 'upload')
   position?: 'right' | 'left';
+  // Bot Builder fields with no agents-table column: persisted inside the
+  // widget_settings jsonb so real-mode edits survive reload (2026-12-12 audit).
+  bot?: {
+    llmModel?: string; personality?: string; goal?: string;
+    additionalInfo?: string; waitTime?: string; answerStyle?: string;
+    offlineMessage?: string; leadCapture?: boolean;
+  };
 }
 
 export const DEFAULT_DATA_FIELDS: DataField[] = [

@@ -1713,10 +1713,11 @@ function NumbersTab(p: Props) {
   });
   const dial = COUNTRIES.find((c) => c.name === country)?.dial ?? '+1';
   const agentNumber = `${dial} ···· ···· (assigned in Phase 2)`;
-  const fwdTarget = existingNumber.replace(/\D/g, '');
+  // Forwarding target is the AGENT number assigned in Phase 2 — never the
+  // client's own number (dialling that would forward the number to itself).
   const forwardCode = country === 'United States' || country === 'Canada'
-    ? `*72${fwdTarget || '<agent-number>'}`
-    : `**21*${fwdTarget || '<agent-number>'}#`;
+    ? '*72<agent-number>'
+    : '**21*<agent-number>#';
   const cancelCode = country === 'United States' || country === 'Canada' ? '*73' : '##21#';
   function saveSetup(text: string) {
     const next = [text, ...saved];
@@ -1804,7 +1805,14 @@ function NumbersTab(p: Props) {
         {saved.length > 0 && (
           <>
             <h3>Saved number setups</h3>
-            <ul className="list">{saved.map((s, i) => <li key={i}>{s}</li>)}</ul>
+            <ul className="list">{saved.map((s, i) => (
+              <li key={i} className="client-row"><span>{s}</span>
+                <button type="button" className="btn small ghost" onClick={() => {
+                  const next = saved.filter((_, j) => j !== i);
+                  setSaved(next);
+                  try { window.localStorage.setItem('aw_phone_setups', JSON.stringify(next)); } catch { /* private mode */ }
+                }}>Delete</button>
+              </li>))}</ul>
           </>
         )}
       </div>

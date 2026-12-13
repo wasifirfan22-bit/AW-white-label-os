@@ -67,6 +67,7 @@ function parseWidget(raw: unknown): WidgetSettings {
     customWidth: typeof w.customWidth === 'number' && w.customWidth > 0 ? w.customWidth : base.customWidth,
     iconUrl: typeof w.iconUrl === 'string' ? w.iconUrl : base.iconUrl,
     position: w.position === 'left' ? 'left' : 'right',
+    bot: w.bot && typeof w.bot === 'object' ? (w.bot as WidgetSettings['bot']) : undefined,
   };
 }
 
@@ -99,6 +100,14 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     voiceName: row.voice_name,
     dataFields: parseDataFields(row.data_fields),
     widget: parseWidget(row.widget_settings),
+    botLlmModel: parseWidget(row.widget_settings).bot?.llmModel,
+    botPersonality: parseWidget(row.widget_settings).bot?.personality,
+    botGoal: parseWidget(row.widget_settings).bot?.goal,
+    botAdditionalInfo: parseWidget(row.widget_settings).bot?.additionalInfo,
+    botWaitTime: parseWidget(row.widget_settings).bot?.waitTime,
+    botAnswerStyle: parseWidget(row.widget_settings).bot?.answerStyle,
+    botOfflineMessage: parseWidget(row.widget_settings).bot?.offlineMessage,
+    botLeadCapture: parseWidget(row.widget_settings).bot?.leadCapture,
     callsCount: row.calls_count,
     chatsCount: row.chats_count,
     createdAt: row.created_at ? row.created_at.slice(0, 10) : undefined,

@@ -272,6 +272,7 @@ function parseWidget(raw: unknown): WidgetSettings {
     customWidth: typeof o.customWidth === 'number' && o.customWidth > 0 ? o.customWidth : base.customWidth,
     iconUrl: typeof o.iconUrl === 'string' ? o.iconUrl : base.iconUrl,
     position: o.position === 'left' ? 'left' : 'right',
+    bot: o.bot && typeof o.bot === 'object' ? (o.bot as WidgetSettings['bot']) : undefined,
   };
 }
 
@@ -310,6 +311,14 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     voiceName: r.voice_name || 'Alloy',
     dataFields: parseDataFields(r.data_fields),
     widget: parseWidget(r.widget_settings),
+    botLlmModel: parseWidget(r.widget_settings).bot?.llmModel,
+    botPersonality: parseWidget(r.widget_settings).bot?.personality,
+    botGoal: parseWidget(r.widget_settings).bot?.goal,
+    botAdditionalInfo: parseWidget(r.widget_settings).bot?.additionalInfo,
+    botWaitTime: parseWidget(r.widget_settings).bot?.waitTime,
+    botAnswerStyle: parseWidget(r.widget_settings).bot?.answerStyle,
+    botOfflineMessage: parseWidget(r.widget_settings).bot?.offlineMessage,
+    botLeadCapture: parseWidget(r.widget_settings).bot?.leadCapture,
     callsCount: r.calls_count ?? 0,
     chatsCount: r.chats_count ?? 0,
     createdAt: r.created_at ? r.created_at.slice(0, 10) : undefined,
@@ -339,7 +348,15 @@ function agentEditableFields(a: Agent) {
     voice_provider: a.voiceProvider,
     voice_name: a.voiceName,
     data_fields: a.dataFields,
-    widget_settings: a.widget,
+    widget_settings: {
+      ...a.widget,
+      bot: {
+        llmModel: a.botLlmModel, personality: a.botPersonality, goal: a.botGoal,
+        additionalInfo: a.botAdditionalInfo, waitTime: a.botWaitTime,
+        answerStyle: a.botAnswerStyle, offlineMessage: a.botOfflineMessage,
+        leadCapture: a.botLeadCapture,
+      },
+    },
   };
 }
 
