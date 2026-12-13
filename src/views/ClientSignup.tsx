@@ -8,9 +8,18 @@ import { useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { registerClient } from '../lib/data';
 import type { BusinessType } from '../lib/types';
-import { COUNTRIES, PLATFORM_NAME } from '../lib/config';
+import { COUNTRIES } from '../lib/config';
+import SellerBrandMark, { useSellerBrand } from '../components/SellerBrandMark';
+import { brandFromLocalBrand, type SellerBrand } from '../lib/sellerBrand';
+import type { Brand } from '../lib/types';
 
-export default function ClientSignup({ sellerId }: { sellerId: string }) {
+export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string; demoBrand?: Brand }) {
+  // White-label: this is the SELLER's signup link, so it carries the
+  // seller's brand (DELTA #17b RPC). Platform fallback until the RPC
+  // runs / no branding set / unknown or non-live seller. Demo mode
+  // uses the seller's own in-browser brand instead.
+  const remoteBrand = useSellerBrand(isSupabaseConfigured ? { sellerId } : null);
+  const brand: SellerBrand = isSupabaseConfigured ? remoteBrand : brandFromLocalBrand(demoBrand);
   const [businessName, setBusinessName] = useState('');
   const [type, setType] = useState<BusinessType>('salon');
   const [contactName, setContactName] = useState('');
@@ -114,9 +123,10 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
   return (
     <div className="login-wrap">
       <div className="card login">
-        <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
-        <h1>{PLATFORM_NAME}</h1>
-        <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Create your business account</p>
+        <SellerBrandMark brand={brand} />
+        <p className="muted" style={{ textAlign: 'center', margin: 0 }}>
+          Create your business account{brand.isSellerBrand ? ` with ${brand.name}` : ''}
+        </p>
         {!isSupabaseConfigured ? (
           <p className="err">Client signup is available on the live platform — this preview is not connected, so signups cannot be saved here.</p>
         ) : done ? (
@@ -155,7 +165,7 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
             <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
             <label>Website (optional)<input type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://yourwebsite.com" /></label>
             {error && <p className="err">{error}</p>}
-            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : recovering ? 'Finish registration' : 'Request account'}</button>
+            <button className="btn primary" type="submit" disabled={busy} style={{ background: brand.accent, borderColor: brand.accent }}>{busy ? 'Please wait…' : recovering ? 'Finish registration' : 'Request account'}</button>
             <p className="muted small">Your account starts as pending. The seller approves it before you can sign in — no payment is taken here.</p>
           </form>
         )}

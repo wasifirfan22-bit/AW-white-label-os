@@ -233,7 +233,13 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
       if (error) {
         submittingRef.current = false;
         setSubmitting(false);
-        setSubmitError(`We could not submit your payment request: ${error} Please try again, or message us on WhatsApp.`);
+        // Already-pending is not a failure to retry: the first request is
+        // safely with us, so say that plainly instead of "try again".
+        if (error.includes('already pending verification')) {
+          setSubmitNotice(error);
+        } else {
+          setSubmitError(`We could not submit your payment request: ${error} Please try again, or message us on WhatsApp.`);
+        }
         return;
       }
     } else {

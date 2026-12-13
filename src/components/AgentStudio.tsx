@@ -993,7 +993,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'conversations' && (
           <div className="card wide">
             <h2>Conversations</h2>
-            <p className="muted">Chats and test calls for {businessName}. Test-call transcripts are shown below; live call recordings arrive with Phase 2 telephony.</p>
+            <p className="muted">Chats and test calls for {businessName}. Saved chat transcripts and test-call transcripts are shown below; live call recordings arrive with Phase 2 telephony.</p>
             {p.chats.length === 0 && p.calls.length === 0 && (
               <p className="empty-state">No conversations yet. When visitors chat with the widget or a test call runs, the transcript appears here.</p>
             )}
@@ -1038,10 +1038,21 @@ export default function AgentStudio(p: Props) {
             )}
             {p.chats.length > 0 && (
               <>
-                <h3>Latest chat</h3>
+                <h3>Chat transcripts</h3>
+                <p className="muted small">
+                  {p.chats.length} saved message{p.chats.length === 1 ? '' : 's'} from website widget
+                  chats{p.chats.length > 50 ? ' — showing the latest 50' : ''}.
+                </p>
                 <div className="transcript">
-                  {p.chats.slice(-12).map((m, i) => (
-                    <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
+                  {p.chats.slice(-50).map((m, i) => (
+                    <div key={i} className={`bubble ${m.role}`}>
+                      <strong>{m.role === 'agent' ? 'Agent' : 'Visitor'}: </strong>{m.text}
+                      {m.at && (
+                        <div className="muted small">
+                          {Number.isNaN(new Date(m.at).getTime()) ? m.at : new Date(m.at).toLocaleString('en-GB')}
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
               </>
@@ -1241,7 +1252,7 @@ export default function AgentStudio(p: Props) {
             <input
               value={appSearch}
               onChange={(e) => setAppSearch(e.target.value)}
-              placeholder="Search 2,000+ apps (Calendly, HubSpot, Shopify...)"
+              placeholder="Search planned apps (Calendly, HubSpot, Shopify...)"
               aria-label="Search apps"
             />
             <ul className="list">

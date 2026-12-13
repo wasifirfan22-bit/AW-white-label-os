@@ -14,9 +14,12 @@ export type AuditAction =
   | 'fee_change'
   | 'promo_create'
   | 'promo_change'
-  | 'promo_delete';
+  | 'promo_delete'
+  | 'announcement_create'
+  | 'announcement_change';
 
-// Action names match the owner_audit_log CHECK constraint in DELTA #9
+// Action names match the owner_audit_log CHECK constraint (DELTA #9,
+// extended by DELTA #18 for announcements)
 // (supabase/schema.sql) exactly — one set of names everywhere, so a log
 // row written by the RPC and one written in demo mode are the same shape.
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -30,6 +33,8 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   promo_create: 'Promo code added',
   promo_change: 'Promo code updated',
   promo_delete: 'Promo code deleted',
+  announcement_create: 'Announcement sent to sellers',
+  announcement_change: 'Announcement updated',
 };
 
 export interface AuditEntry {

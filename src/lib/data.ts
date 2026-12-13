@@ -6,6 +6,7 @@
 // calls these functions when dataMode === 'supabase'.
 
 import { supabase } from './supabase';
+import { chatRowsToRecord, MAX_CHAT_SESSIONS_LOADED, type ChatSessionRow } from './chatPersist';
 import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME } from './config';
 import {
@@ -19,6 +20,7 @@ import {
   type Booking,
   type Brand,
   type BusinessType,
+  type ChatMessage,
   type Client,
   type DataField,
   type DemoCall,
@@ -908,6 +910,32 @@ export async function listCalls(): Promise<DemoCall[]> {
   return (data as CallRow[]).map(callFromRow);
 }
 
+// ---------- Chats (DELTA #16) ----------
+// Stored chat-session transcripts for the Conversations tab. Before
+// DELTA #16 loadSellerData returned chats: {} and nothing ever wrote
+// the chats table, so transcripts vanished on reload. Sessions are
+// written by the insert_public_chat RPC (see chatPersist.ts); this
+// loads the seller's latest sessions and flattens them by client.
+// Safe by contract: the table and its seller read policy predate
+// DELTA #16, so before that delta runs this simply finds no rows —
+// and any read failure returns {} instead of crashing the whole
+// workspace load (the error is logged, never hidden as saved data).
+export async function listChatsSafe(): Promise<Record<string, ChatMessage[]>> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('chats')
+    .select('client_id, messages, created_at')
+    .eq('seller_id', sellerId)
+    .order('created_at', { ascending: false })
+    .limit(MAX_CHAT_SESSIONS_LOADED);
+  if (error) {
+    console.error('Chat transcripts could not be loaded:', error.message);
+    return {};
+  }
+  return chatRowsToRecord((data ?? []) as ChatSessionRow[]);
+}
+
 // Persist a finished test call (seller-signed-in path). The transcript and
 // real duration come from the TestCall result — never faked.
 export async function createCallRow(call: DemoCall, agentId: string): Promise<void> {
@@ -1368,12 +1396,19 @@ interface BookingRow {
   phone: string | null;
   service: string;
   appointment: string;
+  // Structured start (delta17): absent until that SQL has run, null on
+  // rows whose free text carried no unambiguous date/time.
+  appointment_at?: string | null;
+  appointment_timezone?: string | null;
   status: string;
   source: string;
   created_at: string;
 }
 
 function bookingFromRow(r: BookingRow): Booking {
+  const appointmentAt = r.appointment_at && !Number.isNaN(Date.parse(r.appointment_at))
+    ? new Date(r.appointment_at).toISOString()
+    : null;
   return {
     id: r.id,
     clientId: r.client_id,
@@ -1383,6 +1418,8 @@ function bookingFromRow(r: BookingRow): Booking {
     phone: r.phone ?? '',
     service: r.service,
     appointment: r.appointment,
+    appointmentAt,
+    appointmentTimezone: appointmentAt ? r.appointment_timezone ?? null : null,
     status: (['booked', 'confirmed', 'cancelled'].includes(r.status) ? r.status : 'booked') as Booking['status'],
     source: (r.source === 'test_call' ? 'test_call' : 'chat_widget') as Booking['source'],
     at: r.created_at,
@@ -1393,7 +1430,10 @@ function bookingFromRow(r: BookingRow): Booking {
 export async function listBookings(): Promise<Booking[]> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { data, error } = await sb.from('bookings').select('*').eq('seller_id', sellerId).order('appointment', { ascending: true });
+  // Received order from the database; the Calendar tab sorts by the
+  // real appointment instant (sortBookings). Ordering by
+  // appointment_at here would break the whole load before delta17 runs.
+  const { data, error } = await sb.from('bookings').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
   return (data as BookingRow[]).map(bookingFromRow);
 }
@@ -1401,23 +1441,38 @@ export async function listBookings(): Promise<Booking[]> {
 export async function createBooking(booking: Booking): Promise<Booking> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { data, error } = await sb
+  const row = {
+    id: booking.id,
+    seller_id: sellerId,
+    client_id: booking.clientId,
+    agent_id: booking.agentId || null,
+    lead_id: booking.leadId || null,
+    name: booking.name,
+    phone: booking.phone || null,
+    service: booking.service ?? '',
+    appointment: booking.appointment,
+    status: booking.status,
+    source: booking.source,
+  };
+  const structured = booking.appointmentAt && booking.appointmentTimezone
+    ? {
+      appointment_at: booking.appointmentAt,
+      appointment_timezone: booking.appointmentTimezone,
+    }
+    : {};
+  let { data, error } = await sb
     .from('bookings')
-    .insert({
-      id: booking.id,
-      seller_id: sellerId,
-      client_id: booking.clientId,
-      agent_id: booking.agentId || null,
-      lead_id: booking.leadId || null,
-      name: booking.name,
-      phone: booking.phone || null,
-      service: booking.service,
-      appointment: booking.appointment,
-      status: booking.status,
-      source: booking.source,
-    })
+    .insert({ ...row, ...structured })
     .select('*')
     .single();
+  if (error && booking.appointmentAt
+    && isMissingColumnError(error, ['appointment_at', 'appointment_timezone'])) {
+    // delta17 not run yet: save the booking free-text-only rather than
+    // losing it; the structured instant starts persisting once the SQL
+    // has run. The returned row honestly shows appointmentAt null.
+    console.warn('Booking saved without structured datetime — run delta17_bookings.sql:', error.message);
+    ({ data, error } = await sb.from('bookings').insert(row).select('*').single());
+  }
   fail(error);
   return bookingFromRow(data as BookingRow);
 }
@@ -1447,7 +1502,7 @@ function webhookFromRow(r: WebhookRow): Webhook {
   return {
     id: r.id,
     url: r.url,
-    events: (r.events || []).filter((e) => ['call_ended', 'lead_captured', 'payment_paid'].includes(e)) as Webhook['events'],
+    events: (r.events || []).filter((e) => ['call_ended', 'lead_captured', 'booking_created', 'payment_paid'].includes(e)) as Webhook['events'],
     active: r.active,
     demo: false,
     createdAt: r.created_at,
@@ -1529,7 +1584,7 @@ export async function listReferrals(): Promise<Referral[]> {
 
 export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {
   await getSellerId();
-  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions, bookings, webhooks, referrals, phone] = await Promise.all([
+  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, chats, brand, settings, subscriptions, bookings, webhooks, referrals, phone] = await Promise.all([
     listClients(),
     listAgents(),
     listSources(),
@@ -1539,6 +1594,7 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
     listInvoices(),
     listPaymentLinks(),
     listCalls(),
+    listChatsSafe(),
     getBranding(),
     getPlatformSettings(),
     listSubscriptions(),
@@ -1561,7 +1617,7 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
       prospects,
       payments,
       paymentLinks,
-      chats: {},
+      chats,
       calls,
       leads,
       support,

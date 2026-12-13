@@ -6,6 +6,7 @@ import TestCall from './views/TestCall';
 import TestLinkPage from './views/TestLinkPage';
 import ClientPortal from './views/ClientPortal';
 import ClientSignup from './views/ClientSignup';
+import SellerLanding from './views/SellerLanding';
 import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
@@ -14,17 +15,24 @@ import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
 import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentLinkDb, listClientPaymentLinks, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
 import ChatWidget from './components/ChatWidget';
+import { listClientChats, mergeChatMessages, newChatSessionId, persistChatSession, shouldPersistChat } from './lib/chatPersist';
+import { fireWebhookEvent } from './lib/webhooks';
 import { confirmPaymentLink as confirmPaymentLinkDb } from './lib/realData';
 import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
+  clearSellerScopedLocalStorage,
   getSession,
   isPlatformAdmin,
   onAuthChange,
+  parseAuthCallbackHash,
+  requestPasswordReset,
   resolveClient,
   resolveSeller,
   signIn,
   signOut,
   signUp,
+  updatePassword,
+  validateNewPassword,
   type Session,
 } from './lib/auth';
 import {
@@ -42,7 +50,9 @@ import {
   type PortalBundle,
 } from './lib/realData';
 import { PLATFORM_NAME } from './lib/config';
-import { buildBookingFromCollected } from './lib/bookings';
+import SellerBrandMark, { useSellerBrand } from './components/SellerBrandMark';
+import { brandFromLocalBrand, type SellerBrandLookup } from './lib/sellerBrand';
+import { buildBookingFromCollected, parseAppointmentDateTime } from './lib/bookings';
 import { industryTemplate, suggestGoal } from './lib/industries';
 import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PhoneSetup, PlatformSettings, PromoCode, Prospect, SupportMessage, Webhook } from './lib/types';
 
@@ -57,32 +67,104 @@ type Screen =
   | { kind: 'call'; clientId: string }
   | { kind: 'portal'; clientId: string }
   | { kind: 'join'; sellerId: string }
+  | { kind: 'sellerLanding'; sellerId: string }
   | { kind: 'pay'; token: string }
   | { kind: 'test'; agentId: string }
   | { kind: 'embed'; agentId: string }
   | { kind: 'notfound' };
 
-function screenFromHash(): Screen | null {
-  // Normalise trailing slashes so '#/owner/', '#/pay/<token>/' etc.
-  // resolve to the same screen as without the slash.
-  const hash = window.location.hash.replace(/\/+((?:\?.*)?)$/, '$1');
+// ---- Hash routing (pure) ----
+// Every hash route the app handles:
+//   '' / '#'              landing (null here; caller decides)
+//   #/pricing             pricing        #/checkout[?ref=<sellerId>]
+//   #/login               sign-in        #/dashboard  seller dashboard
+//   #/owner               owner (unlisted, role-gated)
+//   #/join/<sellerId>     client self-signup
+//   #/s/<sellerId>        per-seller white-label landing page
+//   #/pay/<token>         public payment-link page
+//   #/test/<agentId>      public test link
+//   #/embed/<agentId>     public chat embed
+//   #/portal/<clientId>   client portal / seller preview
+// Dashboard tabs and the widget/call screens are in-app state, not
+// hash routes (a widget refresh needs the dashboard's loaded data).
+// Auth callback hashes (#access_token… / #error=…) are recognised by
+// parseAuthCallbackHash BEFORE this runs and never reach here as routes.
+// Malformed input must land on the in-app not-found page, never crash
+// (bad %-encoding used to throw URIError out of decodeURIComponent and
+// blank the app) and never silently open the wrong screen: extra path
+// segments, empty/whitespace ids and ids decoding to contain / ? # are
+// not-found. A query string on any route (shared links pick up
+// ?utm=… etc.) is ignored for routing; checkout keeps its ?ref=.
+export function parseHashRoute(rawHash: string): Screen | null {
+  if (!rawHash || rawHash === '#') return null;
+  if (!rawHash.startsWith('#/')) return { kind: 'notfound' };
+  const queryAt = rawHash.indexOf('?');
+  const rawPath = queryAt === -1 ? rawHash : rawHash.slice(0, queryAt);
+  // Collapse repeated slashes and drop trailing ones: '#//pay//<token>/'
+  // is the same link as '#/pay/<token>'.
+  const path = rawPath.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '#';
+  if (path === '#') return null;
+  const lower = path.toLowerCase();
   // Owner access is only via this unlisted route — it is not linked anywhere in the UI.
-  if (hash === '#/owner') return { kind: 'owner' };
-  if (hash === '#/pricing') return { kind: 'pricing' };
-  if (hash === '#/checkout' || hash.startsWith('#/checkout?')) return { kind: 'checkout' };
-  const join = hash.match(/^#\/join\/(.+)$/);
-  if (join) return { kind: 'join', sellerId: decodeURIComponent(join[1]) };
-  const pay = hash.match(/^#\/pay\/(.+)$/);
-  if (pay) return { kind: 'pay', token: decodeURIComponent(pay[1]) };
-  const embed = hash.match(/^#\/embed\/(.+)$/);
-  if (embed) return { kind: 'embed', agentId: decodeURIComponent(embed[1]) };
-  const m = hash.match(/^#\/(test|portal)\/(.+)$/);
-  if (m) return m[1] === 'test' ? { kind: 'test', agentId: decodeURIComponent(m[2]) } : { kind: 'portal', clientId: decodeURIComponent(m[2]) };
-  // Batch 9 (no-404 rule): an empty hash is the landing page, but any other
-  // unknown hash is an in-app "not found" page with a working back button —
-  // never a bare browser 404 and never a silent stay on the old screen.
-  if (hash && hash !== '#') return { kind: 'notfound' };
-  return null;
+  if (lower === '#/owner') return { kind: 'owner' };
+  if (lower === '#/pricing') return { kind: 'pricing' };
+  if (lower === '#/login') return { kind: 'login' };
+  if (lower === '#/dashboard') return { kind: 'dashboard' };
+  if (lower === '#/checkout') return { kind: 'checkout' };
+  const param = path.match(/^#\/(join|pay|embed|test|portal|s)\/([^/]+)$/i);
+  if (param) {
+    let id: string;
+    try {
+      id = decodeURIComponent(param[2]);
+    } catch {
+      return { kind: 'notfound' }; // bad %-encoding, e.g. '#/pay/%'
+    }
+    if (!id.trim() || /[\s/?#\u0000-\u001f]/.test(id)) return { kind: 'notfound' };
+    switch (param[1].toLowerCase()) {
+      case 'join': return { kind: 'join', sellerId: id };
+      case 's': return { kind: 'sellerLanding', sellerId: id };
+      case 'pay': return { kind: 'pay', token: id };
+      case 'embed': return { kind: 'embed', agentId: id };
+      case 'test': return { kind: 'test', agentId: id };
+      default: return { kind: 'portal', clientId: id };
+    }
+  }
+  // Batch 9 (no-404 rule): any other unknown hash is an in-app
+  // "not found" page with a working back button — never a bare
+  // browser 404 and never a silent stay on the old screen.
+  return { kind: 'notfound' };
+}
+// ---- end hash routing ----
+
+function screenFromHash(): Screen | null {
+  // Canonicalise a case-mangled checkout hash in place so Checkout's
+  // referral reader (which matches '#/checkout?ref=' exactly) still
+  // sees the ?ref= a shared affiliate link carried.
+  const hash = window.location.hash;
+  const checkout = hash.match(/^#\/checkout(\?.*)?$/i);
+  if (checkout && !hash.startsWith('#/checkout')) {
+    window.history.replaceState(null, '', `${window.location.pathname}#/checkout${checkout[1] ?? ''}`);
+  }
+  return parseHashRoute(window.location.hash);
+}
+
+// Email-link callback present in the hash on first load (password
+// reset / confirmation). Recognised before the hash router runs so a
+// reset link never lands on "Page not found". The token hash itself
+// is left untouched here — the auth client consumes it and emits
+// PASSWORD_RECOVERY; the app clears the hash only after the new
+// password is saved or the user cancels. An error hash (expired /
+// invalid link) carries no token and is cleared once read.
+const initialAuthCallback = parseAuthCallbackHash(window.location.hash);
+
+function recoveryLinkErrorMessage(description: string): string {
+  const d = description.toLowerCase();
+  if (d.includes('expired') || d.includes('invalid')) {
+    return 'This password reset link is invalid or has expired. Enter your email below and tap “Forgot password?” to get a new link.';
+  }
+  return description
+    ? `This link could not be used (${description}). Enter your email below and tap “Forgot password?” to get a new password reset link.`
+    : 'This link could not be used. Enter your email below and tap “Forgot password?” to get a new password reset link.';
 }
 
 function friendlyAuthError(message: string): string {
@@ -91,6 +173,11 @@ function friendlyAuthError(message: string): string {
   if (m.includes('email not confirmed')) return 'Please confirm your email first — check your inbox for the confirmation link, then sign in.';
   if (m.includes('already registered') || m.includes('already exists')) return 'An account with this email already exists. Please sign in instead.';
   if (m.includes('password should be')) return 'Password is too short. Please use at least 6 characters.';
+  if (m.includes('different from the old') || m.includes('same as the old')) return 'Your new password must be different from your old password.';
+  if (m.includes('session missing') || m.includes('session_missing') || m.includes('not authenticated') || m.includes('jwt expired') || m.includes('token has expired')) {
+    return 'This password reset link has expired or is no longer valid. Go back to sign in and tap “Forgot password?” to get a new link.';
+  }
+  if (m.includes('rate limit') || m.includes('too many')) return 'Too many attempts just now. Please wait a few minutes and try again.';
   return message;
 }
 
@@ -107,9 +194,14 @@ interface AuthFormProps {
   onPassword: (v: string) => void;
   onSubmit: () => void;
   children?: ReactNode;
+  /** Wave 6: when the sign-in surface belongs to a seller (client
+   *  portal link), show that seller's brand instead of the platform's.
+   *  Absent (seller/owner login) or unresolved = platform brand. */
+  brandLookup?: SellerBrandLookup;
 }
 
 function AuthForm(p: AuthFormProps) {
+  const brand = useSellerBrand(p.brandLookup ?? null);
   function submit(e: FormEvent) {
     e.preventDefault();
     p.onSubmit();
@@ -117,15 +209,14 @@ function AuthForm(p: AuthFormProps) {
   return (
     <div className="login-wrap">
       <form className="card login" onSubmit={submit}>
-        <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
-        <h1>{PLATFORM_NAME}</h1>
+        <SellerBrandMark brand={brand} />
         <p className="muted" style={{ textAlign: 'center', margin: 0 }}>{p.title}</p>
         <p className="muted">{p.subtitle}</p>
         <label>Email<input value={p.email} onChange={(e) => p.onEmail(e.target.value)} type="email" required autoComplete="email" /></label>
         <label>Password<input value={p.password} onChange={(e) => p.onPassword(e.target.value)} type="password" required autoComplete="current-password" /></label>
         {p.error && <p className="err">{p.error}</p>}
         {p.notice && <p className="ok">{p.notice}</p>}
-        <button className="btn primary" type="submit" disabled={p.busy}>{p.busy ? 'Please wait…' : p.submitLabel}</button>
+        <button className="btn primary" type="submit" disabled={p.busy} style={{ background: brand.accent, borderColor: brand.accent }}>{p.busy ? 'Please wait…' : p.submitLabel}</button>
         {p.children}
       </form>
     </div>
@@ -146,12 +237,13 @@ function LoadingCard({ text }: { text: string }) {
 // (loadPublicAgent); leads/bookings go through the public inserts and
 // onLead reports honest success. Loading, unavailable and paused are
 // plain cards — never a fake chat.
-function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemoLead }: {
+function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBrand, onDemoLead }: {
   agentId: string;
   demoAgent: Agent | undefined;
   demoClient: Client | undefined;
   demoSources: KnowledgeSource[];
   accent: string;
+  demoBrand?: Brand;
   onDemoLead: (clientId: string, agentId: string, name: string, phone: string, note: string, collectedData: Record<string, string>) => Promise<boolean>;
 }) {
   const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadPublicAgent>>>(null);
@@ -167,10 +259,29 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemo
   // only logged — it must never break or block the chat, and nothing
   // on screen claims the chat was counted.
   const countedChatAgentRef = useRef<string | null>(null);
+  // Chat transcript persistence (DELTA #16): one session id per embed
+  // chat, generated on the visitor's first message and reused for
+  // every save, so the whole session is one chats row updated in
+  // place. Keyed by agent id so opening a different agent's embed
+  // page starts a fresh session row. Note the ChatWidget below gets
+  // the `preview` prop for inline positioning only — this is a real
+  // public chat and its transcript IS saved (unlike the Chatbot
+  // Builder preview, which never leaves local state). Best-effort:
+  // until DELTA #16 runs the save fails, is logged, and the chat
+  // carries on; nothing on screen claims the transcript was saved.
+  const chatSessionRef = useRef<{ agentId: string; sessionId: string } | null>(null);
 
   function handleMessages(msgs: ChatMessage[]) {
     setMessages(msgs);
     if (!isRealMode || !bundle) return;
+    if (shouldPersistChat(msgs)) {
+      if (chatSessionRef.current?.agentId !== bundle.agent.id) {
+        chatSessionRef.current = { agentId: bundle.agent.id, sessionId: newChatSessionId() };
+      }
+      persistChatSession(bundle.agent.id, chatSessionRef.current.sessionId, msgs).then(({ error }) => {
+        if (error) console.error('Chat transcript save failed:', error);
+      });
+    }
     if (countedChatAgentRef.current === bundle.agent.id) return;
     if (!msgs.some((m) => m.role === 'user')) return;
     countedChatAgentRef.current = bundle.agent.id;
@@ -259,6 +370,7 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemo
       phone,
       collected: collectedData,
       source: 'chat_widget',
+      timezone: bundle.agent.timezone,
     });
     if (booking) {
       const res = await insertPublicBooking({
@@ -269,6 +381,8 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemo
         phone: booking.phone,
         service: booking.service ?? '',
         appointment: booking.appointment,
+        appointmentAt: booking.appointmentAt,
+        appointmentTimezone: booking.appointmentTimezone,
         source: 'chat_widget',
       });
       if (res.error) console.error('Embed booking insert failed:', res.error);
@@ -276,8 +390,14 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemo
     return true;
   }
 
+  // White-label: the seller behind this embed (real mode: DELTA #17b
+  // brand on the public bundle; demo: this browser's seller brand).
+  const sellerBrand = isRealMode ? bundle?.sellerBrand : brandFromLocalBrand(demoBrand);
+  const brandAccent = sellerBrand?.isSellerBrand ? sellerBrand.accent : accent;
+
   return (
     <div className="card wide">
+      {sellerBrand?.isSellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
       <h2>{client.businessName.replace(/ \(Demo\)$/, '')}</h2>
       <p className="muted">Chat with {agent.name} — ask a question or book an appointment.</p>
       <ChatWidget
@@ -287,7 +407,7 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemo
         messages={messages}
         onMessages={handleMessages}
         onLead={handleLead}
-        accent={accent}
+        accent={brandAccent}
         preview
       />
     </div>
@@ -308,8 +428,17 @@ export default function App() {
   // history itself is kept in state, so reopening the widget and
   // continuing the same conversation is the same session, not a new one.
   const countedChatAgentsRef = useRef<Set<string>>(new Set());
+  // Chat transcript persistence (DELTA #16): one session id per client
+  // for the seller widget-demo chat, generated on the first visitor
+  // message and reused for every save (one chats row per session,
+  // updated in place). The in-memory history is kept in state, so
+  // reopening the widget continues the same session row; after a
+  // page reload a new session row starts and the old one remains.
+  const chatSessionIdsRef = useRef<Map<string, string>>(new Map());
   const effState = isRealMode && sellerState ? sellerState : state;
-  const [screen, setScreen] = useState<Screen>(() => screenFromHash() ?? { kind: 'landing' });
+  const [screen, setScreen] = useState<Screen>(() =>
+    initialAuthCallback ? { kind: 'login' } : screenFromHash() ?? { kind: 'landing' },
+  );
   const [email, setEmail] = useState(isRealMode ? '' : 'seller@example.com');
   const [password, setPassword] = useState('');
 
@@ -317,8 +446,20 @@ export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(isRealMode ? undefined : null);
   const [loginMode, setLoginMode] = useState<'signin' | 'signup'>('signin');
   const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState('');
+  const [authError, setAuthError] = useState(() =>
+    initialAuthCallback?.kind === 'error'
+      ? recoveryLinkErrorMessage(initialAuthCallback.description)
+      : '',
+  );
   const [authNotice, setAuthNotice] = useState('');
+  // Password recovery: true from the moment a reset link lands (hash
+  // callback or PASSWORD_RECOVERY event) until the new password is
+  // saved or the user cancels. While true, the set-new-password
+  // screen wins over every route and role routing is paused — the
+  // recovery session must not slip into a dashboard first.
+  const [recoveryMode, setRecoveryMode] = useState(initialAuthCallback?.kind === 'recovery');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [adminGate, setAdminGate] = useState<'unknown' | 'admin' | 'denied'>('unknown');
   const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'expired' | 'pending'>('unknown');
   const [sellerRow, setSellerRow] = useState<SellerRow | null>(null);
@@ -337,6 +478,11 @@ export default function App() {
   // linked client / owning seller. Keyed by client id so a stale load
   // can never show another client's links.
   const [portalLinks, setPortalLinks] = useState<Record<string, PaymentLink[]>>({});
+  // Stored chat transcripts for the open portal (DELTA #16), loaded
+  // via chatPersist listClientChats — RLS scopes the read to the
+  // linked client / owning seller. Keyed by client id like
+  // portalLinks so a stale load never shows another client's chats.
+  const [portalChats, setPortalChats] = useState<Record<string, ChatMessage[]>>({});
   // Last test-call database sync failure, if any — shown on the dashboard
   // so a failed count save is visible instead of silently lost.
   const [callSyncError, setCallSyncError] = useState('');
@@ -347,9 +493,49 @@ export default function App() {
   }, [state.brand.accent]);
 
   useEffect(() => {
+    // An expired/invalid email link leaves an error hash with no
+    // token in it — its message is already on the sign-in form, so
+    // clear the hash to keep routing (and reloads) clean. A token
+    // hash (recovery/confirmation) is NOT cleared here: the auth
+    // client still has to consume it.
+    if (initialAuthCallback?.kind === 'error') {
+      window.history.replaceState(null, '', `${window.location.pathname}#/login`);
+    }
     function onHash() {
+      // A callback hash can also arrive while the app is already open
+      // (link opened in this tab) — handle it before the router,
+      // which would otherwise show "Page not found".
+      const callback = parseAuthCallbackHash(window.location.hash);
+      if (callback?.kind === 'recovery') {
+        setRecoveryMode(true);
+        setAuthError('');
+        setScreen({ kind: 'login' });
+        return;
+      }
+      if (callback?.kind === 'error') {
+        setRecoveryMode(false);
+        setLoginMode('signin');
+        setAuthError(recoveryLinkErrorMessage(callback.description));
+        setScreen({ kind: 'login' });
+        window.history.replaceState(null, '', `${window.location.pathname}#/login`);
+        return;
+      }
+      if (callback?.kind === 'session') {
+        setScreen({ kind: 'login' });
+        return;
+      }
       const s = screenFromHash();
-      if (s) setScreen(s);
+      if (s) {
+        setScreen(s);
+        return;
+      }
+      // Hash cleared / Back to the no-hash entry: the URL now names the
+      // landing page, so a hash-routed screen must not stay up under it
+      // (Back from #/pricing used to keep showing pricing). Login is
+      // exempt: the auth client itself clears a callback hash with
+      // `location.hash = ''`, and that must not bounce a sign-in or
+      // password-recovery screen to landing.
+      setScreen((prev) => (prev.kind === 'login' || prev.kind === 'landing' ? prev : { kind: 'landing' }));
     }
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -359,7 +545,16 @@ export default function App() {
   useEffect(() => {
     if (!isRealMode) return;
     getSession().then(setSession);
-    const unsub = onAuthChange(setSession);
+    const unsub = onAuthChange((s, event) => {
+      setSession(s);
+      if (event === 'PASSWORD_RECOVERY') {
+        // Arrived from a reset-email link: set-new-password first,
+        // normal role routing only after that (see recoveryMode).
+        setRecoveryMode(true);
+        setAuthError('');
+        setScreen({ kind: 'login' });
+      }
+    });
     loadPlatformSettings().then((s) => {
       if (s) setState((prev) => ({ ...prev, settings: s }));
     });
@@ -392,7 +587,10 @@ export default function App() {
     resolveSeller().then((row) => {
       // Batch 9: expiry is computed, not a DB status — an 'active' seller
       // whose yearly access ended is 'expired' and blocked until renewed.
-      if (!cancelled) { setSellerGate(row ? (isSellerExpired(row.expires_at) ? 'expired' : row.status) : 'pending'); setSellerRow(row); }
+      // Suspended wins over expired: renewing alone does not restore a
+      // suspended seller, so they must see the suspended message, not a
+      // "renew to resume" promise that renewal would not keep.
+      if (!cancelled) { setSellerGate(row ? (row.status === 'active' && isSellerExpired(row.expires_at) ? 'expired' : row.status) : 'pending'); setSellerRow(row); }
     });
     resolveClient().then((row) => {
       if (cancelled) return;
@@ -424,19 +622,22 @@ export default function App() {
                   : 'none';
 
   // Real mode: after sign-in on the login screen, route by role.
+  // Paused during password recovery: the recovery session is a real
+  // session, but the user must set a new password before any
+  // dashboard opens.
   useEffect(() => {
-    if (!isRealMode || screen.kind !== 'login' || !session || role === 'unknown') return;
+    if (!isRealMode || recoveryMode || screen.kind !== 'login' || !session || role === 'unknown') return;
     if (role === 'admin') {
       window.location.hash = '#/owner';
       setScreen({ kind: 'owner' });
     } else if (role === 'seller') {
-      setScreen({ kind: 'dashboard' });
+      goSellerDashboard();
     } else if (role === 'client' && clientRow) {
       window.location.hash = `#/portal/${clientRow.id}`;
       setScreen({ kind: 'portal', clientId: clientRow.id });
     }
     // suspended / none stay on the login screen (blocked / pending-approval views).
-  }, [screen.kind, session, role, clientRow]);
+  }, [screen.kind, session, role, clientRow, recoveryMode]);
 
   // Real mode: load the signed-in client's portal data.
   useEffect(() => {
@@ -490,6 +691,9 @@ export default function App() {
       listClientPaymentLinks(clientId).then((links) => {
         if (!cancelled) setPortalLinks((prev) => ({ ...prev, [clientId]: links }));
       });
+      listClientChats(clientId).then((chats) => {
+        if (!cancelled) setPortalChats((prev) => ({ ...prev, [clientId]: chats }));
+      });
     }
     return () => {
       cancelled = true;
@@ -514,11 +718,18 @@ export default function App() {
   }
 
   function goLogin(mode: 'signin' | 'signup' = 'signin', prefillEmail?: string) {
-    if (window.location.hash) window.history.pushState(null, '', window.location.pathname);
+    // #/login is a real route: refresh/back stay on sign-in instead of
+    // dropping to landing under a cleared hash.
+    window.location.hash = '#/login';
     if (prefillEmail) setEmail(prefillEmail);
     setLoginMode(mode);
     setAuthError('');
     setScreen({ kind: 'login' });
+  }
+
+  function goSellerDashboard() {
+    window.location.hash = '#/dashboard';
+    setScreen({ kind: 'dashboard' });
   }
 
   function goOwner() {
@@ -535,7 +746,7 @@ export default function App() {
   // "Dashboard" entry point (landing/pricing header when signed in): route by role.
   function goDashboardByRole() {
     if (!isRealMode) {
-      setScreen({ kind: 'dashboard' });
+      goSellerDashboard();
       return;
     }
     if (!session || role === 'unknown') {
@@ -543,7 +754,7 @@ export default function App() {
       return;
     }
     if (role === 'admin') goOwner();
-    else if (role === 'seller') setScreen({ kind: 'dashboard' });
+    else if (role === 'seller') goSellerDashboard();
     else if (role === 'client') goPortal();
     else goLogin('signin'); // suspended / none: blocked or pending-approval view
   }
@@ -551,12 +762,14 @@ export default function App() {
   async function handleSignOut() {
     clearCachedSellerId();
     setPortalLinks({});
+    setPortalChats({});
     setSellerState(null);
     await signOut();
     setSession(null);
     setAuthError('');
     setAuthNotice('');
     goHome();
+    if (isRealMode) clearSellerScopedLocalStorage();
   }
 
   async function handleSignIn() {
@@ -590,6 +803,79 @@ export default function App() {
     }
     const s = await getSession();
     setSession(s);
+  }
+
+  // "Forgot password?" — send a reset link to the email typed in the
+  // sign-in form. The reply is deliberately identical whether or not
+  // an account exists for that address, so this form can never be
+  // used to check which emails are registered.
+  async function handleForgotPassword() {
+    setAuthError('');
+    setAuthNotice('');
+    if (!isRealMode) {
+      setAuthError('Password reset is not available in demo mode — there is no real account to reset.');
+      return;
+    }
+    const trimmed = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setAuthError('Enter your email address above first, then tap “Forgot password?”.');
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await requestPasswordReset(trimmed);
+    setAuthBusy(false);
+    if (error) {
+      // Sending failed (rate limit / network) — say that plainly,
+      // without revealing anything about the account itself.
+      setAuthError(
+        /rate limit|too many/i.test(error)
+          ? 'Too many reset emails just now. Please wait a few minutes and try again.'
+          : 'We could not send the reset email just now. Please try again in a few minutes.',
+      );
+      return;
+    }
+    setAuthNotice(`If an account exists for ${trimmed}, a password reset link has been sent to it. Check your inbox (and the spam folder), then open the link to set a new password.`);
+  }
+
+  // Leave recovery and return to the normal sign-in flow. The
+  // recovery session is signed out first: after a reset the user
+  // signs in with the new password like everyone else, and cancelling
+  // must not leave a half-finished recovery session signed in.
+  async function exitRecovery(notice: string) {
+    setRecoveryMode(false);
+    setNewPassword('');
+    setConfirmPassword('');
+    setAuthError('');
+    setAuthNotice(notice);
+    setLoginMode('signin');
+    window.history.replaceState(null, '', `${window.location.pathname}#/login`);
+    if (isRealMode) {
+      await signOut();
+      setSession(null);
+    }
+    setScreen({ kind: 'login' });
+  }
+
+  async function handleUpdatePassword() {
+    setAuthError('');
+    setAuthNotice('');
+    if (!isRealMode) {
+      setAuthError('Password reset is not available in demo mode — there is no real account to reset.');
+      return;
+    }
+    const invalid = validateNewPassword(newPassword, confirmPassword);
+    if (invalid) {
+      setAuthError(invalid);
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await updatePassword(newPassword);
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(friendlyAuthError(error));
+      return;
+    }
+    await exitRecovery('Your password has been updated. Sign in with your new password.');
   }
 
   function addClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>): string {
@@ -658,6 +944,7 @@ export default function App() {
         console.error('Lead insert failed:', error);
         return false;
       }
+      void fireWebhookEvent('lead_captured', { leadId: lead.id, clientId, agentId, name, phone, note, collectedData: collectedData ?? {} });
     }
     return true;
   }
@@ -872,7 +1159,26 @@ export default function App() {
   // the agent collected becomes a real booking row. Demo state always;
   // real mode also persists via the public insert (ownership checked
   // server-side) and mirrors into the dashboard-reported state.
-  function addBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {    const booking: Booking = { ...b, id: uid(), at: new Date().toLocaleString('en-GB'), demo: false };
+  function addBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {
+    // Structured datetime safety net: paths that already parsed pass
+    // appointmentAt (null = tried, ambiguous — never re-read later,
+    // "tomorrow" would shift). Only an untouched record is parsed now,
+    // in the agent's timezone.
+    const agentForTz = b.agentId
+      ? effState.agents.find((a) => a.id === b.agentId)
+        ?? state.agents.find((a) => a.id === b.agentId)
+      : undefined;
+    const parsed = b.appointmentAt === undefined
+      ? parseAppointmentDateTime(b.appointment, { timezone: agentForTz?.timezone })
+      : null;
+    const enriched: Omit<Booking, 'id' | 'demo' | 'at'> = b.appointmentAt === undefined
+      ? {
+        ...b,
+        appointmentAt: parsed?.appointmentAt ?? null,
+        appointmentTimezone: parsed?.timezone ?? null,
+      }
+      : b;
+    const booking: Booking = { ...enriched, id: uid(), at: new Date().toLocaleString('en-GB'), demo: false };
     setState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
     if (isRealMode) {
       const agent = b.agentId ? effState.agents.find((a) => a.id === b.agentId) : undefined;
@@ -886,6 +1192,8 @@ export default function App() {
           phone: b.phone,
           service: b.service ?? '',
           appointment: b.appointment,
+          appointmentAt: booking.appointmentAt,
+          appointmentTimezone: booking.appointmentTimezone,
           source: b.source,
         }).then(({ error }) => {
           if (error) console.error('Booking insert failed:', error);
@@ -906,7 +1214,12 @@ export default function App() {
     source: 'chat_widget' | 'test_call',
   ) {
     if (!agentId) return;
-    const booking = buildBookingFromCollected({ leadId, clientId, agentId, name, phone, collected, source });
+    const agent = effState.agents.find((a) => a.id === agentId)
+      ?? state.agents.find((a) => a.id === agentId);
+    const booking = buildBookingFromCollected({
+      leadId, clientId, agentId, name, phone, collected, source,
+      timezone: agent?.timezone,
+    });
     if (!booking) return;
     addBooking(booking);
   }
@@ -947,6 +1260,37 @@ export default function App() {
             );
           }
         });
+      }
+      // Transcript persistence (DELTA #16): save the growing session
+      // through insert_public_chat. The seller is signed in, so the
+      // RPC's owning-seller branch also covers testing a draft/paused
+      // agent here (the public branch requires active + live seller).
+      // Best-effort like the counter: until DELTA #16 runs the save
+      // fails, is logged, and nothing claims it was saved. The live
+      // messages are also merged into the dashboard-reported state
+      // (deduped against transcripts loaded from the database); the
+      // Conversations tab itself reads the Dashboard workspace, which
+      // reloads from the database when the seller returns to it.
+      if (agent && shouldPersistChat(msgs)) {
+        let sessionId = chatSessionIdsRef.current.get(clientId);
+        if (!sessionId) {
+          sessionId = newChatSessionId();
+          chatSessionIdsRef.current.set(clientId, sessionId);
+        }
+        persistChatSession(agent.id, sessionId, msgs).then(({ error }) => {
+          if (error) console.error('Chat transcript save failed:', error);
+        });
+        setSellerState((prev) =>
+          prev
+            ? {
+                ...prev,
+                chats: {
+                  ...prev.chats,
+                  [clientId]: mergeChatMessages(prev.chats[clientId] ?? [], msgs),
+                },
+              }
+            : prev,
+        );
       }
     }
     setState((s) => {
@@ -995,7 +1339,13 @@ export default function App() {
     const nextActive = !agent.active;
     const { error } = await setAgentActive(agentId, nextActive);
     if (error) {
-      setToggleError('Your seller manages the agent status. Please message them in Support below to change it.');
+      // Includes the zero-row case (client select-only policy): the
+      // status did NOT change, so say so instead of flipping the UI.
+      setToggleError(
+        /permission|not changed/i.test(error)
+          ? 'Agent status was not changed — your seller manages the agent status. Please message them in Support below to change it.'
+          : 'Agent status could not be changed just now. Please try again in a moment.',
+      );
       return;
     }
     setToggleError('');
@@ -1250,6 +1600,7 @@ export default function App() {
     // hides Verify once a record with this linkId exists, so a link can
     // never be verified (and counted) twice.
     addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', linkId: link.id });
+    void fireWebhookEvent('payment_paid', { paymentLinkId: link.id, clientId: link.clientId, label: link.label, amountUsd: link.amountPkr, method: link.method });
   }
 
   // Public pay page: the client tapped "I Have Paid". In demo mode this
@@ -1287,12 +1638,80 @@ export default function App() {
 
   // ---- Real-mode gate screens ----
 
+  // Set-new-password screen, shown when a reset-email link lands.
+  // Wins over every other screen while recoveryMode is on.
+  function renderRecovery() {
+    if (!isRealMode) {
+      return (
+        <div className="login-wrap">
+          <div className="card login">
+            <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+            <h1>{PLATFORM_NAME}</h1>
+            <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Set a new password</p>
+            <p className="err">Password reset is not available in demo mode — there is no real account to reset.</p>
+            <button className="btn ghost" type="button" onClick={() => void exitRecovery('')}>← Back to sign in</button>
+          </div>
+        </div>
+      );
+    }
+    if (session === undefined) {
+      return (
+        <div className="login-wrap">
+          <div className="card login">
+            <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+            <h1>{PLATFORM_NAME}</h1>
+            <p className="muted">Checking your reset link…</p>
+          </div>
+        </div>
+      );
+    }
+    if (!session) {
+      // The link's token did not produce a session (expired / already
+      // used) — there is nothing to update, so say so and offer the
+      // way back to request a fresh link.
+      return (
+        <div className="login-wrap">
+          <div className="card login">
+            <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+            <h1>{PLATFORM_NAME}</h1>
+            <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Set a new password</p>
+            <p className="err">This password reset link is invalid or has expired. Go back to sign in and tap “Forgot password?” to get a new link.</p>
+            <button className="btn primary" type="button" onClick={() => void exitRecovery('')}>Back to sign in</button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="login-wrap">
+        <form
+          className="card login"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleUpdatePassword();
+          }}
+        >
+          <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
+          <h1>{PLATFORM_NAME}</h1>
+          <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Set a new password</p>
+          <p className="muted">Choose a new password for your account (at least 6 characters). You will then sign in with it.</p>
+          <label>New password<input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} type="password" required minLength={6} autoComplete="new-password" /></label>
+          <label>Confirm new password<input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} type="password" required minLength={6} autoComplete="new-password" /></label>
+          {authError && <p className="err">{authError}</p>}
+          {authNotice && <p className="ok">{authNotice}</p>}
+          <button className="btn primary" type="submit" disabled={authBusy}>{authBusy ? 'Please wait…' : 'Set new password'}</button>
+          <button className="btn ghost" type="button" disabled={authBusy} onClick={() => void exitRecovery('')}>← Back to sign in</button>
+        </form>
+      </div>
+    );
+  }
+
   // ONE sign-in form for everyone (seller, owner, client). After auth,
   // role resolution routes each account to its own dashboard.
-  function renderAuthForm() {
+  function renderAuthForm(brandLookup?: SellerBrandLookup) {
     if (loginMode === 'signup') {
       return (
         <AuthForm
+          brandLookup={brandLookup}
           title="Create account"
           subtitle="Create your account with the same email you used at checkout. Once your payment is verified, sign in with this email and your dashboard opens automatically."
           submitLabel="Create account"
@@ -1312,6 +1731,7 @@ export default function App() {
     }
     return (
       <AuthForm
+        brandLookup={brandLookup}
         title="Sign in"
         subtitle="Sign in with your account. We will take you to the right dashboard."
         submitLabel="Sign in"
@@ -1324,6 +1744,7 @@ export default function App() {
         onPassword={setPassword}
         onSubmit={handleSignIn}
       >
+        <button className="btn ghost" type="button" disabled={authBusy} onClick={() => void handleForgotPassword()}>Forgot password?</button>
         <button className="btn ghost" type="button" onClick={() => { setLoginMode('signup'); setAuthError(''); setAuthNotice(''); }}>New here? Create an account</button>
         <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
       </AuthForm>
@@ -1353,7 +1774,7 @@ export default function App() {
             <h2>Welcome back</h2>
             <p className="muted">Opening your seller dashboard…</p>
             <div className="cta-row">
-              <button className="btn primary" onClick={() => setScreen({ kind: 'dashboard' })}>Open dashboard</button>
+              <button className="btn primary" onClick={goSellerDashboard}>Open dashboard</button>
               <button className="btn" onClick={handleSignOut}>Sign out</button>
             </div>
           </div>
@@ -1459,7 +1880,9 @@ export default function App() {
 
   function renderPortalGate() {
     if (session === undefined) return <LoadingCard text="Loading…" />;
-    if (!session) return renderAuthForm();
+    // Signed-out portal link: the URL names the client, so the seller
+    // behind it is known — sign-in carries that seller's brand.
+    if (!session) return renderAuthForm(screen.kind === 'portal' ? { clientId: screen.clientId } : undefined);
     // Seller/admin preview: show the named client's portal read-only.
     // (Before Batch 4 this fell through to "Ask your provider for access"
     // for every seller — the portal was unreachable in real mode.)
@@ -1498,6 +1921,7 @@ export default function App() {
         leads: previewBundle.leads,
         support: previewBundle.support,
         paymentLinks: portalLinks[previewBundle.client.id] ?? [],
+        chats: { [previewBundle.client.id]: portalChats[previewBundle.client.id] ?? [] },
       };
       return (
         <ClientPortal
@@ -1509,12 +1933,13 @@ export default function App() {
           preview
           state={portalState}
           accent={accent}
-          onBack={() => setScreen({ kind: 'dashboard' })}
+          onBack={goSellerDashboard}
           onToggleAgent={portalToggleAgent}
           onSupportSend={portalSupportSend}
           toggleError={toggleError}
           backLabel="← Seller dashboard"
           onSignOut={handleSignOut}
+          sellerBrand={previewBundle.sellerBrand}
         />
       );
     }
@@ -1556,6 +1981,7 @@ export default function App() {
       leads: portalBundle.leads,
       support: portalBundle.support,
       paymentLinks: portalLinks[portalBundle.client.id] ?? [],
+      chats: { [portalBundle.client.id]: portalChats[portalBundle.client.id] ?? [] },
     };
     return (
       <ClientPortal
@@ -1572,11 +1998,16 @@ export default function App() {
         toggleError={toggleError}
         backLabel="← Home"
         onSignOut={handleSignOut}
+        sellerBrand={portalBundle.sellerBrand}
       />
     );
   }
 
   // ---- Screen rendering ----
+
+  // Password recovery beats every route: a reset link must land on
+  // set-new-password, never on a dashboard or "Page not found".
+  if (recoveryMode) return renderRecovery();
 
   // Batch 9 (no-404 rule): unknown hash routes land here — a proper in-app
   // page with working buttons, never a bare browser 404.
@@ -1594,7 +2025,20 @@ export default function App() {
   }
 
   if (screen.kind === 'join') {
-    return <ClientSignup sellerId={screen.sellerId} />;
+    return <ClientSignup sellerId={screen.sellerId} demoBrand={state.brand} />;
+  }
+
+  if (screen.kind === 'sellerLanding') {
+    // Keyed by seller so navigating between sellers' pages remounts
+    // (fresh brand lookup + tab title) instead of reusing state.
+    return (
+      <SellerLanding
+        key={screen.sellerId}
+        sellerId={screen.sellerId}
+        demoBrand={state.brand}
+        onHome={goHome}
+      />
+    );
   }
 
   if (screen.kind === 'pay') {
@@ -1618,6 +2062,7 @@ export default function App() {
         demoClient={client}
         demoSources={state.knowledgeSources}
         accent={accent}
+        demoBrand={state.brand}
         onDemoLead={(clientId, agentId, name, phone, note, collectedData) =>
           addLead(clientId, agentId, name, phone, note, collectedData)}
       />
@@ -1634,6 +2079,7 @@ export default function App() {
         client={client}
         sources={state.knowledgeSources}
         accent={accent}
+        demoBrand={state.brand}
         onCallDone={(data) => agent && client && callDone(client.id, agent.id, data)}
         onHome={goHome}
       />
@@ -1706,7 +2152,7 @@ export default function App() {
           className="card login"
           onSubmit={(e) => {
             e.preventDefault();
-            setScreen({ kind: 'dashboard' });
+            goSellerDashboard();
           }}
         >
           <img src="/logo.svg" alt="AW Tech logo" className="logo big" />
@@ -1715,8 +2161,11 @@ export default function App() {
           <p className="muted">This is a demo login — no real account is created, and your data stays in this browser. Real sign-in with Supabase Auth arrives in Phase 2.</p>
           <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required /></label>
           <label>Password<input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Any password works in the demo" /></label>
+          {authError && <p className="err">{authError}</p>}
+          {authNotice && <p className="ok">{authNotice}</p>}
           <button className="btn primary" type="submit">Open dashboard</button>
-          <button className="btn ghost" type="button" onClick={() => setScreen({ kind: 'landing' })}>← Back to landing page</button>
+          <button className="btn ghost" type="button" onClick={() => void handleForgotPassword()}>Forgot password?</button>
+          <button className="btn ghost" type="button" onClick={goHome}>← Back to landing page</button>
         </form>
       </div>
     );
@@ -1740,13 +2189,14 @@ export default function App() {
         agents={state.agents.filter((a) => a.clientId === client.id)}
         state={state}
         accent={accent}
-        onBack={() => setScreen({ kind: 'dashboard' })}
+        onBack={goSellerDashboard}
         onToggleAgent={toggleAgent}
         onSupportSend={async (clientId, text) => {
           supportSend(clientId, text);
           return true;
         }}
         onSignOut={goHome}
+        sellerBrand={brandFromLocalBrand(state.brand)}
       />
     );
   }
@@ -1763,7 +2213,7 @@ export default function App() {
       return (
         <div className="card wide">
           <p>No agent has been created for this client yet. Create one under AI Agents first.</p>
-          <button className="btn" onClick={() => setScreen({ kind: 'dashboard' })}>Back to dashboard</button>
+          <button className="btn" onClick={goSellerDashboard}>Back to dashboard</button>
         </div>
       );
     }
@@ -1777,7 +2227,7 @@ export default function App() {
           messages={state.chats[client.id] ?? []}
           onMessages={(msgs) => setChats(client.id, msgs)}
           onLead={(name, phone, note, collectedData) => addLead(client.id, agent.id, name, phone, note, collectedData)}
-          onBack={() => setScreen({ kind: 'dashboard' })}
+          onBack={goSellerDashboard}
         />
       );
     }
@@ -1787,7 +2237,7 @@ export default function App() {
         agent={agent}
         sources={effState.knowledgeSources}
         accent={accent}
-        onClose={() => setScreen({ kind: 'dashboard' })}
+        onClose={goSellerDashboard}
         onCallDone={(data) => callDone(client.id, agent.id, data)}
       />
     );
@@ -1829,12 +2279,12 @@ export default function App() {
       onDeletePhoneSetup={deletePhoneSetup}
       onOpenWidget={(clientId) => setScreen({ kind: 'widget', clientId })}
       onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
-      onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}
-      onOpenLanding={() => setScreen({ kind: 'landing' })}
+      onOpenPortal={(clientId) => { window.location.hash = `#/portal/${clientId}`; setScreen({ kind: 'portal', clientId }); }}
+      onOpenLanding={goHome}
       onRealState={setSellerState}
       callSyncError={callSyncError || undefined}
       onJoinCommunity={joinCommunity}
-      onLogout={isRealMode ? handleSignOut : () => setScreen({ kind: 'landing' })}
+      onLogout={isRealMode ? handleSignOut : goHome}
     />
   );
 }

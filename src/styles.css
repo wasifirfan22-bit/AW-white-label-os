@@ -1462,9 +1462,55 @@ button.ai-orb {
 }
 button.ai-orb:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 6px; border-radius: 50%; }
 .side-nav .side-item.active,
-.side-nav .side-item.active:hover,
-.side-nav .side-item.active:focus,
-.side-nav .side-item.active:focus-visible,
-.side-nav .side-item[aria-current="page"] {
+.side-nav .side-item.active:hover {
   background: #fff !important; color: #111 !important; font-weight: 750;
+}
+
+/* Per-seller white-label landing page (#/s/<sellerId>, Wave 7).
+   Monochrome B/W like the rest of the platform; the only colour is
+   the seller's safeAccent shade, applied inline from the brand. */
+.seller-landing { max-width: 980px; margin: 0 auto; padding: 18px 18px 8px; }
+.seller-landing-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap; padding: 6px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.seller-landing-hero { padding: 34px 0 10px; max-width: 760px; }
+.seller-landing-hero h1 { margin-top: 4px; }
+.seller-landing-card { margin: 0; }
+.seller-landing-card h3 { margin-top: 2px; }
+.seller-landing-card p { margin-bottom: 2px; }
+.seller-landing-steps {
+  list-style: none; margin: 14px 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px;
+}
+.seller-landing-step-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--ink); color: #fff; font-weight: 700; font-size: 13.5px;
+  margin-bottom: 8px;
+}
+.seller-landing-final { text-align: center; padding: 26px 0 6px; }
+.seller-landing-footer { text-align: center; }
+@media (max-width: 640px) {
+  .seller-landing { padding: 12px 14px 4px; }
+  .seller-landing-hero { padding-top: 22px; }
+  .seller-landing-hero .btn.big, .seller-landing-final .btn.big { width: 100%; text-align: center; }
+}
+
+/* Wave 7: owner announcement to all sellers (compose + seller banner).
+   Monochrome, matching the existing cards. */
+.announcement-body-label { display: block; margin-top: 12px; }
+.announcement-body-label textarea { width: 100%; margin-top: 6px; }
+.announcement-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.announcement-banner {
+  display: flex; align-items: flex-start; gap: 14px;
+  margin: 16px 0 0; padding: 14px 16px;
+  background: #111; color: #fff; border: 1px solid #111; border-radius: 14px;
+}
+.announcement-banner-main { flex: 1; min-width: 0; }
+.announcement-banner strong { color: #fff; }
+.announcement-banner .announcement-text { color: #e5e7eb; margin-top: 2px; }
+.announcement-dismiss {
+  flex: none; background: #fff; color: #111; border: 1px solid #fff;
 }

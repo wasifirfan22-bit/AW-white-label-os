@@ -198,7 +198,8 @@ check('dashboard misc: 499 default, waDigits, disabled Card/PayPal link methods'
 check('app: embed route, trailing slash, async confirm, portal links, clicked-agent toggle', () => {
   const app = read('src/App.tsx');
   assert.ok(app.includes("kind: 'embed'"));
-  assert.ok(app.includes('#\\/embed\\/'));
+  // Wave 5/7: routes go through parseHashRoute's param regex (join|pay|embed|test|portal|s).
+  assert.ok(app.includes('(join|pay|embed|test|portal|s)'));
   assert.ok(app.includes('loadPublicAgent'));
   assert.ok(app.includes('ChatWidget'));
   assert.ok(app.includes('async function confirmPaymentLinkPaid'));
@@ -206,8 +207,8 @@ check('app: embed route, trailing slash, async confirm, portal links, clicked-ag
   assert.ok(app.includes('listClientPaymentLinks'));
   assert.ok(app.includes('paymentLinks: portalLinks'));
   assert.ok(app.includes('bundle?.agents.find((a) => a.id === agentId)'));
-  // Trailing-slash normalisation present in screenFromHash.
-  const hashFn = app.slice(app.indexOf('function screenFromHash'), app.indexOf('function friendlyAuthError'));
+  // Trailing-slash normalisation present in parseHashRoute (Wave 5).
+  const hashFn = app.slice(app.indexOf('export function parseHashRoute'), app.indexOf('function friendlyAuthError'));
   assert.ok(hashFn.includes('replace(/\\/+'));
 });
 

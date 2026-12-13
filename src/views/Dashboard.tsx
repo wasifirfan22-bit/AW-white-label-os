@@ -5,6 +5,7 @@ import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from 
 import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
 import CurrencySelect from '../components/CurrencySelect';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { fireWebhookEvent, isSafeWebhookUrl } from '../lib/webhooks';
 import { getGeminiProxyStatus, initGeminiStatus, isGeminiConfigured } from '../lib/gemini';
 import {
   createAgent as createAgentRow,
@@ -36,8 +37,10 @@ import {
   upsertSource,
   type SubscriptionRecord,
 } from '../lib/data';
+import { clientLinkIsMonthlyFee, recordClientAgentSubscription } from '../lib/realData';
 import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
 import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../lib/clientShare';
+import { sellerLandingLink } from '../lib/sellerLanding';
 import { computeUsage, formatMinutes } from '../lib/usage';
 import {
   clearFormDraft,
@@ -53,6 +56,17 @@ import {
   validatePhoneSetup,
 } from '../lib/phoneSetup';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
+import { getSellerKeyStatus, setSellerKey, deleteSellerKey, type SellerKeyStatus } from '../lib/sellerKeyClient';
+import { normalizeDomain, domainDnsInstructions, checkDomainTxt, domainCheckLabel, serverDomainCheckLabel, type DomainCheckResult } from '../lib/domainVerify';
+import { verifyDomainOnServer } from '../lib/domainVerifyClient';
+import {
+  dismissAnnouncement,
+  loadActiveAnnouncements,
+  loadDismissedAnnouncements,
+  visibleAnnouncements,
+  type Announcement,
+} from '../lib/announcements';
+import { bookingCalendarInput, buildBookingIcs, formatBookingAppointment, googleCalendarUrl, parseAppointmentDateTime, sortBookings } from '../lib/bookings';
 
 interface Props {
   state: AppState;
@@ -66,6 +80,8 @@ interface Props {
   // Public self-signup link for this seller (#/join/<sellerId>). Set by
   // Dashboard (real seller id, or 'demo' in demo mode).
   signupLink?: string;
+  // Public white-label landing page for this seller (#/s/<sellerId>).
+  landingLink?: string;
   onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => string;
   onSaveAgentFull: (a: Agent) => void;
   onSetAgentStatus: (agentId: string, status: AgentStatus) => void;
@@ -220,6 +236,22 @@ export default function Dashboard(p: Props) {
   const [dialerClientId, setDialerClientId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
 
+  // Wave 7: platform-owner announcements, shown as a banner at the top.
+  // Load failure (e.g. DELTA 18 not run yet) = no banner, no crash, and
+  // no raw error shown to the seller. Dismissals are per seller, kept in
+  // this browser.
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [dismissedAnnouncements, setDismissedAnnouncements] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    loadActiveAnnouncements()
+      .then(({ data, error }) => {
+        if (!cancelled && !error) setAnnouncements(data);
+      })
+      .catch(() => { /* no banner on failure */ });
+    return () => { cancelled = true; };
+  }, []);
+
   // Real mode: seller rows come from Supabase via src/lib/data.ts. Demo seed
   // data passed in props is never shown or written in real mode.
   const realMode = p.dataMode === 'supabase' && isSupabaseConfigured;
@@ -240,6 +272,7 @@ export default function Dashboard(p: Props) {
   // Seller id for the public client-signup link (#/join/<sellerId>).
   const [sellerIdForLink, setSellerIdForLink] = useState('');
   const signupLink = sellerIdForLink ? clientSignupLink(sellerIdForLink) : '';
+  const landingLink = sellerIdForLink ? sellerLandingLink(sellerIdForLink) : '';
   const writeChain = useRef<Promise<void>>(Promise.resolve());
 
   async function loadReal(showLoading: boolean) {
@@ -323,9 +356,23 @@ export default function Dashboard(p: Props) {
   }
 
   function realAddBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {
-    const booking: Booking = { ...b, id: newUuid(), at: nowStr(), demo: false };
+    // Structured datetime safety net (same rule as App.addBooking): only
+    // an untouched record is parsed now, in the agent's timezone; a
+    // null appointmentAt means already tried and ambiguous.
+    const agent = b.agentId ? realState.agents.find((a) => a.id === b.agentId) : undefined;
+    const parsed = b.appointmentAt === undefined
+      ? parseAppointmentDateTime(b.appointment, { timezone: agent?.timezone })
+      : null;
+    const enriched: Omit<Booking, 'id' | 'demo' | 'at'> = b.appointmentAt === undefined
+      ? {
+        ...b,
+        appointmentAt: parsed?.appointmentAt ?? null,
+        appointmentTimezone: parsed?.timezone ?? null,
+      }
+      : b;
+    const booking: Booking = { ...enriched, id: newUuid(), at: nowStr(), demo: false };
     setRealState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
-    enqueue('Booking', async () => { await createBookingRow(booking); });
+    enqueue('Booking', async () => { await createBookingRow(booking); void fireWebhookEvent('booking_created', { bookingId: booking.id, clientId: booking.clientId, agentId: booking.agentId, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status }); });
     return booking.id;
   }
 
@@ -484,7 +531,35 @@ export default function Dashboard(p: Props) {
     // duplicate the invoice.
     const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), linkId: link.id, demo: false };
     setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
-    enqueue('Payment record', async () => { await createInvoice(record); });
+    enqueue('Payment record', async () => {
+      await createInvoice(record);
+      // Subscription record: only when this link is clearly the client's
+      // monthly agent fee (label says monthly, or amount equals the
+      // client's monthly price). Generic one-off links stay payment
+      // records only — no invented subscription period. A failed insert
+      // never undoes the verified payment; it is shown honestly and the
+      // workspace reloads so Billing/portal reflect what actually saved.
+      const client = realState.clients.find((c) => c.id === link.clientId);
+      if (client && clientLinkIsMonthlyFee(link.label, link.amountPkr, client.monthlyPrice)) {
+        const paidAt = link.paidAt ? new Date(link.paidAt) : new Date();
+        let subError: string | null = null;
+        try {
+          const sub = await recordClientAgentSubscription({
+            sellerId: await getSellerId(),
+            clientId: link.clientId,
+            amountUsd: link.amountPkr,
+            paymentDate: Number.isNaN(paidAt.getTime()) ? new Date() : paidAt,
+          });
+          if (!sub.recorded) subError = sub.error ?? 'unknown error';
+        } catch (e) {
+          subError = e instanceof Error ? e.message : 'unknown error';
+        }
+        await loadReal(false);
+        if (subError) {
+          setRealError(`Payment verified and recorded as Paid, but the subscription record could not be saved: ${subError}`);
+        }
+      }
+    });
   }
 
   // Phone setups (real mode): save to the DB first, then show the row
@@ -515,6 +590,7 @@ export default function Dashboard(p: Props) {
         onUpdateWebhook: realUpdateWebhook,
         onDeleteWebhook: realDeleteWebhook,
         signupLink,
+        landingLink,
         onSaveAgent: realSaveAgent,
         onSaveAgentFull: realSaveAgentFull,
         onSetAgentStatus: realSetAgentStatus,
@@ -627,6 +703,13 @@ export default function Dashboard(p: Props) {
   // (App resolves it via resolveSeller); demo mode uses the seeded seller.
   const sellerName = p.sellerName ?? eff.state.sellers[0]?.name ?? '';
   const sellerEmail = p.sellerEmail ?? eff.state.sellers[0]?.email ?? '';
+  // Announcement dismissals are stored per seller (id once loaded, else
+  // email, else the shared demo key).
+  const announcementSellerKey = sellerIdForLink || sellerEmail || 'demo';
+  useEffect(() => {
+    setDismissedAnnouncements(loadDismissedAnnouncements(announcementSellerKey));
+  }, [announcementSellerKey]);
+  const bannerAnnouncements = visibleAnnouncements(announcements, dismissedAnnouncements);
   const unreadSupport = eff.state.support.filter((s) => s.from === 'client').length;
   const notificationCount = eff.state.leads.length + unreadSupport;
   // AI Home has its own history sidebar — the global sidebar stays hidden
@@ -665,6 +748,23 @@ export default function Dashboard(p: Props) {
         </div>
         <button className="btn light-btn" onClick={p.onLogout}>Logout</button>
       </header>
+
+      {bannerAnnouncements.map((a) => (
+        <div key={a.id} className="announcement-banner" role="status">
+          <div className="announcement-banner-main">
+            <strong>{a.title}</strong>
+            <div className="announcement-text">{a.body}</div>
+          </div>
+          <button
+            type="button"
+            className="btn small announcement-dismiss"
+            aria-label={`Dismiss announcement: ${a.title}`}
+            onClick={() => setDismissedAnnouncements(dismissAnnouncement(announcementSellerKey, a.id))}
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
 
       {dialerClient && (
         <Dialer
@@ -875,7 +975,7 @@ export default function Dashboard(p: Props) {
                   {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} realMode={realMode} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
-                  {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} onDeleteClient={eff.onDeleteClient} />}
+                  {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} landingLink={landingLink} onDeleteClient={eff.onDeleteClient} />}
                   {tab === 'landing' && <LandingTab {...eff} />}
                   {tab === 'calendar' && <CalendarTab {...eff} />}
                   {tab === 'leads' && <LeadsTab {...eff} />}
@@ -1020,6 +1120,20 @@ function ClientsTab(p: Props) {
           <p className="muted small">The signup link appears once your workspace has loaded.</p>
         )}
         {msg && <p className="ok">{msg}</p>}
+        <h3 style={{ marginTop: 18 }}>Your landing page</h3>
+        <p className="muted">Your own branded page to share with businesses — it explains your offer and sends them to the signup link above. Set your brand name and logo in Settings first; until then the page honestly shows as unavailable.</p>
+        {p.landingLink ? (
+          <>
+            <p className="small" style={{ wordBreak: 'break-all' }}>{p.landingLink}</p>
+            <div className="cta-row">
+              <input value={p.landingLink} readOnly aria-label="Your landing page link" style={{ flex: 1 }} />
+              <button className="btn small" type="button" onClick={() => { void copyText(p.landingLink ?? ''); setMsg('Landing page link copied.'); }}>Copy landing page link</button>
+              <a className="btn small" href={p.landingLink} target="_blank" rel="noreferrer">Open</a>
+            </div>
+          </>
+        ) : (
+          <p className="muted small">The landing page link appears once your workspace has loaded.</p>
+        )}
       </div>
 
       <form className="card wide" onSubmit={submit}>
@@ -1224,12 +1338,41 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   const [calEmail, setCalEmail] = useState(p.state.brand.googleCalendarEmail ?? '');
   const [domain, setDomain] = useState(p.state.brand.customDomain ?? '');
   const [waNumber, setWaNumber] = useState(p.state.brand.whatsappNumber ?? '');
+  // Wave 5: seller's OWN Gemini key — typed here, sent once to the
+  // seller-keys Edge Function, stored encrypted server-side only. The
+  // input is cleared after every save attempt; status never shows a key.
+  const [ownKey, setOwnKey] = useState('');
+  const [ownKeyStatus, setOwnKeyStatus] = useState<SellerKeyStatus | null>(null);
+  const [ownKeyMsg, setOwnKeyMsg] = useState('');
+  const [ownKeyBusy, setOwnKeyBusy] = useState(false);
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    void getSellerKeyStatus().then((r) => { if (active && r.ok) setOwnKeyStatus(r.value); });
+    return () => { active = false; };
+  }, []);
+  // Custom-domain DNS TXT check: the server (domain-verify Edge
+  // Function) verifies the SAVED domain and is the only path that can
+  // save domain_status='verified'; the browser check is only a fallback
+  // while that function is not deployed, and then the status honestly
+  // stays Pending platform activation.
+  const [domainCheck, setDomainCheck] = useState<DomainCheckResult | null>(null);
+  const [domainCheckBusy, setDomainCheckBusy] = useState(false);
+  const [domainVerifyMsg, setDomainVerifyMsg] = useState('');
+  // Set when the server confirms verification in this session, so the
+  // status line (and a later Settings save) does not fall back to the
+  // stale loaded 'pending' and un-verify the domain.
+  const [domainVerifiedNow, setDomainVerifiedNow] = useState(false);
+  const savedDomainNorm = p.state.brand.customDomain ? normalizeDomain(p.state.brand.customDomain) : null;
+  const dnsInstructions = savedDomainNorm?.ok && p.sellerId && p.sellerId !== 'demo'
+    ? domainDnsInstructions(savedDomainNorm.domain, p.sellerId)
+    : null;
 
   return (
     <>
     <div className="card wide">
       <h2>Settings</h2>
-      <p className="muted">Your seller account and the brand shown on your landing page and client portals.</p>
+      <p className="muted">Your seller account and the brand your clients see — on your client signup link, client portals, payment links, test links and chat embed.</p>
       <div className="form-grid">
         <label>Your name
           <input value={p.sellerName} readOnly aria-label="Your name" />
@@ -1261,6 +1404,44 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
                 ? 'No server proxy is configured, so AI answers currently use a platform key in the browser build — anything in the browser can be read from devtools. Configure the gemini-proxy server secret to move answers server-side.'
                 : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy) for AI answers. Until then agents use keyword matching.'
       } A seller's own key is never entered or stored in the browser; seller keys belong only in encrypted server-side storage behind the server proxy.</p>
+      <h3>Your own AI key (optional)</h3>
+      <p className="muted">{
+        !isSupabaseConfigured
+          ? 'Demo mode — saving your own key needs the live server. Agents here use the platform setup above.'
+          : ownKeyStatus?.set
+            ? `Your own AI key is saved on the server${ownKeyStatus.updatedAt ? ` (saved ${ownKeyStatus.updatedAt.slice(0, 10)})` : ''} and used for your signed-in AI answers. It is stored encrypted and is never shown again — paste a new key to replace it, or remove it to go back to the platform key.`
+            : ownKeyStatus && !ownKeyStatus.configured
+              ? 'Setup pending — saving your own key is not enabled on the server yet. Your agents use the platform AI key meanwhile; nothing you type here is stored until the server setup is finished.'
+              : 'Using the platform AI key. Paste your own Gemini key (from Google AI Studio) to run your AI answers on your own quota — it is sent once to the server, stored encrypted, and never kept in this browser or shown again.'
+      }</p>
+      {isSupabaseConfigured && (
+        <div className="form-grid">
+          <label>Gemini API key
+            <input type="password" autoComplete="off" value={ownKey} onChange={(e) => setOwnKey(e.target.value)} placeholder="Paste key, then Save key" aria-label="Your Gemini API key" />
+          </label>
+        </div>
+      )}
+      {isSupabaseConfigured && (
+        <div className="cta-row">
+          <button className="btn" disabled={ownKeyBusy || !ownKey.trim()} onClick={async () => {
+            setOwnKeyBusy(true); setOwnKeyMsg('');
+            const r = await setSellerKey(ownKey);
+            setOwnKey(''); setOwnKeyBusy(false);
+            if (r.ok) { setOwnKeyStatus(r.value); setOwnKeyMsg('Your AI key is saved on the server.'); }
+            else setOwnKeyMsg(r.message);
+          }}>Save key</button>
+          {ownKeyStatus?.set && (
+            <button className="btn" disabled={ownKeyBusy} onClick={async () => {
+              setOwnKeyBusy(true); setOwnKeyMsg('');
+              const r = await deleteSellerKey();
+              setOwnKeyBusy(false);
+              if (r.ok) { setOwnKeyStatus(r.value); setOwnKeyMsg('Your AI key was removed. The platform AI key is used again.'); }
+              else setOwnKeyMsg(r.message);
+            }}>Remove my key</button>
+          )}
+          {ownKeyMsg && <p className="ok">{ownKeyMsg}</p>}
+        </div>
+      )}
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
@@ -1290,16 +1471,45 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       </div>
       <h3>Custom domain</h3>
       <p className="muted">
-        Your own domain for your seller landing page. Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' ? 'Verified' : 'Pending verification'}</strong> — DNS verification is Phase 2, so a saved domain stays Pending until then; nothing here claims it is live.
+        Your own domain for your seller landing page. Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' || domainVerifiedNow ? 'Verified' : 'Pending verification'}</strong> — prove control with the DNS record below and the server marks it Verified on an exact match. Verified confirms DNS control only; page routing for the domain is switched on separately, so nothing here claims the domain serves your pages yet.
       </p>
       <div className="form-grid">
         <label>Custom domain
-          <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="e.g. agents.yourbusiness.com" aria-label="Custom domain" />
+          <input value={domain} onChange={(e) => { setDomain(e.target.value); setDomainCheck(null); setDomainVerifyMsg(''); }} placeholder="e.g. agents.yourbusiness.com" aria-label="Custom domain" />
         </label>
       </div>
-      {domain.trim() && (
-        <p className="muted small">When verification goes live: add a CNAME record pointing this domain to your platform host, then the status here will change to Verified.</p>
-      )}
+      {dnsInstructions ? (
+        <div>
+          <p className="muted small">
+            To prove you control this domain, add this DNS record at your domain provider, then check it here:
+            type <strong>{dnsInstructions.type}</strong>, host <strong>{dnsInstructions.hostField}</strong>, value <strong>{dnsInstructions.value}</strong>.
+            The server re-checks the record for your saved domain and marks it <strong>Verified</strong> on an exact match. If server verification is not switched on yet, the check runs in your browser only and the domain stays <strong>Pending platform activation</strong> — it does not serve your pages yet either way.
+          </p>
+          <div className="cta-row">
+            <button className="btn small" disabled={domainCheckBusy} onClick={async () => {
+              setDomainCheckBusy(true); setDomainVerifyMsg(''); setDomainCheck(null);
+              const outcome = await verifyDomainOnServer();
+              if (outcome.kind === 'server') {
+                if (outcome.result.domainStatus === 'verified') setDomainVerifiedNow(true);
+                setDomainVerifyMsg(`${serverDomainCheckLabel(outcome.result)} — ${outcome.result.detail}`);
+              } else if (outcome.kind === 'error') {
+                setDomainVerifyMsg(outcome.message);
+              } else {
+                // Server function not deployed yet: browser-only check,
+                // honest Pending platform activation copy.
+                const r = await checkDomainTxt(dnsInstructions.domain, p.sellerId);
+                setDomainCheck(r);
+                setDomainVerifyMsg(outcome.message);
+              }
+              setDomainCheckBusy(false);
+            }}>{domainCheckBusy ? 'Checking DNS…' : 'Check DNS record'}</button>
+            {domainVerifyMsg && <p className="ok">{domainVerifyMsg}</p>}
+            {domainCheck && <p className="ok">{domainCheckLabel(domainCheck)} — {domainCheck.detail}</p>}
+          </div>
+        </div>
+      ) : domain.trim() ? (
+        <p className="muted small">Save Settings first — then the exact DNS record to add and a Check button will appear here. The domain stays Pending until the server verifies the record; nothing here claims it serves your pages yet.</p>
+      ) : null}
       <h3>WhatsApp agent channel</h3>
       <p className="muted">
         The WhatsApp number your agent answers on. Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number alone does not connect WhatsApp. The live WhatsApp Business API connection (Meta verification) is Phase 2.
@@ -1312,7 +1522,11 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       <div className="cta-row">
         <button
           className="btn primary"
-          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: domain.trim() || undefined, domainStatus: domain.trim() && domain.trim() === p.state.brand.customDomain ? (p.state.brand.domainStatus ?? 'pending') : 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
+          onClick={() => {
+          const domainNorm = domain.trim() ? normalizeDomain(domain) : null;
+          if (domainNorm && !domainNorm.ok) { setSaved(`Custom domain not saved: ${domainNorm.error}`); return; }
+          const cleanDomain = domainNorm?.ok ? domainNorm.domain : undefined;
+          p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: cleanDomain, domainStatus: cleanDomain && cleanDomain === p.state.brand.customDomain ? (domainVerifiedNow ? 'verified' : (p.state.brand.domainStatus ?? 'pending')) : 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
         >
           Save Settings
         </button>
@@ -1413,13 +1627,14 @@ function Phase2ConnectionsCard(p: Props) {
 const WEBHOOK_EVENT_LABELS: Array<{ event: Webhook['events'][number]; label: string }> = [
   { event: 'call_ended', label: 'Call ended' },
   { event: 'lead_captured', label: 'Lead captured' },
+  { event: 'booking_created', label: 'Booking created' },
   { event: 'payment_paid', label: 'Payment paid' },
 ];
 
-// Webhooks (Step 9): the seller's own n8n/HTTP endpoint. Events fire
-// server-side in Phase 2; until then the URL + chosen events are stored
-// here, and the test ping below sends a real POST and reports the honest
-// result — it never pretends an event fired.
+// Webhooks (Step 9): the seller's own n8n/HTTP endpoint. Live events are
+// delivered server-side by the webhook-deliver Edge Function (destinations
+// loaded from the database, never from the browser); the test ping below
+// sends a real POST and reports the honest result.
 function WebhooksCard(p: Props) {
   const [url, setUrl] = useState('');
   const [events, setEvents] = useState<Webhook['events']>(['call_ended', 'lead_captured']);
@@ -1449,7 +1664,7 @@ function WebhooksCard(p: Props) {
     } catch (e) {
       setPingResult((prev) => ({
         ...prev,
-        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. The endpoint may block browser requests (CORS) — live event delivery runs server-side in Phase 2.`,
+        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. The endpoint may block browser requests (CORS) — live events are delivered server-side, so this ping can fail while real delivery still works.`,
       }));
     } finally {
       setPingBusy(null);
@@ -1460,14 +1675,14 @@ function WebhooksCard(p: Props) {
     <div className="card wide">
       <h2>Webhooks — send events to your own system (n8n / HTTP)</h2>
       <p className="muted">
-        Add your n8n or HTTP endpoint and pick the events it should receive. Live event delivery runs
-        server-side in Phase 2 — for now the endpoint is saved here and you can test it with a real ping.
+        Add your n8n or HTTP endpoint and pick the events it should receive. Live events are delivered
+        server-side when they happen; you can also test the endpoint with a real ping.
       </p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           setMsg('');
-          if (!/^https?:\/\/.+\..+/.test(url.trim())) { setMsg('Enter a full https:// webhook URL.'); return; }
+          if (!isSafeWebhookUrl(url.trim())) { setMsg('Enter a public https:// webhook URL (no localhost or private addresses).'); return; }
           if (events.length === 0) { setMsg('Pick at least one event.'); return; }
           p.onAddWebhook?.({ url: url.trim(), events, active: true });
           setUrl('');
@@ -2229,7 +2444,12 @@ function LandingTab(p: Props) {
 
 function CalendarTab(p: Props) {
   const [msg, setMsg] = useState('');
-  const bookings = [...p.state.bookings].sort((a, b) => (a.appointment < b.appointment ? -1 : 1));
+  // Soonest real appointment first; bookings with no exact date/time
+  // (free text only) after them in received order.
+  const bookings = sortBookings(
+    p.state.bookings,
+    (b) => (b.agentId ? p.state.agents.find((a) => a.id === b.agentId)?.timezone : undefined),
+  );
   // Chat requests that never became a booking row (e.g. a public test-link
   // booking before the bookings table existed) — shown separately, honestly.
   const bookedLeadIds = new Set(bookings.map((b) => b.leadId).filter(Boolean));
@@ -2244,7 +2464,7 @@ function CalendarTab(p: Props) {
       <p className="muted">
         Bookings the agent made, saved as real slots. Confirm or cancel each one here.
         {calEmail
-          ? ` Google Calendar: ${calEmail} — live calendar sync writes in Phase 2; until then bookings live here.`
+          ? ` Google Calendar: ${calEmail} — live calendar sync writes in Phase 2; until then bookings live here, and bookings with an exact date/time can be added to a calendar with the export buttons.`
           : ' Connect your Google Calendar email in Settings so bookings know which calendar they belong to (live sync writes in Phase 2).'}
       </p>
       {bookings.length === 0 ? (
@@ -2253,10 +2473,15 @@ function CalendarTab(p: Props) {
         <ul className="list">
           {bookings.map((b) => {
             const client = p.state.clients.find((c) => c.id === b.clientId);
+            const agent = b.agentId ? p.state.agents.find((a) => a.id === b.agentId) : undefined;
+            const exactWhen = formatBookingAppointment(b, agent?.timezone);
             return (
               <li key={b.id} className="client-row">
                 <div className="client-main">
-                  <strong>{b.appointment}</strong> — {b.name} · {b.phone} {b.demo && <span className="tag">Demo</span>}
+                  <strong>{exactWhen ?? b.appointment}</strong> — {b.name} · {b.phone} {b.demo && <span className="tag">Demo</span>}
+                  {exactWhen
+                    ? <div className="muted small">Visitor said: &ldquo;{b.appointment}&rdquo;</div>
+                    : <div className="muted small">Exact date/time was not captured — shown exactly as the visitor said it, so there is no calendar export for this one yet. Confirm the day and time with the customer.</div>}
                   <div className="muted">{client?.businessName ?? '—'}{b.service ? ` · ${b.service}` : ''} · {b.source === 'test_call' ? 'Test call' : 'Chat widget'}</div>
                   <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {b.at}</div>
                 </div>
@@ -2267,6 +2492,23 @@ function CalendarTab(p: Props) {
                   {b.status !== 'cancelled' && (
                     <button className="btn small" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'cancelled'); setMsg('Booking cancelled.'); }}>Cancel</button>
                   )}
+                  {(() => {
+                    const cal = bookingCalendarInput(b, client?.businessName, agent?.timezone);
+                    if (!cal) return null;
+                    const gUrl = googleCalendarUrl(cal);
+                    return (<>
+                      <button className="btn small" onClick={() => {
+                        const ics = buildBookingIcs(cal);
+                        if (!ics) { setMsg('This booking has no exact date/time, so no calendar file can be made yet.'); return; }
+                        const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+                        const a = document.createElement('a');
+                        a.href = url; a.download = `booking-${b.id}.ics`; a.click();
+                        URL.revokeObjectURL(url);
+                        setMsg('Calendar file downloaded — open it to add the booking to your calendar. This is an export, not live sync.');
+                      }}>Add to calendar (.ics)</button>
+                      {gUrl && <a className="btn small" href={gUrl} target="_blank" rel="noreferrer">Add to Google Calendar</a>}
+                    </>);
+                  })()}
                   {waDigits(b.phone).length >= 7 && (
                     <a className="btn small" href={`https://wa.me/${waDigits(b.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
                   )}
@@ -2294,6 +2536,20 @@ function CalendarTab(p: Props) {
                   <button
                     className="btn small"
                     onClick={() => {
+                      // Read the visitor's words against when the lead
+                      // arrived (not today — "tomorrow" meant tomorrow
+                      // then), in the agent's timezone.
+                      const leadAgent = l.agentId
+                        ? p.state.agents.find((a) => a.id === l.agentId)
+                        : undefined;
+                      const leadAt = new Date(l.at);
+                      const parsed = parseAppointmentDateTime(
+                        d.appointment || d.reservation || '',
+                        {
+                          timezone: leadAgent?.timezone,
+                          now: Number.isNaN(leadAt.getTime()) ? undefined : leadAt,
+                        },
+                      );
                       p.onAddBooking?.({
                         leadId: l.id,
                         clientId: l.clientId,
@@ -2302,6 +2558,8 @@ function CalendarTab(p: Props) {
                         phone: l.phone,
                         service: d.service ?? '',
                         appointment: d.appointment || d.reservation || '',
+                        appointmentAt: parsed?.appointmentAt ?? null,
+                        appointmentTimezone: parsed?.timezone ?? null,
                         status: 'booked',
                         source: 'chat_widget',
                       });
@@ -2677,9 +2935,9 @@ function VideosTab() {
       steps: [
         'Set the monthly price per client in the Clients tab before you send the payment link.',
         'Show the demo live on a call: let the owner speak to the agent and book an appointment themselves.',
-        'Offer a 14-day trial when they hesitate — the agent keeps working, and the trial ends with a payment link, not a new sales call.',
+        'If they hesitate, offer a short trial you run yourself — keep the agent active for an agreed few days, then send the payment link. There is no automatic trial switch in the app yet, so note the end date yourself.',
         'Create the payment link (Payments tab), send it on WhatsApp, and verify it in the Payments tab when they tap “I Have Paid”.',
-        'After the first payment, add their Google Calendar email in Settings so bookings land on their calendar.',
+        'After the first payment, add their Google Calendar email in Settings so bookings know which calendar they belong to — live Google Calendar sync is Phase 2, so until then bookings are saved in the app Calendar tab.',
       ],
     },
     {

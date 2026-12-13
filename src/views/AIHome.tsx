@@ -927,6 +927,11 @@ export default function AIHome(p: AIHomeProps) {
                 </button>
               ))}
             </div>
+            {p.usageSummary && (
+              <p className="muted small" style={{ textAlign: 'center', marginTop: 16 }}>
+                Usage — {p.usageSummary}
+              </p>
+            )}
           </>
         ) : active.kind === 'ask' ? (
           <>

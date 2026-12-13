@@ -15,6 +15,8 @@ import { isRealMode } from '../lib/supabase';
 import { getPaymentLink, type PublicPaymentLink } from '../lib/realData';
 import type { AppState, Brand, PaymentLink } from '../lib/types';
 import { formatMoney, sellerCurrency } from '../lib/config';
+import SellerBrandMark from '../components/SellerBrandMark';
+import { brandFromLocalBrand } from '../lib/sellerBrand';
 
 interface Props {
   token: string;
@@ -123,6 +125,12 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
           }
         : null;
   const hasPayDetails = pay && (pay.jazzcash || pay.easypaisa || pay.accountNumber || pay.bankName);
+  // White-label header: the seller who sent this link (remote: brand
+  // resolved from the token, DELTA #17b; local/demo: this browser's
+  // seller brand). Platform fallback when no branding is set.
+  const sellerBrand = resolved?.kind === 'local'
+    ? brandFromLocalBrand(resolved.brand)
+    : resolved?.link.sellerBrand;
 
   return (
     <div className="page-center">
@@ -143,6 +151,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
         )}
         {resolved && (
           <>
+            {sellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
             <h2>{businessName}</h2>
             <p className="muted">{label}</p>
             <p className="big-amount">{formatMoney(amount, resolved?.kind === 'local' ? resolved.link.currency ?? sellerCurrency() : sellerCurrency())}</p>
@@ -186,6 +195,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
                     className="btn primary big"
                     disabled={!hasPayDetails || submitting}
                     onClick={handleConfirmPaid}
+                    style={sellerBrand ? { background: sellerBrand.accent, borderColor: sellerBrand.accent } : undefined}
                   >
                     {submitting ? 'Recording…' : 'I Have Paid'}
                   </button>

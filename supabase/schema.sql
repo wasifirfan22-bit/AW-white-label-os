@@ -1642,3 +1642,1433 @@ end;
 $$;
 revoke execute on function public.register_client(uuid, text, text, text, text, text, text, text) from public;
 grant execute on function public.register_client(uuid, text, text, text, text, text, text, text) to anon, authenticated;
+
+-- ===== DELTA #14 (hardening 2026-12-12): expiry enforcement + self-promote guards =====
+-- ============ DELTA #14 — SQL hardening: expiry + self-promote (2026-12-12) ============
+-- WHERE TO RUN: Supabase dashboard -> project "AW white label hub"
+-- -> SQL Editor -> paste this whole file -> Run. Run it in that project
+-- only, AFTER DELTA #13. Do NOT run from the app, and do not run it in
+-- the Barerah or SehatPoint projects.
+--
+-- WHAT IT DOES:
+--   1. Expiry/suspension stops being UI-only. New central helper
+--      public.seller_is_live(seller_id) = seller exists, status='active'
+--      AND not past expires_at (a NULL expires_at counts as live, so
+--      legacy/demo rows that were never given an expiry keep working).
+--      It is now enforced in: my_seller_id() (every seller-scoped RLS
+--      policy), the public test-link reads (agents / knowledge /
+--      sources), the public lead + booking inserts, insert_public_call,
+--      increment_agent_chats, register_client (public client signup),
+--      seller_pause_status (redefined on the same helper), and the
+--      client-portal read policies (an expired/suspended seller's
+--      clients are paused at the database, not just in the UI).
+--      A seller can still SELECT their own sellers row while expired
+--      (sellers_self is unchanged) so the app can show the expiry
+--      screen; they just cannot read/write tenant data or serve
+--      public visitors until renewed/reactivated.
+--   2. Self-promotion via direct API is blocked by column-guard
+--      triggers (RLS policies alone cannot restrict single columns):
+--        * seller_branding: a non-admin can never set
+--          domain_status='verified' or whatsapp_status='connected'.
+--          Attempts are coerced back to 'pending' (or 'not_connected'
+--          with no number), and changing the domain/number after a
+--          real verification also resets the status to 'pending'.
+--          Preserving an already-verified status on an unchanged
+--          domain/number still works, so the app's saveBranding
+--          upsert (which always re-sends the loaded statuses) is
+--          unaffected.
+--        * agents: calls_count/chats_count are forced to 0 on insert
+--          and cannot be changed by a direct non-admin UPDATE (the
+--          increment_agent_calls / increment_agent_chats RPCs are
+--          SECURITY DEFINER and remain the only counter path).
+--        * referrals: a non-admin insert is coerced to
+--          status='signed_up', commission_pkr=0,
+--          referred_seller_id=NULL; a non-admin UPDATE cannot change
+--          status/commission/referred_seller_id. The owner's
+--          verify-payment insert (admin) is unaffected.
+--        * subscriptions: a non-admin cannot insert, update or
+--          delete a kind='seller_platform' row (their own platform
+--          subscription is owner-managed), and a client_agent row's
+--          client_id must belong to the same seller. The app only
+--          ever SELECTs subscriptions, so no legit flow changes.
+--      Every guard bypasses the platform admin, the service role and
+--      the SQL editor (current_user not in anon/authenticated), so
+--      owner-side and Edge Function paths are unaffected.
+--
+-- IDEMPOTENT: safe to re-run. Columns are added only if missing,
+-- functions are create-or-replace, policies/triggers are dropped if
+-- they exist and recreated identically, grant/revoke are repeatable.
+-- Running it twice changes nothing the second time and deletes no data.
+--
+-- NOTE: this file is the delta to run live. It is mirrored at the end
+-- of schema.sql. Until it has run, expiry is enforced by the UI only
+-- and the self-promote writes above are still possible via direct API.
+
+-- ---------- 0) Columns the guards rely on (no-op if deltas #7/#9 ran) ----------
+alter table public.sellers add column if not exists expires_at timestamptz;
+alter table public.seller_branding
+  add column if not exists domain_status text not null default 'pending';
+alter table public.seller_branding
+  add column if not exists whatsapp_number text;
+alter table public.seller_branding
+  add column if not exists whatsapp_status text not null default 'not_connected';
+
+-- ---------- 1) Central live check ----------
+-- One boolean, no seller data leaked (same contract as
+-- seller_pause_status). SECURITY DEFINER so anon policies can use it
+-- without any grant on the sellers table.
+create or replace function public.seller_is_live(p_seller_id uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.sellers
+     where id = p_seller_id
+       and status = 'active'
+       and (expires_at is null or expires_at > now())
+  );
+$$;
+revoke execute on function public.seller_is_live(uuid) from public;
+grant execute on function public.seller_is_live(uuid) to anon, authenticated;
+
+-- Every seller-scoped policy keys off my_seller_id(), so gating it
+-- here gates the whole seller dashboard at the database.
+create or replace function public.my_seller_id()
+returns uuid
+language sql stable security definer set search_path = public
+as $$
+  select id from public.sellers
+   where user_id = auth.uid() and public.seller_is_live(id)
+   limit 1;
+$$;
+revoke execute on function public.my_seller_id() from public, anon;
+grant execute on function public.my_seller_id() to authenticated;
+
+-- Same helper, same contract as DELTA #9 (true = paused for any
+-- reason, including unknown seller; the reason is never leaked).
+create or replace function public.seller_pause_status(p_seller_id uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select not public.seller_is_live(p_seller_id);
+$$;
+revoke execute on function public.seller_pause_status(uuid) from public;
+grant execute on function public.seller_pause_status(uuid) to anon, authenticated;
+
+-- ---------- 2) Public test-link reads: live seller only ----------
+drop policy if exists agents_public_test on public.agents;
+create policy agents_public_test on public.agents
+  for select to anon
+  using (status = 'active' and public.seller_is_live(seller_id));
+
+drop policy if exists knowledge_public_test on public.agent_knowledge;
+create policy knowledge_public_test on public.agent_knowledge
+  for select to anon
+  using (
+    public.seller_is_live(seller_id)
+    and agent_id in (select id from public.agents where status = 'active')
+  );
+
+drop policy if exists sources_public_test on public.knowledge_sources;
+create policy sources_public_test on public.knowledge_sources
+  for select to anon
+  using (
+    enabled = true
+    and public.seller_is_live(seller_id)
+    and agent_id in (select id from public.agents where status = 'active')
+  );
+
+-- ---------- 3) Public inserts: live seller only ----------
+drop policy if exists leads_public_insert on public.leads;
+create policy leads_public_insert on public.leads
+  for insert to anon
+  with check (
+    exists (
+      select 1 from public.agents a
+      where a.id = agent_id
+        and a.status = 'active'
+        and a.seller_id = seller_id
+        and a.client_id = client_id
+        and public.seller_is_live(a.seller_id)
+    )
+  );
+
+drop policy if exists bookings_public_insert on public.bookings;
+create policy bookings_public_insert on public.bookings
+  for insert to anon
+  with check (
+    exists (
+      select 1 from public.agents a
+      where a.id = agent_id
+        and a.status = 'active'
+        and a.seller_id = seller_id
+        and a.client_id = client_id
+        and public.seller_is_live(a.seller_id)
+    )
+  );
+
+-- Public test-call insert (DELTA #6 body + live check).
+create or replace function public.insert_public_call(
+  p_agent_id uuid,
+  p_client_id uuid,
+  p_caller_number text,
+  p_summary text,
+  p_transcript jsonb,
+  p_duration_sec int
+)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_seller_id uuid;
+begin
+  select seller_id into v_seller_id from public.agents
+   where id = p_agent_id and status = 'active' and client_id = p_client_id
+     and public.seller_is_live(seller_id);
+  if v_seller_id is null then
+    return false;
+  end if;
+  insert into public.calls (seller_id, client_id, agent_id, caller_number, summary, transcript, duration_sec, outcome)
+  values (v_seller_id, p_client_id, p_agent_id, nullif(btrim(p_caller_number), ''), p_summary, coalesce(p_transcript, '[]'::jsonb), greatest(p_duration_sec, 0), 'test_call');
+  return true;
+end;
+$$;
+revoke execute on function public.insert_public_call(uuid, uuid, text, text, jsonb, int) from public;
+grant execute on function public.insert_public_call(uuid, uuid, text, text, jsonb, int) to anon, authenticated;
+
+-- Public chat counter (DELTA #13 body + live check).
+-- increment_agent_calls needs no change: it already requires
+-- seller_id = my_seller_id() (now expiry-aware) or platform admin.
+create or replace function public.increment_agent_chats(p_agent_id uuid)
+returns int
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_count int;
+begin
+  update public.agents
+     set chats_count = chats_count + 1
+   where id = p_agent_id
+     and status = 'active'
+     and public.seller_is_live(seller_id)
+  returning chats_count into v_count;
+  if v_count is null then
+    raise exception 'agent not found or not active';
+  end if;
+  return v_count;
+end;
+$$;
+revoke execute on function public.increment_agent_chats(uuid) from public;
+grant execute on function public.increment_agent_chats(uuid) to anon, authenticated;
+
+-- Public client signup (DELTA #13 body; the seller check now also
+-- rejects expired sellers, with the same error messages).
+create or replace function public.register_client(
+  p_seller_id uuid,
+  p_business_name text,
+  p_business_type text,
+  p_contact_name text,
+  p_contact_email text,
+  p_contact_phone text,
+  p_city text,
+  p_website text
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  if not exists (select 1 from public.sellers where id = p_seller_id) then
+    raise exception 'Seller not found.';
+  end if;
+  if not public.seller_is_live(p_seller_id) then
+    raise exception 'This seller is not accepting signups right now.';
+  end if;
+  if p_business_name is null or btrim(p_business_name) = '' then
+    raise exception 'Business name is required.';
+  end if;
+  if p_contact_email is null or btrim(p_contact_email) = '' then
+    raise exception 'Contact email is required.';
+  end if;
+  if exists (
+    select 1 from public.clients
+    where seller_id = p_seller_id and lower(contact_email) = lower(btrim(p_contact_email))
+  ) then
+    raise exception 'This business email is already registered with this seller.';
+  end if;
+  insert into public.clients (
+    seller_id, user_id, business_name, business_type, phone, city,
+    monthly_price_pkr, status, contact_name, contact_email, contact_phone,
+    website
+  ) values (
+    p_seller_id,
+    auth.uid(),
+    btrim(p_business_name),
+    case when p_business_type in ('salon', 'clinic', 'restaurant', 'gym', 'other')
+      then p_business_type else 'other' end,
+    coalesce(nullif(btrim(coalesce(p_contact_phone, '')), ''), '—'),
+    nullif(btrim(coalesce(p_city, '')), ''),
+    0,
+    'pending',
+    nullif(btrim(coalesce(p_contact_name, '')), ''),
+    lower(btrim(p_contact_email)),
+    nullif(btrim(coalesce(p_contact_phone, '')), ''),
+    nullif(btrim(coalesce(p_website, '')), '')
+  ) returning id into v_id;
+  return v_id;
+end;
+$$;
+revoke execute on function public.register_client(uuid, text, text, text, text, text, text, text) from public;
+grant execute on function public.register_client(uuid, text, text, text, text, text, text, text) to anon, authenticated;
+
+-- ---------- 4) Client-portal reads: paused with the seller ----------
+-- clients_self_read is deliberately NOT gated: the client must still
+-- resolve their own row so the portal can show the paused card
+-- instead of looking like a pending/unknown account.
+drop policy if exists agents_client_read on public.agents;
+create policy agents_client_read on public.agents
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists knowledge_client_read on public.agent_knowledge;
+create policy knowledge_client_read on public.agent_knowledge
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists sources_client_read on public.knowledge_sources;
+create policy sources_client_read on public.knowledge_sources
+  for select to authenticated
+  using (
+    public.seller_is_live(seller_id)
+    and agent_id in (select id from public.agents where client_id = public.my_client_id())
+  );
+
+drop policy if exists calls_client_read on public.calls;
+create policy calls_client_read on public.calls
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists chats_client_read on public.chats;
+create policy chats_client_read on public.chats
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists leads_client_read on public.leads;
+create policy leads_client_read on public.leads
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists subs_client_read on public.subscriptions;
+create policy subs_client_read on public.subscriptions
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists invoices_client_read on public.invoices;
+create policy invoices_client_read on public.invoices
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists usage_client_read on public.usage_events;
+create policy usage_client_read on public.usage_events
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists support_client_select on public.support_messages;
+create policy support_client_select on public.support_messages
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+drop policy if exists support_client_insert on public.support_messages;
+create policy support_client_insert on public.support_messages
+  for insert to authenticated
+  with check (
+    client_id = public.my_client_id()
+    and sender = 'client'
+    and public.seller_is_live(seller_id)
+  );
+
+drop policy if exists payment_links_client_read on public.payment_links;
+create policy payment_links_client_read on public.payment_links
+  for select to authenticated
+  using (client_id = public.my_client_id() and public.seller_is_live(seller_id));
+
+-- ---------- 5) Column guards (self-promotion) ----------
+-- Bypass rule shared by every guard below, in this order:
+--   1. current_user not in (anon, authenticated) = service role, SQL
+--      editor, or a SECURITY DEFINER RPC (increment_agent_*) — owner
+--      paths, always allowed. Checked first so anon RPC callers never
+--      evaluate is_platform_admin() (revoked from anon).
+--   2. platform admin (owner in the app) — always allowed.
+-- Everyone else (a seller/client token writing directly) is guarded.
+
+-- 5a) seller_branding: verified/connected are owner/server-set only.
+-- Coerce instead of raising: saveBranding always re-sends the loaded
+-- statuses, so a seller who edits their domain after verification
+-- must get a saved row back at 'pending', not a failed save.
+create or replace function public.guard_seller_branding_status()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    -- saveBranding is an upsert: on conflict the BEFORE INSERT trigger
+    -- fires first and its output becomes the UPDATE's NEW row. If the
+    -- row already exists, leave the statuses for the UPDATE guard to
+    -- judge against OLD — coercing here would silently un-verify a
+    -- legitimately verified domain on every branding save.
+    if exists (select 1 from public.seller_branding where seller_id = new.seller_id) then
+      return new;
+    end if;
+    if new.domain_status = 'verified' then
+      new.domain_status := 'pending';
+    end if;
+    if new.whatsapp_status = 'connected' then
+      new.whatsapp_status := case
+        when nullif(btrim(coalesce(new.whatsapp_number, '')), '') is not null
+          then 'pending' else 'not_connected' end;
+    end if;
+  else -- UPDATE
+    if new.domain_status = 'verified'
+       and (old.domain_status is distinct from 'verified'
+            or new.custom_domain is distinct from old.custom_domain) then
+      new.domain_status := 'pending';
+    end if;
+    if new.whatsapp_status = 'connected'
+       and (old.whatsapp_status is distinct from 'connected'
+            or new.whatsapp_number is distinct from old.whatsapp_number) then
+      new.whatsapp_status := case
+        when nullif(btrim(coalesce(new.whatsapp_number, '')), '') is not null
+          then 'pending' else 'not_connected' end;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists seller_branding_status_guard on public.seller_branding;
+create trigger seller_branding_status_guard
+  before insert or update on public.seller_branding
+  for each row execute function public.guard_seller_branding_status();
+
+-- 5b) agents: counters move only via the increment RPCs.
+-- Insert coerces to 0 (createAgent sends 0; a duplicated agent must
+-- not inherit the original's counts, and must not fail to create).
+-- Direct UPDATE of a counter raises: the only app write that sends
+-- calls_count is the pre-RPC fallback in incrementAgentCalls, which
+-- now fails honestly instead of silently inflating/deflating counts
+-- (the RPC exists since DELTA #3f, so the fallback is not the path).
+create or replace function public.guard_agent_counters()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.calls_count := 0;
+    new.chats_count := 0;
+  elsif new.calls_count is distinct from old.calls_count
+     or new.chats_count is distinct from old.chats_count then
+    raise exception 'agent counters are updated by the platform, not directly';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists agents_counter_guard on public.agents;
+create trigger agents_counter_guard
+  before insert or update on public.agents
+  for each row execute function public.guard_agent_counters();
+
+-- 5c) referrals: paid/commission/referred link are owner-set only.
+-- The owner's verify-payment insert is admin and bypasses; a seller
+-- insert (no current UI) lands as a plain signed_up record at 0.
+create or replace function public.guard_referral_promotion()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'signed_up';
+    new.commission_pkr := 0;
+    new.referred_seller_id := null;
+  elsif new.status is distinct from old.status
+     or new.commission_pkr is distinct from old.commission_pkr
+     or new.referred_seller_id is distinct from old.referred_seller_id then
+    raise exception 'referral status and commission are set by the platform owner';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists referrals_promotion_guard on public.referrals;
+create trigger referrals_promotion_guard
+  before insert or update on public.referrals
+  for each row execute function public.guard_referral_promotion();
+
+-- 5d) subscriptions: seller_platform rows are owner-managed.
+-- A seller may still manage their own client_agent rows (no current
+-- UI writes subscriptions at all), but the client must be theirs.
+create or replace function public.guard_subscription_platform()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.kind = 'seller_platform' then
+      raise exception 'platform subscriptions are managed by the platform owner';
+    end if;
+    return old;
+  end if;
+  if new.kind = 'seller_platform'
+     or (tg_op = 'UPDATE' and old.kind = 'seller_platform') then
+    raise exception 'platform subscriptions are managed by the platform owner';
+  end if;
+  if new.client_id is not null and not exists (
+    select 1 from public.clients
+     where id = new.client_id and seller_id = new.seller_id
+  ) then
+    raise exception 'subscription client does not belong to this seller';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists subscriptions_platform_guard on public.subscriptions;
+create trigger subscriptions_platform_guard
+  before insert or update or delete on public.subscriptions
+  for each row execute function public.guard_subscription_platform();
+
+-- ===== DELTA #15 (checkout integrity 2026-12-12, mirrored from delta15_checkout.sql) =====
+-- ============ DELTA #15 — checkout integrity + cross-tenant client guard ============
+-- Run AFTER delta14. Idempotent; safe to re-run. No data is deleted or
+-- rewritten: existing rows are untouched, only new inserts/updates are
+-- guarded. Until this is run the app keeps working exactly as before
+-- (client-sent amount), so there is no broken window — but the protections
+-- below only exist once it has run.
+--
+-- Gaps closed:
+--   1. payment_requests amount/discount/promo were client-trusted: the anon
+--      insert policy only checked status='pending', so a direct API insert
+--      could claim amount 1, a 100% discount, a made-up promo code, any
+--      referrer, or no receipt at all, and the owner would verify against
+--      those invented numbers. A BEFORE INSERT trigger now derives the
+--      amount server-side from platform_settings (same rule as the app:
+--      founding fee, else yearly fee, each only if a sane USD value
+--      1..5000, else the $249 seed) minus the real active promo percent.
+--   2. Duplicate pending requests: the same email could spam unlimited
+--      pending rows. The trigger serialises per email and rejects a second
+--      pending row; a partial unique index backs it up (creation is
+--      skipped with a notice if old duplicate pending rows already exist —
+--      the trigger still blocks new duplicates; reject the extras in the
+--      owner dashboard and re-run to get the index).
+--   3. A signed-in buyer could not check out at all: payment_requests and
+--      the receipt bucket only had anon insert policies, so an existing
+--      seller renewing while logged in was rejected by RLS. Authenticated
+--      insert is now allowed (the trigger still derives every amount).
+--   4. Cross-tenant client_id: agents/leads/bookings policies only check
+--      seller_id = me, so a seller could attach an agent/lead/booking to
+--      ANOTHER seller's client (that client's portal would then see the
+--      agent). A trigger enforces client belongs to seller, and for
+--      leads/bookings that agent (and booking lead) belong to the same
+--      seller+client. Public anon lead/booking inserts already matched
+--      the agent (delta14); this covers the authenticated path too.
+--   5. Receipt bucket capped at 10 MB server-side (the UI already says
+--      10 MB; direct API uploads were uncapped).
+
+-- ---------- 1+2) payment_requests insert guard ----------
+create or replace function public.guard_payment_request_insert()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_fee int;
+  v_pct int;
+  v_email text;
+begin
+  -- Service role / SQL editor / security-definer RPCs are owner paths.
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+
+  -- A public checkout insert is always a fresh pending request.
+  new.status := 'pending';
+  new.note := null;
+  new.whatsapp_notified_at := null;
+  new.name := trim(coalesce(new.name, ''));
+  v_email := lower(trim(coalesce(new.email, '')));
+  new.email := v_email;
+  new.phone := trim(coalesce(new.phone, ''));
+  if length(new.name) = 0
+     or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+     or length(regexp_replace(new.phone, '\D', '', 'g')) < 10 then
+    raise exception 'Please enter a valid name, email and phone number.';
+  end if;
+
+  -- One pending request per email (serialised so two simultaneous
+  -- submits cannot both pass the check).
+  perform pg_advisory_xact_lock(hashtext('payment_request:' || v_email));
+  if exists (
+    select 1 from public.payment_requests
+     where lower(email) = v_email and status = 'pending'
+  ) then
+    raise exception 'A payment request for this email is already pending verification. Please wait for approval, or message us on WhatsApp if you need to change it.'
+      using errcode = 'unique_violation';
+  end if;
+
+  -- The receipt must be a real uploaded file in the private bucket, and
+  -- one receipt file backs exactly one request (no reusing someone
+  -- else's receipt path).
+  if new.receipt_path is null or new.receipt_path not like 'receipts/%' then
+    raise exception 'A payment receipt upload is required.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('payment_receipt:' || new.receipt_path));
+  if not exists (
+    select 1 from storage.objects o
+     where o.bucket_id = 'payment-proofs' and o.name = new.receipt_path
+  ) then
+    raise exception 'A payment receipt upload is required.';
+  end if;
+  if exists (
+    select 1 from public.payment_requests where receipt_path = new.receipt_path
+  ) then
+    raise exception 'This receipt has already been submitted. Please upload the receipt for this payment.';
+  end if;
+
+  -- Referrer must be a real, active seller and not the buyer themselves;
+  -- a bad ref never blocks checkout, it is simply dropped.
+  if new.referrer_seller_id is not null and not exists (
+    select 1 from public.sellers s
+     where s.id = new.referrer_seller_id
+       and s.status = 'active'
+       and lower(s.email) <> v_email
+  ) then
+    new.referrer_seller_id := null;
+  end if;
+
+  -- Amount is derived here, never trusted from the client. Fee rule
+  -- mirrors effectiveYearlyFee in the app (USD only, $249 seed).
+  select case
+           when founding_fee_pkr between 1 and 5000 then founding_fee_pkr
+           when yearly_fee_pkr between 1 and 5000 then yearly_fee_pkr
+           else 249
+         end
+    into v_fee
+    from public.platform_settings where id = 1;
+  v_fee := coalesce(v_fee, 249);
+
+  if new.promo_code is not null and trim(new.promo_code) <> '' then
+    select percent_off into v_pct
+      from public.promo_codes
+     where upper(code) = upper(trim(new.promo_code)) and active = true;
+    if v_pct is null then
+      raise exception 'This promo code is not valid.';
+    end if;
+    new.promo_code := upper(trim(new.promo_code));
+    new.discount_percent := v_pct;
+  else
+    new.promo_code := null;
+    new.discount_percent := null;
+    v_pct := 0;
+  end if;
+  new.amount_pkr := round(v_fee * (100 - coalesce(v_pct, 0)) / 100.0)::int;
+  return new;
+end;
+$$;
+drop trigger if exists payment_requests_insert_guard on public.payment_requests;
+create trigger payment_requests_insert_guard
+  before insert on public.payment_requests
+  for each row execute function public.guard_payment_request_insert();
+
+-- Backstop for the one-pending-per-email rule. If old duplicate pending
+-- rows already exist the index cannot be built yet: say so instead of
+-- failing the whole delta (the trigger above still blocks new dupes).
+do $$
+begin
+  create unique index if not exists payment_requests_one_pending_per_email
+    on public.payment_requests (lower(email))
+    where status = 'pending';
+exception when unique_violation then
+  raise notice 'payment_requests_one_pending_per_email not created: duplicate pending rows already exist. Reject the extras in the owner dashboard, then re-run delta15.';
+end;
+$$;
+
+-- ---------- 3) signed-in buyers can check out too ----------
+drop policy if exists payment_requests_auth_insert on public.payment_requests;
+create policy payment_requests_auth_insert on public.payment_requests
+  for insert to authenticated
+  with check (status = 'pending');
+
+drop policy if exists payment_proofs_auth_insert on storage.objects;
+create policy payment_proofs_auth_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'payment-proofs');
+
+-- ---------- 5) receipt size cap matches the UI promise ----------
+update storage.buckets
+   set file_size_limit = 10485760
+ where id = 'payment-proofs';
+
+-- ---------- 4) cross-tenant client ownership (agents/leads/bookings) ----------
+-- Invariant for everyone, admin included: the client must belong to the
+-- row's seller; a lead/booking agent (and a booking's lead) must belong
+-- to that same seller+client. Legacy mismatched rows, if any, are not
+-- rewritten — but updating one will fail until it is pointed at the
+-- right client, which is the honest signal.
+create or replace function public.guard_client_ownership()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.clients c
+     where c.id = new.client_id and c.seller_id = new.seller_id
+  ) then
+    raise exception 'client does not belong to this seller';
+  end if;
+  if tg_table_name in ('leads', 'bookings') then
+    if new.agent_id is not null and not exists (
+      select 1 from public.agents a
+       where a.id = new.agent_id
+         and a.seller_id = new.seller_id
+         and a.client_id = new.client_id
+    ) then
+      raise exception 'agent does not belong to this seller and client';
+    end if;
+  end if;
+  if tg_table_name = 'bookings' then
+    if new.lead_id is not null and not exists (
+      select 1 from public.leads l
+       where l.id = new.lead_id
+         and l.seller_id = new.seller_id
+         and l.client_id = new.client_id
+    ) then
+      raise exception 'lead does not belong to this seller and client';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists agents_client_ownership_guard on public.agents;
+create trigger agents_client_ownership_guard
+  before insert or update on public.agents
+  for each row execute function public.guard_client_ownership();
+drop trigger if exists leads_client_ownership_guard on public.leads;
+create trigger leads_client_ownership_guard
+  before insert or update on public.leads
+  for each row execute function public.guard_client_ownership();
+drop trigger if exists bookings_client_ownership_guard on public.bookings;
+create trigger bookings_client_ownership_guard
+  before insert or update on public.bookings
+  for each row execute function public.guard_client_ownership();
+
+-- ===== DELTA #16 (overnight wave 4): chat transcript persistence =====
+-- ============ DELTA #16 — chat transcript persistence (overnight wave 4) ============
+-- WHERE TO RUN: Supabase dashboard -> project "AW white label hub"
+-- -> SQL Editor -> paste this whole file -> Run. Run it in that project
+-- only, AFTER delta15 (it relies on delta14's seller_is_live /
+-- my_seller_id helpers). Do NOT run from the app, and do not run it in
+-- any other project.
+--
+-- GAP CLOSED: public.chats has existed since the base schema (seller /
+-- client / agent / messages jsonb, seller-all + client-read RLS) but
+-- nothing ever wrote or read it. Real-mode chat transcripts lived only
+-- in browser memory, so the Conversations tab and the client portal
+-- lost every transcript on reload, and public widget / embed chats
+-- were never saved for the seller or client at all.
+--
+-- WHAT IT DOES:
+--   1. public.insert_public_chat(p_agent_id, p_session_id, p_messages):
+--      upserts ONE chat session row. The visitor's browser generates
+--      the session id once per chat session and re-sends the growing
+--      transcript after each message; the row is updated in place, so
+--      a session is one row, not one row per message.
+--      Security: SECURITY DEFINER (anon visitors cannot write the
+--      chats table directly under RLS). seller_id / client_id are
+--      derived from the agent row server-side — caller-supplied
+--      seller/client values are never accepted (the function does not
+--      even take them). The agent must be ACTIVE and its seller live
+--      (delta14 seller_is_live), OR the caller must be the owning
+--      seller (my_seller_id) — that second branch is the seller
+--      testing their own draft/paused agent in the widget demo; an
+--      anonymous caller can never satisfy it because my_seller_id()
+--      is null without a seller login.
+--      Caps (mirrored in src/lib/chatPersist.ts so honest chats are
+--      never rejected): at most 100 messages, each text 1..2000
+--      chars, whole payload at most 65536 bytes, roles only
+--      'user' / 'agent', at least one user message (a greeting-only
+--      open is not a conversation and stores nothing). Each message
+--      is rebuilt as {role, text, at} only — extra keys a caller
+--      sends are stripped, so nothing beyond what the chat itself
+--      collects can be smuggled into the row.
+--      Conflict guard: an update only applies when the existing row
+--      belongs to the same agent AND the new transcript is at least
+--      as long as the stored one, so a guessed session id cannot
+--      overwrite another agent's session and an out-of-order save
+--      cannot shrink a transcript. Returns true when a row was
+--      written, false otherwise (unknown/paused agent, invalid
+--      payload, conflict guard) — never raises for those, so the
+--      chat UI is never broken by a failed save.
+--      Honest limit (same as increment_agent_chats / insert_public_call):
+--      anyone who knows an active agent's id can submit a fabricated
+--      transcript for it. No data is exposed; the worst case is a
+--      junk conversation in that seller's list, bounded by the caps.
+--   2. Read indexes for the seller Conversations load (latest 50
+--      sessions) and the client-portal load.
+--
+-- IDEMPOTENT: safe to re-run. create-or-replace function, repeatable
+-- grant/revoke, indexes created only if missing. Deletes no data and
+-- rewrites no existing rows.
+--
+-- NOTE: this file is the delta to run live. The coordinator mirrors it
+-- into schema.sql separately. Until it has run, the app's chat save
+-- fails best-effort (the RPC does not exist; the error is logged, the
+-- chat itself works, and nothing on screen claims the transcript was
+-- saved). Loading already works before this delta — the chats table
+-- and its read policies predate it — it simply finds no rows yet.
+
+-- ---------- 1) Chat session upsert (public widget/embed + owner demo) ----------
+create or replace function public.insert_public_chat(
+  p_agent_id uuid,
+  p_session_id uuid,
+  p_messages jsonb
+)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_seller_id uuid;
+  v_client_id uuid;
+  v_clean jsonb;
+  v_written int;
+begin
+  if p_agent_id is null or p_session_id is null then
+    return false;
+  end if;
+  if p_messages is null
+     or jsonb_typeof(p_messages) <> 'array'
+     or jsonb_array_length(p_messages) < 1
+     or jsonb_array_length(p_messages) > 100
+     or octet_length(p_messages::text) > 65536 then
+    return false;
+  end if;
+
+  -- Validate + rebuild: only {role, text, at} survives, roles are
+  -- user/agent only, text is capped, and at least one user message
+  -- must be present.
+  select jsonb_agg(
+           jsonb_build_object(
+             'role', elem ->> 'role',
+             'text', elem ->> 'text',
+             'at', coalesce(nullif(left(elem ->> 'at', 40), ''), '')
+           )
+           order by ord
+         )
+    into v_clean
+    from jsonb_array_elements(p_messages) with ordinality as t(elem, ord)
+   where jsonb_typeof(elem) = 'object'
+     and elem ->> 'role' in ('user', 'agent')
+     and jsonb_typeof(elem -> 'text') = 'string'
+     and char_length(elem ->> 'text') between 1 and 2000;
+
+  if v_clean is null
+     or jsonb_array_length(v_clean) <> jsonb_array_length(p_messages)
+     or not exists (
+       select 1 from jsonb_array_elements(v_clean) as e
+        where e ->> 'role' = 'user'
+     ) then
+    return false;
+  end if;
+
+  -- Derive ownership from the agent row; never trust the caller.
+  select seller_id, client_id into v_seller_id, v_client_id
+    from public.agents
+   where id = p_agent_id
+     and (
+       (status = 'active' and public.seller_is_live(seller_id))
+       or seller_id = public.my_seller_id()
+     );
+  if v_seller_id is null then
+    return false;
+  end if;
+
+  insert into public.chats (id, seller_id, client_id, agent_id, messages)
+  values (p_session_id, v_seller_id, v_client_id, p_agent_id, v_clean)
+  on conflict (id) do update
+     set messages = excluded.messages
+   where public.chats.agent_id = excluded.agent_id
+     and jsonb_array_length(excluded.messages)
+         >= jsonb_array_length(public.chats.messages);
+
+  get diagnostics v_written = row_count;
+  return v_written > 0;
+end;
+$$;
+revoke execute on function public.insert_public_chat(uuid, uuid, jsonb) from public;
+grant execute on function public.insert_public_chat(uuid, uuid, jsonb) to anon, authenticated;
+
+-- ---------- 2) Read indexes (Conversations + portal loads) ----------
+create index if not exists chats_seller_created_idx
+  on public.chats (seller_id, created_at desc);
+create index if not exists chats_client_created_idx
+  on public.chats (client_id, created_at desc);
+
+-- ===== DELTA #16b (overnight wave 4): cross-tenant consistency guards =====
+-- ============ DELTA #16b — cross-tenant consistency guards (wave 4) ============
+-- Run AFTER delta15. Idempotent; safe to re-run. No data is deleted or
+-- rewritten and no existing row is updated: only new inserts/updates are
+-- guarded. (Parent: renumber as needed and mirror into schema.sql; this
+-- file deliberately does not edit schema.sql.)
+--
+-- Gap: delta15 added guard_client_ownership for agents/leads/bookings,
+-- but the same hole stayed open everywhere else. Seller RLS policies
+-- only check seller_id = me (client policies only client_id = me), so a
+-- signed-in seller could attach a call / chat / payment link / invoice /
+-- support message / usage event / phone number / knowledge source to
+-- ANOTHER seller's client or agent with a direct API write — and that
+-- client's portal (which reads by client_id) would then show the row.
+-- A client could likewise file a support message under a foreign
+-- seller_id. This delta closes the pattern for every remaining table
+-- that carries seller_id plus client_id and/or agent_id:
+--
+--   calls, chats, payment_links, invoices, support_messages,
+--   usage_events, phone_numbers, phone_setup_requests, prospects
+--   (test_agent_id), knowledge_sources, agent_knowledge.
+--
+-- Invariant (same convention as delta15's guard_client_ownership —
+-- it holds for everyone, platform admin and service role included;
+-- there is deliberately no current_user bypass, because a consistent
+-- row is the only legit owner/server write anyway):
+--   * client_id set  -> that client belongs to the row's seller_id
+--     (a client with a NULL seller_id is an orphan and is rejected).
+--   * agent_id set   -> that agent belongs to the row's seller_id,
+--     and to the row's client_id when both are set.
+--   * invoices.link_id set -> that payment link belongs to the same
+--     seller, and to the same client when both sides name one.
+-- NULLs the app legitimately writes stay legal (verified against the
+-- insert sites): payment_links.client_id and invoices.client_id may be
+-- NULL (createPaymentLink/createInvoice send clientId || null),
+-- calls/chats/usage_events/phone_numbers/phone_setup_requests
+-- agent_id may be NULL, usage_events/phone_numbers/
+-- phone_setup_requests client_id may be NULL, prospects.test_agent_id
+-- may be NULL, and a payment_links/invoices row with both ids NULL
+-- (legacy platform row) is left alone.
+--
+-- SECURITY DEFINER RPC compatibility (triggers fire inside RPCs too):
+--   * insert_public_call derives seller_id from the agent and requires
+--     agent.client_id = p_client_id, so its row passes by construction.
+--   * confirm_payment_link only flips status/reference/paid_at on the
+--     existing link; a consistent link passes unchanged.
+--   * A chat RPC that derives seller/client from the agent likewise
+--     passes by construction; the chats trigger is defence in depth.
+--   * Edge Functions (service role): telephony call rows come from the
+--     phone_numbers row + its agent, WhatsApp chat rows from the
+--     seller's branding + a client resolved inside that seller + that
+--     client's agent — consistent rows pass. A legacy mismatched
+--     phone_numbers row would now fail its call-row write (best-effort
+--     in that function; the call itself is unaffected) until the
+--     number row is pointed at the right client/agent.
+-- Legacy mismatched rows are not rewritten, but updating one fails
+-- until it is consistent — fix seller_id/client_id/agent_id together
+-- in ONE update (the guard judges the new row as a whole), exactly
+-- like delta15. That failure is the honest signal, not a silent pass.
+--
+-- Deliberately skipped, with reason:
+--   * agents/leads/bookings — already guarded by delta15.
+--   * subscriptions — delta14's guard already requires the client to
+--     belong to the seller (and blocks seller_platform self-writes).
+--   * webhooks, seller_branding, seller_secrets — seller_id only, no
+--     client/agent reference to mismatch.
+--   * referrals — seller-to-seller, no client/agent; delta14 guard
+--     already owns status/commission/referred_seller_id.
+--   * payment_requests, platform_leads, promo_codes, platform_* —
+--     no tenant ids.
+--   * webhook_events, owner_audit_log — service/admin only, no
+--     seller/client/agent columns to cross.
+--   * clients — seller_id is the tenant root itself (FK + RLS).
+--
+-- Promo enumeration (validate_promo): the RPC is an anon oracle by
+-- design — public checkout must price a code before payment — so a
+-- guessed active code reveals its percent. What pure SQL can safely
+-- do is done below: uniform NULL for unknown / inactive / empty /
+-- oversized input (no distinction to learn from), exact match only,
+-- same int-or-null shape the app already consumes. What SQL cannot
+-- honestly do is rate-limit: there is no trustworthy caller identity
+-- inside the function (forwarded-for headers are spoofable and a
+-- limiter table keyed by code would let an attacker lock out the
+-- real promo, while one keyed by header invites unbounded junk rows
+-- and write amplification on every checkout check; pg_sleep would
+-- just hold pool connections). A minimum-length rule was also NOT
+-- added: the owner may legitimately run a short code, and blocking
+-- it in validate_promo while delta15's checkout guard still accepts
+-- it would be theatre that breaks the UI. Real mitigation: owner
+-- uses long, unguessable codes, and any future rate limit belongs
+-- at the Edge Function / gateway layer in front of this RPC.
+
+-- ---------- 1) Tenant consistency guard ----------
+-- One sibling of delta15's guard_client_ownership (that function is
+-- left untouched: it assumes client_id NOT NULL, which is false for
+-- payment_links/invoices/usage_events/phone_numbers). Fields are read
+-- via to_jsonb(new) so one function serves tables with different
+-- column sets (prospects.test_agent_id, invoices.link_id which older
+-- databases may not have yet) without referencing a missing column.
+create or replace function public.guard_tenant_consistency()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+declare
+  j jsonb := to_jsonb(new);
+  v_seller uuid := nullif(j ->> 'seller_id', '')::uuid;
+  v_client uuid := nullif(j ->> 'client_id', '')::uuid;
+  v_agent uuid := coalesce(
+    nullif(j ->> 'agent_id', ''),
+    nullif(j ->> 'test_agent_id', '')
+  )::uuid;
+  v_link uuid := nullif(j ->> 'link_id', '')::uuid;
+begin
+  if v_client is not null and not exists (
+    select 1 from public.clients c
+     where c.id = v_client and c.seller_id = v_seller
+  ) then
+    raise exception 'client does not belong to this seller';
+  end if;
+  if v_agent is not null and not exists (
+    select 1 from public.agents a
+     where a.id = v_agent
+       and a.seller_id = v_seller
+       and (v_client is null or a.client_id = v_client)
+  ) then
+    raise exception 'agent does not belong to this seller and client';
+  end if;
+  -- Only invoices carries link_id; on every other table v_link is
+  -- NULL and this branch never runs.
+  if v_link is not null and not exists (
+    select 1 from public.payment_links l
+     where l.id = v_link
+       and l.seller_id = v_seller
+       and (l.client_id is null or v_client is null
+            or l.client_id = v_client)
+  ) then
+    raise exception 'payment link does not belong to this seller and client';
+  end if;
+  return new;
+end;
+$$;
+
+-- Attach to every remaining tenant table. A table that does not exist
+-- yet (its delta has not run on this database) is skipped with a
+-- notice instead of failing the whole file half-applied; re-run this
+-- delta after that table's delta to pick its guard up.
+do $$
+declare
+  t text;
+begin
+  foreach t in array array[
+    'calls', 'chats', 'payment_links', 'invoices', 'support_messages',
+    'usage_events', 'phone_numbers', 'phone_setup_requests',
+    'prospects', 'knowledge_sources', 'agent_knowledge'
+  ] loop
+    if to_regclass('public.' || t) is null then
+      raise notice 'guard_tenant_consistency: table public.% does not exist yet, trigger skipped — re-run delta16b after its delta.', t;
+      continue;
+    end if;
+    execute format(
+      'drop trigger if exists %I on public.%I', t || '_tenant_guard', t);
+    execute format(
+      'create trigger %I before insert or update on public.%I '
+      'for each row execute function public.guard_tenant_consistency()',
+      t || '_tenant_guard', t);
+  end loop;
+end;
+$$;
+
+-- ---------- 2) validate_promo: uniform answer, bounded input ----------
+-- Same contract as before (percent_off int, or NULL) so the checkout
+-- UI is untouched; unknown, inactive, empty and oversized codes are
+-- indistinguishable, and matching stays exact (no prefix/LIKE leak).
+create or replace function public.validate_promo(p_code text)
+returns int
+language sql stable security definer set search_path = public
+as $$
+  select percent_off from public.promo_codes
+   where active = true
+     and length(trim(coalesce(p_code, ''))) between 1 and 128
+     and upper(code) = upper(trim(p_code))
+   limit 1;
+$$;
+revoke execute on function public.validate_promo(text) from public;
+grant execute on function public.validate_promo(text) to anon, authenticated;
+
+-- Case-variant duplicates ('SAVE10' vs 'save10' at different percents)
+-- make both validate_promo and delta15's checkout guard pick an
+-- arbitrary row. Forbid them going forward; if such a pair already
+-- exists the index cannot build yet — say so instead of failing the
+-- delta (deactivate/delete one in the owner dashboard, then re-run).
+do $$
+begin
+  create unique index if not exists promo_codes_upper_code_unique
+    on public.promo_codes (upper(code));
+exception when unique_violation then
+  raise notice 'promo_codes_upper_code_unique not created: case-variant duplicate promo codes already exist. Remove one in the owner dashboard, then re-run delta16b.';
+end;
+$$;
+
+-- ===== mirrored from supabase/delta17_bookings.sql =====
+-- ============ DELTA #17 — structured booking datetime (wave 6) ============
+-- Run AFTER delta16b_cross_tenant.sql. Idempotent; safe to re-run.
+-- (Parent: mirror into schema.sql; this file deliberately does not
+-- edit schema.sql.)
+--
+-- Gap: bookings stored only the visitor's free-text appointment
+-- ("tomorrow at 4 pm"). The Calendar tab sorted that text
+-- alphabetically and could only offer .ics / Google Calendar export
+-- when the text happened to carry an explicit year — a relative
+-- phrase cannot be re-read later, because "tomorrow" meant tomorrow
+-- on the day it was said.
+--
+-- Fix: two nullable columns. At collection time the app parses the
+-- visitor's words deterministically (lib/bookings
+-- parseAppointmentDateTime: relative today/tomorrow/weekday, explicit
+-- month-name and unambiguous numeric dates, one unambiguous clock
+-- time, read in the agent's timezone) and stores the start instant
+-- plus the timezone it was read in. Ambiguous words ("tomorrow
+-- evening", "04/05/2026") store NULLs and keep the free text exactly
+-- as said — never a guessed instant.
+--
+-- Legacy rows are deliberately NOT backfilled: their relative phrases
+-- referred to the day they were collected, and free text cannot be
+-- parsed reliably in SQL. They keep appointment_at NULL and the
+-- Calendar shows their words honestly (explicit-year legacy text can
+-- still be exported, read in the agent's timezone).
+--
+-- Security: no policy changes. Row-level policies already cover the
+-- new columns — bookings_own (seller/admin), bookings_public_insert
+-- (anon, active agent of that seller+client, delta14 seller_is_live
+-- gate), and the delta15 guard_client_ownership trigger all judge
+-- the row as a whole, new columns included. An anon visitor could
+-- already write arbitrary appointment text for an active agent; the
+-- structured columns add no new reach, and the checks below bound
+-- them to sane values. No data is deleted or rewritten.
+
+alter table public.bookings
+  add column if not exists appointment_at timestamptz;
+alter table public.bookings
+  add column if not exists appointment_timezone text;
+
+comment on column public.bookings.appointment_at is
+  'Structured appointment start instant (UTC), parsed at collection time from the visitor''s words. NULL = no unambiguous date/time was given; see appointment free text.';
+comment on column public.bookings.appointment_timezone is
+  'IANA timezone the visitor''s date/time was read in (the agent''s timezone). Set exactly when appointment_at is set.';
+
+-- Constraints (added once; re-runs skip existing ones). Existing rows
+-- have NULLs in both columns, so they satisfy every check.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'bookings_appointment_pair_check'
+      and conrelid = 'public.bookings'::regclass
+  ) then
+    alter table public.bookings
+      add constraint bookings_appointment_pair_check
+      check ((appointment_at is null) = (appointment_timezone is null));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'bookings_appointment_timezone_check'
+      and conrelid = 'public.bookings'::regclass
+  ) then
+    alter table public.bookings
+      add constraint bookings_appointment_timezone_check
+      check (
+        appointment_timezone is null
+        or appointment_timezone ~ '^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$'
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'bookings_appointment_at_range_check'
+      and conrelid = 'public.bookings'::regclass
+  ) then
+    alter table public.bookings
+      add constraint bookings_appointment_at_range_check
+      check (
+        appointment_at is null
+        or (appointment_at >= '2000-01-01'::timestamptz
+            and appointment_at < '2100-01-01'::timestamptz)
+      );
+  end if;
+end $$;
+
+-- Calendar reads: a seller's bookings by real appointment instant.
+create index if not exists bookings_seller_appointment_at_idx
+  on public.bookings (seller_id, appointment_at)
+  where appointment_at is not null;
+
+-- ===== mirrored from supabase/delta17b_seller_brand.sql =====
+-- ============ DELTA #17b (Wave 6: per-seller white-label brand) ============
+-- Gap: sellers set branding (name / logo / accent in seller_branding),
+-- but every client-facing surface still showed the platform brand —
+-- the client signup link (#/join/<sellerId>), the client portal and
+-- its sign-in (#/portal/<clientId>), the public pay page
+-- (#/pay/<token>), the public test link and the embed chat. The
+-- branding table is seller-own-only under RLS (branding_own) and anon
+-- has no grant on it, so a signed-out client could never read the
+-- brand of the seller whose link they opened.
+--
+-- Fix: ONE narrow SECURITY DEFINER read, get_seller_brand, callable by
+-- anon + authenticated. It resolves the seller from exactly one of
+-- (seller id, client id, payment-link token) — the identifier the
+-- surface's own URL already carries — and returns ONLY the public
+-- brand fields: brand name, logo URL, accent colour, plus the
+-- seller's display name. No email, no payment details, no domain /
+-- WhatsApp / calendar fields, no keys. A seller who is suspended,
+-- expired or unknown returns NO row (the UI then shows the honest
+-- platform fallback), reusing delta14's seller_is_live so "live"
+-- means exactly the same thing everywhere.
+--
+-- Writes are untouched: branding stays seller-editable only through
+-- the existing branding_own policy and the delta14 status guard
+-- (verified/connected remain owner/server-set). This delta adds no
+-- table, no column and no policy.
+--
+-- Idempotent (create or replace + revoke/grant). Run AFTER delta14
+-- (needs public.seller_is_live) — in the normal sequence that means
+-- after delta16b, alongside the other wave-6 deltas. Until it runs,
+-- the UI's brand lookup fails soft and every surface keeps showing
+-- the platform brand exactly as before; nothing breaks.
+
+create or replace function public.get_seller_brand(
+  p_seller_id uuid default null,
+  p_client_id uuid default null,
+  p_pay_token text default null
+)
+returns table (
+  brand_name text,
+  logo_url text,
+  accent_color text,
+  seller_name text
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with resolved as (
+    select case
+      when p_seller_id is not null then p_seller_id
+      when p_client_id is not null then
+        (select c.seller_id from public.clients c where c.id = p_client_id)
+      when nullif(btrim(coalesce(p_pay_token, '')), '') is not null then
+        (select l.seller_id from public.payment_links l
+          where l.token = btrim(p_pay_token))
+    end as seller_id,
+    -- Exactly one identifier: zero or several is a caller bug, and
+    -- guessing which seller was meant could brand a surface with the
+    -- wrong seller. No row is the safe answer.
+    (
+      (p_seller_id is not null)::int
+      + (p_client_id is not null)::int
+      + (nullif(btrim(coalesce(p_pay_token, '')), '') is not null)::int
+    ) as id_count
+  )
+  select
+    nullif(btrim(coalesce(b.brand_name, '')), ''),
+    -- A logo is rendered as <img src> on public pages. Cap the size
+    -- here so a huge data URL is never shipped to every visitor; the
+    -- UI additionally allow-lists the URL scheme before rendering.
+    case when b.logo_url is not null and length(b.logo_url) <= 2000000
+         then b.logo_url end,
+    -- Only the three monochrome shades the dashboard offers; the
+    -- legacy column default (#1d6fe0) and anything else read as the
+    -- default shade, same rule as the seller dashboard itself.
+    case when lower(coalesce(b.accent_color, '')) in ('#111111', '#3f3f46', '#6b7280')
+         then lower(b.accent_color) else '#111111' end,
+    nullif(btrim(coalesce(s.name, '')), '')
+  from resolved r
+  join public.sellers s on s.id = r.seller_id
+  left join public.seller_branding b on b.seller_id = s.id
+  where r.id_count = 1
+    and public.seller_is_live(s.id);
+$$;
+
+revoke execute on function public.get_seller_brand(uuid, uuid, text) from public;
+grant execute on function public.get_seller_brand(uuid, uuid, text) to anon, authenticated;
+
+-- ===== mirrored from supabase/delta17c_domain.sql =====
+-- DELTA 17c — server-side custom-domain verification (Wave 6).
+-- Run AFTER delta14_hardening.sql (the seller_branding status guard it
+-- installs is what keeps client-written 'verified' at 'pending'; the
+-- domain-verify Edge Function writes 'verified' with the service role,
+-- which that guard lets through). Idempotent: running it twice changes
+-- nothing the second time and deletes no data.
+--
+-- What this adds:
+--   seller_branding.domain_last_checked_at — when the domain-verify
+--   function last ran a DNS check for this seller. The function enforces
+--   a minimum interval between checks from this timestamp, so the guard
+--   survives Edge Function cold starts (its in-memory IP limit alone is
+--   per-isolate and best-effort).
+--
+-- The function also works before this delta runs — it retries its
+-- select/update without the column — but then only the in-memory limit
+-- applies. Run this delta, then deploy domain-verify (JWT ON).
+-- No other secrets are needed: SUPABASE_URL / SUPABASE_ANON_KEY /
+-- SUPABASE_SERVICE_ROLE_KEY are auto-injected by Supabase.
+
+-- Columns the function relies on (no-op if delta #7 / delta14 ran).
+alter table public.seller_branding
+  add column if not exists custom_domain text;
+alter table public.seller_branding
+  add column if not exists domain_status text not null default 'pending';
+alter table public.seller_branding
+  add column if not exists domain_last_checked_at timestamptz;
+
+comment on column public.seller_branding.domain_last_checked_at is
+  'Last server-side DNS verification attempt (domain-verify Edge Function). Server-written only; drives the minimum interval between checks.';
+
+-- The timestamp is a rate-limit input, so a seller must not be able to
+-- clear/backdate it to check faster, or fake it. Same bypass rule as
+-- the delta14 guards: service role / SQL editor / SECURITY DEFINER
+-- (current_user not anon/authenticated) and platform admin pass;
+-- everyone else gets the previous value coerced back (never an error,
+-- so a normal branding save — which does not send this column — is
+-- unaffected either way).
+create or replace function public.guard_domain_last_checked()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    -- saveBranding is an upsert: if the row already exists, leave the
+    -- value for the UPDATE guard to judge against OLD (same reasoning
+    -- as guard_seller_branding_status in delta14).
+    if exists (select 1 from public.seller_branding where seller_id = new.seller_id) then
+      return new;
+    end if;
+    new.domain_last_checked_at := null;
+  else -- UPDATE
+    new.domain_last_checked_at := old.domain_last_checked_at;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists seller_branding_domain_checked_guard on public.seller_branding;
+create trigger seller_branding_domain_checked_guard
+  before insert or update on public.seller_branding
+  for each row execute function public.guard_domain_last_checked();
+
+-- ===== mirrored from supabase/delta18_announcements.sql =====
+-- DELTA 18 — owner announcement to all sellers (Wave 7, Owner A-Z item 9).
+-- Run AFTER delta17c_domain.sql (and after DELTA #9, which created
+-- owner_audit_log — the audit CHECK extension below is skipped safely if
+-- that table does not exist yet, but announcements then have no audit
+-- record until DELTA #9 + this delta have both run). Idempotent: running
+-- it twice changes nothing the second time and deletes no data.
+--
+-- What this adds:
+--   announcements — one in-app message from the platform owner to every
+--   seller (fee change, maintenance, ...). Sellers see active,
+--   unexpired rows as a banner in their dashboard. In-app only: nothing
+--   here sends email or WhatsApp (that is Phase 2 provider work).
+--
+-- Security:
+-- * Platform admins (public.is_platform_admin(), same check as every
+--   other owner table) have full access: compose, list all (including
+--   inactive/expired — the record of what was sent), deactivate.
+-- * Any signed-in user may SELECT only rows that are active and not
+--   expired. No insert/update/delete policy exists for non-admins.
+-- * anon has NO access at all (revoked, no policy).
+-- * Title/body length CHECKs mirror the app validation, so a direct API
+--   write cannot store an empty or oversized announcement either.
+-- * owner_audit_log gains 'announcement_create' / 'announcement_change'
+--   actions and the 'announcement' target type, so composing or
+--   (de)activating an announcement leaves the same audit record as
+--   every other owner action (log_owner_action RPC, DELTA #9).
+
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  title text not null check (char_length(btrim(title)) between 1 and 120),
+  body text not null check (char_length(btrim(body)) between 1 and 2000),
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz check (expires_at is null or expires_at > created_at),
+  created_by uuid
+);
+
+create index if not exists announcements_created_at_idx
+  on public.announcements (created_at desc);
+
+alter table public.announcements enable row level security;
+
+-- Grants (RLS still decides row by row): signed-in users only, anon none.
+revoke all on public.announcements from anon;
+revoke all on public.announcements from authenticated;
+grant select, insert, update, delete on public.announcements to authenticated;
+
+-- Owner: full access (compose, see the full sent record, deactivate).
+drop policy if exists announcements_admin_all on public.announcements;
+create policy announcements_admin_all on public.announcements
+  for all to authenticated
+  using (public.is_platform_admin())
+  with check (public.is_platform_admin());
+
+-- Sellers (any signed-in user): read only what is live right now.
+drop policy if exists announcements_authenticated_read on public.announcements;
+create policy announcements_authenticated_read on public.announcements
+  for select to authenticated
+  using (active and (expires_at is null or expires_at > now()));
+
+-- Audit log: allow the announcement actions + target type. The CHECK
+-- constraints were created inline in DELTA #9, so they carry the default
+-- names owner_audit_log_action_check / owner_audit_log_target_type_check.
+-- Drop-and-re-add with the full old list plus the new values; existing
+-- rows all satisfy the wider list, and re-running is a no-op in effect.
+do $$
+begin
+  if to_regclass('public.owner_audit_log') is not null then
+    alter table public.owner_audit_log
+      drop constraint if exists owner_audit_log_action_check;
+    alter table public.owner_audit_log
+      add constraint owner_audit_log_action_check check (action in (
+        'verify_payment', 'reject_payment', 'seller_added', 'suspend_seller', 'activate_seller',
+        'renew_seller', 'fee_change', 'promo_change', 'promo_create', 'promo_delete',
+        'announcement_create', 'announcement_change'
+      ));
+    alter table public.owner_audit_log
+      drop constraint if exists owner_audit_log_target_type_check;
+    alter table public.owner_audit_log
+      add constraint owner_audit_log_target_type_check check (target_type in (
+        'seller', 'payment_request', 'promo', 'settings', 'announcement'
+      ));
+  end if;
+end $$;

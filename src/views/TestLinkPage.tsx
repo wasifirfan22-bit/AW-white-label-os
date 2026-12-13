@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import TestCall from './TestCall';
-import type { Agent, CallDoneResult, Client, KnowledgeSource } from '../lib/types';
+import type { Agent, Brand, CallDoneResult, Client, KnowledgeSource } from '../lib/types';
 import { isRealMode } from '../lib/supabase';
+import SellerBrandMark from '../components/SellerBrandMark';
+import { brandFromLocalBrand } from '../lib/sellerBrand';
 import { incrementAgentCalls, insertPublicBooking, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
-import { appointmentFromCollected } from '../lib/bookings';
+import { appointmentFromCollected, parseAppointmentDateTime } from '../lib/bookings';
 
 interface Props {
   agentId: string;
@@ -11,6 +13,9 @@ interface Props {
   client: Client | undefined;
   sources: KnowledgeSource[];
   accent: string;
+  /** Demo mode: the seller's own in-browser brand (real mode resolves
+   *  it from the agent's seller, DELTA #17b). */
+  demoBrand?: Brand;
   onCallDone: (result: CallDoneResult) => void;
   onHome: () => void;
 }
@@ -19,7 +24,7 @@ interface Props {
 // Real mode: the agent is loaded from Supabase (active agents are publicly
 // readable for test links) and test leads are saved to public.leads.
 // Demo mode: the agent is resolved from this browser's local store.
-export default function TestLinkPage({ agentId, agent, client, sources, accent, onCallDone, onHome }: Props) {
+export default function TestLinkPage({ agentId, agent, client, sources, accent, demoBrand, onCallDone, onHome }: Props) {
   const [calling, setCalling] = useState(false);
   const [bundle, setBundle] = useState<PublicAgentBundle | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
@@ -45,6 +50,10 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   const realAgent = isRealMode ? bundle?.agent : agent;
   const realClient = isRealMode ? bundle?.client : client;
   const realSources = isRealMode ? bundle?.sources ?? [] : sources;
+  // White-label: the seller behind this demo link, not the platform.
+  // Platform fallback until DELTA #17b / no branding set.
+  const sellerBrand = isRealMode ? bundle?.sellerBrand : brandFromLocalBrand(demoBrand);
+  const brandAccent = sellerBrand?.isSellerBrand ? sellerBrand.accent : accent;
 
   function handleCallDone(result: CallDoneResult) {
     const data = result.collected;
@@ -80,12 +89,13 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
             durationSec: result.durationSec,
           }),
         },
-        {
-          label: 'the call count',
-          run: incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0),
-        },
       ];
       if (appointment) {
+        // Structured start, read now in the agent's timezone; null when
+        // the visitor's words were ambiguous (free text still saved).
+        const parsed = parseAppointmentDateTime(appointment, {
+          timezone: bundle.agent.timezone,
+        });
         jobs.push({
           label: 'your appointment booking',
           run: insertPublicBooking({
@@ -96,10 +106,20 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
             phone: data.phone || '—',
             service: data.service || '',
             appointment,
+            appointmentAt: parsed?.appointmentAt ?? null,
+            appointmentTimezone: parsed?.timezone ?? null,
             source: 'test_call',
           }),
         });
       }
+      // Call-count bump is NOT part of the visitor's success criteria:
+      // increment_agent_calls is authenticated-only (owning seller/admin),
+      // so it always fails for an anonymous test-link visitor and must
+      // never make them think their details were not saved. The saved
+      // call record above is what usage counts fall back to. Fire it
+      // best-effort and silently (it still counts when a signed-in seller
+      // tests their own link); ignore the result either way.
+      void incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).catch(() => {});
       Promise.allSettled(jobs.map((j) => j.run)).then((results) => {
         const failed = results
           .map((r, idx) => ({ r, label: jobs[idx].label }))
@@ -179,7 +199,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         client={realClient}
         agent={realAgent}
         sources={realSources}
-        accent={accent}
+        accent={brandAccent}
         onClose={() => setCalling(false)}
         onCallDone={handleCallDone}
         closeLabel="Back to demo card"
@@ -191,12 +211,13 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   return (
     <div className="testlink-wrap">
       <div className="card testlink-card">
+        {sellerBrand?.isSellerBrand && <SellerBrandMark brand={sellerBrand} size="small" />}
         <p className="eyebrow">AI AGENT DEMO</p>
         <p className="ready-line"><span className="ready-dot" aria-hidden="true" /> Ready to test</p>
         <span className="business-pill">{realClient.businessName.replace(/ \(Demo\)$/, '')}</span>
         <h1>Meet {realAgent.name}</h1>
         <p className="lead">Your AI Phone Assistant</p>
-        <div className="call-avatar" style={{ background: accent }}>{realAgent.name.slice(0, 1)}</div>
+        <div className="call-avatar" style={{ background: brandAccent }}>{realAgent.name.slice(0, 1)}</div>
         <div className="cta-row center">
           <button className="btn big call-btn-green" onClick={() => setCalling(true)}>Call {realAgent.name}</button>
         </div>

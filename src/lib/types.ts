@@ -401,13 +401,25 @@ export interface Booking {
   phone: string;
   service?: string;
   appointment: string; // as the caller said it, e.g. "Tomorrow at 4 PM"
+  // Structured start instant (ISO 8601 UTC), captured at booking time
+  // when the visitor's words carried an unambiguous date AND time
+  // (lib/bookings parseAppointmentDateTime). null = not captured — the
+  // free text above is all we honestly know (legacy rows, vague times
+  // like "tomorrow evening"); never guessed after the fact, because
+  // "tomorrow" only means something relative to when it was said.
+  // undefined = an older saved/demo record that predates the field.
+  appointmentAt?: string | null;
+  // IANA timezone the visitor's date/time was read in (the agent's
+  // timezone), kept so the Calendar shows the wall time the visitor
+  // meant. Set exactly when appointmentAt is set.
+  appointmentTimezone?: string | null;
   status: 'booked' | 'confirmed' | 'cancelled';
   source: 'chat_widget' | 'test_call';
   at: string;
   demo: boolean;
 }
 
-export type WebhookEvent = 'call_ended' | 'lead_captured' | 'payment_paid';
+export type WebhookEvent = 'call_ended' | 'lead_captured' | 'booking_created' | 'payment_paid';
 
 export interface Webhook {
   id: string;

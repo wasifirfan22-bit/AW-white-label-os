@@ -170,7 +170,7 @@ export function buildBrainPrompt(opts: BrainPromptOptions): string {
         + ((opts.bookingFields && opts.bookingFields.length)
           ? opts.bookingFields.join(', ')
           : 'name, preferred date and time, phone number')
-        + '. Do not ask for a detail already given. When all are collected, read back a one-line summary and say the team will confirm shortly. Never promise a slot is confirmed.'
+        + '. Do not ask for a detail already given. For the appointment date and time, always get an exact day and clock time (for example "tomorrow at 4 pm" or "20 December at 4 pm") — if the visitor only says a vague time like "tomorrow evening", politely ask what time. When all are collected, read back a one-line summary and say the team will confirm shortly. Never promise a slot is confirmed.'
       : `BOOKING: lead capture is OFF, so you cannot take booking details here. When the visitor wants to book, reserve or order, do not ask for their name, phone number or any booking detail, and do not promise that a booking will be noted or confirmed from this chat. ${directContactHint(opts.businessName, opts.transferPhone)} You may still answer factual questions (services, prices, timings) from the facts below.`,
     '',
     leadCapture

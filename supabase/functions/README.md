@@ -49,11 +49,11 @@ so it can be deployed entirely from the browser:
    (ref `qnftoibnbvivdxkbliuw`) → **Edge Functions** → **Deploy a new
    function** → **Via Editor**.
 2. Name it exactly as the folder (`gemini-proxy`, `telephony-webhook`,
-   `whatsapp-webhook`, `stripe-webhook`, `create-checkout`), delete the
+   `whatsapp-webhook`, `stripe-webhook`, `create-checkout`, `webhook-deliver`, `seller-keys`, `domain-verify`), delete the
    sample code, paste the whole matching `index.ts` from this repo, and
    click **Deploy**.
-3. JWT verification per function: **ON** for `gemini-proxy` and
-   `create-checkout`; **OFF** for `telephony-webhook`, `whatsapp-webhook`
+3. JWT verification per function: **ON** for `gemini-proxy`,
+   `create-checkout`, `webhook-deliver`, `seller-keys` and `domain-verify`; **OFF** for `telephony-webhook`, `whatsapp-webhook`
    and `stripe-webhook` (providers send no Supabase JWT; each webhook
    verifies its provider signature instead). In the dashboard this is the
    function's **Details → Enforce JWT Verification** toggle — set it
@@ -83,7 +83,33 @@ Response: `{ text, model, source: "server" }`
   `gemini-2.0-flash` (anything else resolves to the default).
 - Input caps: question 2,000 characters, knowledge and brain prompt
   20,000 each, history last 8 turns.
-- Secrets: `GEMINI_API_KEY`.
+- Abuse protections (the anon key is public, so any bearer can call this
+  function): per-IP sliding-window rate limit of 30 requests/minute
+  (`429 { code: "rate_limited" }` with a `Retry-After` header; IP from
+  `cf-connecting-ip`, else the first `x-forwarded-for` entry). The limit
+  is per-isolate and best-effort only — counters live in memory, reset on
+  cold start, and are not shared between isolates, so it blunts casual
+  quota-burning rather than guaranteeing a global cap. Total request
+  body is capped at 64 KB (`413 { code: "payload_too_large" }`), checked
+  from `Content-Length` before reading and again on the bytes read.
+- Optional Origin allowlist: set the `ALLOWED_ORIGINS` secret/env to a
+  comma-separated list of origins (for example
+  `https://app.example.com,https://example.com`) and requests whose
+  `Origin` is missing or not listed get `403 { code: "origin_not_allowed" }`.
+  Leave it unset to allow every origin — the default, because the chat
+  widget is embedded on client websites. Only set it once the platform
+  site and every client site embedding the widget are listed, or those
+  widgets will stop answering.
+- Seller's own key (Wave 5): when the request carries a signed-in
+  seller JWT (the dashboard sends the session token; public widget/demo
+  visitors send the anon key) and that seller saved their own Gemini
+  key via `seller-keys`, the proxy decrypts it server-side and answers
+  on the seller's quota. Any failure falls back to the platform key;
+  the response never says which key answered.
+- Secrets: `GEMINI_API_KEY` (platform key; a seller key alone also
+  works for that seller), `SELLER_SECRETS_ENCRYPTION_KEY` (needed for
+  seller keys, same value as on `seller-keys`), `ALLOWED_ORIGINS`
+  (optional).
 - Status: **setup pending** until deployed with the secret set. The
   frontend is already proxy-first and falls back to a direct browser-key
   call only while the proxy is not responding; do not claim the browser
@@ -206,11 +232,97 @@ entered on Stripe's hosted page and never touch this platform.
 - Status: **setup pending** — needs a Stripe account. Manual payment
   links (bank / JazzCash / Easypaisa) keep working without it.
 
+### webhook-deliver — seller webhook live delivery
+
+```bash
+supabase functions deploy webhook-deliver
+```
+
+`POST` with a signed-in seller JWT and JSON `{ event, data }` where event
+is `call_ended`, `lead_captured`, `booking_created` or `payment_paid`.
+Destinations are loaded from the seller's own active `webhooks` rows in
+the database — the browser can never choose a URL. Payload sent is
+`{ event, created_at, data }` with secret-looking keys stripped, an
+`X-AW-Event` header, and `X-AW-Signature: sha256=<HMAC>` when
+`WEBHOOK_SIGNING_SECRET` is set. SSRF-guarded (public https only).
+Returns an honest per-webhook summary; `attempted: 0` when nothing is
+subscribed. Public-widget leads have no seller session, so those fire
+only once a server-side trigger exists — the app never fakes delivery.
+
+- Secrets: `WEBHOOK_SIGNING_SECRET` (optional, recommended).
+- Status: **setup pending** until deployed; no provider account needed.
+
+### seller-keys — seller's own Gemini key, encrypted server-side
+
+```bash
+supabase functions deploy seller-keys
+```
+
+`POST` with a signed-in seller JWT and JSON `{ action }` where action
+is `status`, `set` (with `key`) or `delete`. The key is encrypted with
+AES-GCM under `SELLER_SECRETS_ENCRYPTION_KEY` and stored in
+`seller_secrets` (DELTA #10, service-role only). Status returns only
+`{ set, updatedAt?, configured }` — a saved key is never returned to
+any browser, never logged, and the seller is resolved from the JWT,
+never from the request body. Without the encryption secret, `set`
+answers `503 not_configured` and stores nothing (status/delete still
+work, so a seller can always remove their key).
+
+Generate the encryption secret once, keep a copy in a password manager,
+and set the SAME value on `seller-keys` and `gemini-proxy`:
+
+```bash
+openssl rand -base64 32
+```
+
+Losing or rotating it only means sellers paste their key again.
+Status: **setup pending** until deployed with the secret set.
+
+### domain-verify — server-side custom-domain verification
+
+```bash
+supabase functions deploy domain-verify
+```
+
+`POST` with a signed-in seller JWT and JSON `{ action: "verify" }` (body
+optional). No seller id or domain is accepted from the browser: the
+seller is resolved from the JWT and the domain checked is the one saved
+in `seller_branding.custom_domain`. The function looks up the
+`_aw-verify.<domain>` TXT record over DNS-over-HTTPS (fixed endpoints:
+`dns.google`, then `cloudflare-dns.com` on resolver error — no
+caller-supplied URL is ever fetched) and, only on an exact
+`aw-verify=<sellerId>` match, writes `domain_status = 'verified'` with
+the service role (the delta14 guard resets any client-written
+`'verified'` to `'pending'`, so this is the only path that can verify).
+No match leaves the status `pending` and returns
+`200 { state: "not_found", ... }`; an already-verified domain returns
+`state: "already_verified"` without re-checking DNS (the TXT record may
+be deleted after verification). Verified means DNS control is confirmed
+and saved — page routing for the domain is a separate platform step and
+is not claimed live by this function or the Settings UI.
+
+- Rate guard: per-IP in-memory limit plus a durable minimum interval
+  (30s) between checks per seller from
+  `seller_branding.domain_last_checked_at` — run
+  `../delta17c_domain.sql` (after delta14, idempotent) for that column;
+  the function also works before the delta, with only the in-memory
+  limit. The delta also guards the timestamp so a seller cannot
+  backdate it.
+- Secrets: none to set. `SUPABASE_URL` / `SUPABASE_ANON_KEY` /
+  `SUPABASE_SERVICE_ROLE_KEY` are auto-injected.
+- Frontend: Settings → Custom domain → "Check DNS record" calls this
+  function first; while it is not deployed the UI falls back to a
+  browser-only DNS check with honest "pending platform activation"
+  copy and the status stays Pending.
+- Status: **setup pending** until deployed (JWT ON) + delta17c run; no
+  provider account needed.
+
 ## Secrets reference
 
 | Secret | Used by | Notes |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | gemini-proxy, telephony-webhook, whatsapp-webhook | Platform AI key, server-side only |
+| `ALLOWED_ORIGINS` | gemini-proxy | Optional comma-separated Origin allowlist; unset = allow all (widget embeds) |
 | `TWILIO_ACCOUNT_SID` | telephony-webhook (SMS) | |
 | `TWILIO_AUTH_TOKEN` | telephony-webhook | Also verifies voice webhook signatures |
 | `TWILIO_FROM_NUMBER` | telephony-webhook (SMS) | Default sender, E.164 |
@@ -220,9 +332,12 @@ entered on Stripe's hosted page and never touch this platform.
 | `WHATSAPP_APP_SECRET` | whatsapp-webhook | Optional; enables payload signature checks |
 | `STRIPE_SECRET_KEY` | create-checkout | |
 | `STRIPE_WEBHOOK_SECRET` | stripe-webhook | Endpoint signing secret from Stripe |
-| `SUPABASE_URL` | telephony / whatsapp / stripe webhooks | Auto-injected by Supabase |
+| `WEBHOOK_SIGNING_SECRET` | webhook-deliver | Optional; signs seller webhook payloads |
+| `SELLER_SECRETS_ENCRYPTION_KEY` | seller-keys, gemini-proxy | Base64 of 32 random bytes; encrypts seller keys at rest. Same value on both functions; keep a copy in a password manager |
+| (none) | domain-verify | Only the auto-injected Supabase env below; run `../delta17c_domain.sql` for the durable check-interval timestamp |
+| `SUPABASE_URL` | telephony / whatsapp / stripe webhooks, domain-verify | Auto-injected by Supabase |
 | `SUPABASE_ANON_KEY` | telephony-webhook (SMS auth check) | Auto-injected by Supabase |
-| `SUPABASE_SERVICE_ROLE_KEY` | telephony / whatsapp / stripe webhooks | Auto-injected; database writes only, never in the browser |
+| `SUPABASE_SERVICE_ROLE_KEY` | telephony / whatsapp / stripe webhooks, domain-verify | Auto-injected; database writes only, never in the browser |
 
 ## What is live vs setup pending
 

@@ -29,8 +29,17 @@ import {
   type OversightSeller,
 } from '../lib/realData';
 import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } from '../lib/audit';
-import { addYear, expiryLabel, expiryStatus } from '../lib/expiry';
+import { addYear, expiryLabel, expiryStatus, isSubscriptionLive, sellerDisplayStatus, subscriptionStatusLabel } from '../lib/expiry';
 import { waDigits } from '../lib/clientShare';
+import {
+  ANNOUNCEMENT_BODY_MAX,
+  ANNOUNCEMENT_TITLE_MAX,
+  announcementState,
+  createAnnouncement,
+  listAnnouncements,
+  setAnnouncementActive,
+  type Announcement,
+} from '../lib/announcements';
 
 interface Props {
   state: AppState;
@@ -146,7 +155,78 @@ export default function OwnerDashboard({
   const [promoMsg, setPromoMsg] = useState('');
   const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
   const [requestMsg, setRequestMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'settings' | 'audit'>('requests');
+  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'announcements' | 'settings' | 'audit'>('requests');
+
+  // Wave 7 (Owner A-Z item 9): one announcement to all sellers, shown as
+  // a banner in every seller dashboard. In-app only — no email/WhatsApp
+  // is sent. Real mode: announcements table (DELTA 18); demo mode: the
+  // same-browser local store in announcements.ts.
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [annLoaded, setAnnLoaded] = useState(false);
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annExpiry, setAnnExpiry] = useState('');
+  const [annMsg, setAnnMsg] = useState('');
+  const [annError, setAnnError] = useState('');
+
+  async function loadAnnouncements() {
+    const { data, error: loadError } = await listAnnouncements();
+    setAnnLoaded(true);
+    if (loadError) {
+      setAnnError(loadError);
+      return;
+    }
+    setAnnouncements(data);
+  }
+
+  useEffect(() => {
+    if (activeTab === 'announcements' && !annLoaded) void loadAnnouncements();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, annLoaded]);
+
+  async function submitAnnouncement() {
+    setAnnMsg('');
+    setAnnError('');
+    setBusy(true);
+    const { data, error: createError } = await createAnnouncement({
+      title: annTitle,
+      body: annBody,
+      expiresAt: annExpiry || null,
+    });
+    setBusy(false);
+    if (createError || !data) {
+      setAnnError(createError ?? 'The announcement could not be saved. Nothing was sent.');
+      return;
+    }
+    // Success is claimed only after the write above returned the row.
+    setAnnouncements((prev) => [data, ...prev]);
+    setAnnTitle('');
+    setAnnBody('');
+    setAnnExpiry('');
+    setAnnMsg(realMode
+      ? 'Announcement published. Every seller now sees it as a banner at the top of their dashboard until it expires or you deactivate it.'
+      : 'Announcement published (demo). The seller dashboard in this same browser now shows it as a banner — demo announcements reach nobody else.');
+    if (realMode) loadReal(); // refresh the audit log with the new entry
+    else setDemoAudit(loadDemoAudit());
+  }
+
+  async function toggleAnnouncement(a: Announcement) {
+    setAnnMsg('');
+    setAnnError('');
+    setBusy(true);
+    const { data, error: toggleError } = await setAnnouncementActive(a.id, !a.active);
+    setBusy(false);
+    if (toggleError || !data) {
+      setAnnError(toggleError ?? 'The announcement could not be updated.');
+      return;
+    }
+    setAnnouncements((prev) => prev.map((x) => (x.id === a.id ? data : x)));
+    setAnnMsg(data.active
+      ? 'Announcement reactivated — sellers see the banner again.'
+      : 'Announcement deactivated — the banner no longer shows in seller dashboards.');
+    if (realMode) loadReal();
+    else setDemoAudit(loadDemoAudit());
+  }
 
   const promos = realMode ? realPromos : state.promoCodes;
   const requests = realMode ? realRequests : sortPaymentRequests(state.paymentRequests);
@@ -447,13 +527,16 @@ export default function OwnerDashboard({
     }
     if (realMode) {
       setBusy(true);
-      const { error: verifyError } = await verifyPaymentRequest(r);
+      const { error: verifyError, subscriptionWarning } = await verifyPaymentRequest(r);
       setBusy(false);
       if (verifyError) {
         setError(`Payment request could not be verified: ${verifyError}`);
         return;
       }
       setRealRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'verified' as const } : x)));
+      // The subscription row is best-effort: if it failed, say so plainly
+      // instead of claiming billing/oversight now shows this payment.
+      if (subscriptionWarning) setError(subscriptionWarning);
       setRequestMsg(`Verified. Seller account for ${r.email} is active — now tap Send WhatsApp on their request to notify them.`);
       loadReal();
       return;
@@ -595,7 +678,7 @@ export default function OwnerDashboard({
       hasSubscriptions: false,
       totals: {
         sellers: state.sellers.length,
-        activeSellers: state.sellers.filter((s) => s.status === 'active').length,
+        activeSellers: state.sellers.filter((s) => s.status === 'active' && expiryStatus(s.expiresAt ?? null) !== 'expired').length,
         clients: state.clients.length,
         pendingPayments: state.paymentRequests.filter((r) => r.status === 'pending').length,
         expiringSoon: state.sellers.filter((s) => {
@@ -613,6 +696,11 @@ export default function OwnerDashboard({
   const selectedSeller = oversightData.sellers.find((s) => s.id === selectedSellerId) ?? null;
   const selectedClient = oversightData.clients.find((c) => c.id === selectedClientId) ?? null;
 
+  // Derived at read time: a seller past expires_at is Expired, never
+  // counted or labelled Active, whatever the stored status says.
+  const derivedActiveSellers = oversightData.sellers.filter(
+    (s) => s.status === 'active' && s.expiryStatus !== 'expired',
+  ).length;
   const effectiveFee = effectiveYearlyFee(state.settings);
   const methodsSet = [
     state.settings.iban ? 'Bank' : null,
@@ -645,9 +733,69 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'sellers'} className={activeTab === 'sellers' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('sellers')}>Sellers</button>
         <button type="button" role="tab" aria-selected={activeTab === 'leads'} className={activeTab === 'leads' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('leads')}>Platform Leads</button>
         <button type="button" role="tab" aria-selected={activeTab === 'promos'} className={activeTab === 'promos' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('promos')}>Promo Codes</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'announcements'} className={activeTab === 'announcements' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('announcements')}>Announcements</button>
         <button type="button" role="tab" aria-selected={activeTab === 'settings'} className={activeTab === 'settings' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('settings')}>Settings</button>
         <button type="button" role="tab" aria-selected={activeTab === 'audit'} className={activeTab === 'audit' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('audit')}>Audit Log</button>
       </nav>
+
+      {activeTab === 'announcements' && (
+      <div className="card wide">
+        <h2>Announcement to all sellers</h2>
+        <p className="muted">One message for every seller — a fee change, maintenance, anything all sellers must see. It appears as a banner at the top of each seller dashboard until it expires or you deactivate it. This is in-app only: no email or WhatsApp message is sent.</p>
+        <div className="form-grid">
+          <label>Title (max {ANNOUNCEMENT_TITLE_MAX} characters)
+            <input value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} maxLength={ANNOUNCEMENT_TITLE_MAX} placeholder="e.g. Scheduled maintenance this Sunday" />
+          </label>
+          <label>Show until (optional — blank means no expiry)
+            <input type="date" value={annExpiry} onChange={(e) => setAnnExpiry(e.target.value)} />
+          </label>
+        </div>
+        <label className="announcement-body-label">Message (max {ANNOUNCEMENT_BODY_MAX} characters)
+          <textarea value={annBody} onChange={(e) => setAnnBody(e.target.value)} maxLength={ANNOUNCEMENT_BODY_MAX} rows={4} placeholder="Write the announcement exactly as sellers should read it." />
+        </label>
+        <div className="cta-row">
+          <button className="btn primary" onClick={submitAnnouncement} disabled={busy}>{busy ? 'Please wait…' : 'Publish announcement'}</button>
+        </div>
+        {annError && <p className="err">{annError}</p>}
+        {annMsg && <p className="ok">{annMsg}</p>}
+
+        <h3>Sent announcements</h3>
+        {!annLoaded ? (
+          <p className="muted">Loading announcements…</p>
+        ) : announcements.length === 0 ? (
+          <p className="muted">No announcements yet. Published announcements stay listed here as the record of what was sent, even after they expire or are deactivated.</p>
+        ) : (
+          <ul className="list">
+            {announcements.map((a) => {
+              const st = announcementState(a);
+              return (
+                <li key={a.id} className="client-row">
+                  <div className="client-main">
+                    <strong>{a.title}</strong>{' '}
+                    <span className="tag">{st === 'active' ? 'Showing now' : st === 'expired' ? 'Expired' : 'Deactivated'}</span>
+                    <div className="small announcement-text">{a.body}</div>
+                    <div className="muted small">
+                      Published {a.createdAt.slice(0, 10)}
+                      {a.expiresAt ? ` · shows until ${a.expiresAt.slice(0, 10)}` : ' · no expiry'}
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <button className="btn small" onClick={() => toggleAnnouncement(a)} disabled={busy}>
+                      {a.active ? 'Deactivate' : 'Reactivate'}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="muted small">
+          {realMode
+            ? 'Publishing and deactivating are written to the Audit Log tab. A seller can dismiss the banner for themselves; it stays published for everyone else.'
+            : 'Demo mode: announcements are stored in this browser only, and the seller dashboard in this same browser shows the banner.'}
+        </p>
+      </div>
+      )}
 
       {activeTab === 'settings' && (
       <div className="card wide">
@@ -854,10 +1002,10 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Sellers</h2>
         <p className="owner-summary-line">
-          {oversightData.totals.sellers} sellers · {oversightData.totals.activeSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon · ${oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
+          {oversightData.totals.sellers} sellers · {derivedActiveSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon / expired · ${oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
         </p>
         <div className="cta-row">
-          <button type="button" className="btn small" onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', s.status, s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
+          <button type="button" className="btn small" onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', sellerDisplayStatus(s.status, s.expiresAt ?? null), s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
           <button type="button" className="btn small" onClick={() => downloadCsv('aw-clients.csv', [['Business', 'Industry', 'Status', 'Joined', 'Contact name', 'Contact email', 'Contact phone'], ...oversightData.clients.map((c) => [c.businessName, c.industry, c.status, c.createdAt, c.contactName ?? '', c.contactEmail ?? '', c.contactPhone ?? ''])])}>Export clients CSV</button>
         </div>
 
@@ -887,12 +1035,14 @@ export default function OwnerDashboard({
 
             <h3>Subscription</h3>
             {(() => {
-              const subs = oversightData.subscriptions.filter((s) => s.clientId === selectedClient.id);
+              const subs = oversightData.subscriptions
+                .filter((s) => s.clientId === selectedClient.id)
+                .sort((a, b) => b.periodEnd.localeCompare(a.periodEnd));
               if (!subs.length) return <p className="muted">No subscription recorded.</p>;
               const latest = subs[0];
               return (
                 <p>
-                  Status: <strong>{latest.status}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                  Status: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
                 </p>
               );
             })()}
@@ -940,14 +1090,14 @@ export default function OwnerDashboard({
             <p className="muted">
               {selectedSeller.email}
               {selectedSeller.phone ? ` · ${selectedSeller.phone}` : ''}
-              {' '}· Status: {selectedSeller.status === 'active' ? 'Active' : 'Suspended'} · Joined {selectedSeller.joinedAt}
+              {' '}· Status: {sellerDisplayStatus(selectedSeller.status, selectedSeller.expiresAt ?? null)} · Joined {selectedSeller.joinedAt}
               {selectedSeller.lastActivity ? ` · Last activity ${selectedSeller.lastActivity}` : ''}
               {realMode && !selectedSeller.userId ? ' · Not signed up yet' : ''}
             </p>
             <p className="muted">
               Yearly access: Paid {selectedSeller.paidAt ? selectedSeller.paidAt.slice(0, 10) : '—'} · Expires <strong>{selectedSeller.expiresAt ? selectedSeller.expiresAt.slice(0, 10) : '—'}</strong>
               {' '}· {expiryLabel(selectedSeller.expiresAt ?? null)}
-              {selectedSeller.expiryStatus === 'expired' && ' — sign-in is blocked until renewed.'}
+              {selectedSeller.expiryStatus === 'expired' && (selectedSeller.status === 'active' ? ' — sign-in is blocked until renewed.' : ' — suspended and expired; renewing alone does not restore access.')}
             </p>
             <div className="cta-row">
               {selectedSeller.phone && <a className="btn small primary" href={waLink(selectedSeller.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
@@ -960,13 +1110,27 @@ export default function OwnerDashboard({
               </button>
             </div>
             {sellerMsg && <p className="ok">{sellerMsg}</p>}
+            {(() => {
+              const platformSubs = oversightData.subscriptions
+                .filter((sub) => sub.sellerId === selectedSeller.id && sub.kind === 'seller_platform')
+                .sort((a, b) => b.periodEnd.localeCompare(a.periodEnd));
+              if (!platformSubs.length) {
+                return realMode ? <p className="muted small">No platform subscription record for this seller yet — one is recorded when a yearly payment request is verified. Manual Add seller / Renew grants access without a payment, so no amount is recorded for those.</p> : null;
+              }
+              const latest = platformSubs[0];
+              return (
+                <p className="muted">
+                  Platform subscription: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                </p>
+              );
+            })()}
 
             <div className="owner-count-row">
               <div className="owner-count-card"><span>Clients</span><strong>{selectedSeller.clientsCount}</strong></div>
               {oversightData.hasSubscriptions && (
                 <div className="owner-count-card">
                   <span>Active clients</span>
-                  <strong>{new Set(oversightData.subscriptions.filter((s) => s.status === 'active' && oversightData.clients.some((c) => c.sellerId === selectedSeller.id && c.id === s.clientId)).map((s) => s.clientId)).size}</strong>
+                  <strong>{new Set(oversightData.subscriptions.filter((s) => isSubscriptionLive(s.status, s.periodEnd) && oversightData.clients.some((c) => c.sellerId === selectedSeller.id && c.id === s.clientId)).map((s) => s.clientId)).size}</strong>
                 </div>
               )}
               <div className="owner-count-card"><span>Agents</span><strong>{selectedSeller.agentsCount}</strong><small>{selectedSeller.activeAgents} active · {selectedSeller.draftAgents} draft</small></div>
@@ -1078,7 +1242,8 @@ export default function OwnerDashboard({
                     <div className="client-main">
                       <button type="button" className="owner-name-link" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>{s.name}</button>{' '}
                       {!realMode && state.sellers.find((x) => x.id === s.id)?.demo && <span className="tag">Demo</span>}{' '}
-                      <span className="tag">{s.status === 'active' ? 'Active' : 'Suspended'}</span>
+                      <span className="tag">{sellerDisplayStatus(s.status, s.expiresAt ?? null)}</span>
+                      {s.status !== 'active' && s.expiryStatus === 'expired' && <span className="tag">Expired</span>}
                       {realMode && !s.userId && <span className="tag">Not signed up yet</span>}
                       <div className="muted">{s.email}{s.phone ? ` · ${s.phone}` : ''} · joined {s.joinedAt}</div>
                       <div className="muted small">{s.clientsCount} clients · {s.agentsCount} agents · {s.leadsCount} leads · {expiryLabel(s.expiresAt ?? null)}</div>

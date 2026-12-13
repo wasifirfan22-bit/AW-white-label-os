@@ -8,6 +8,16 @@
 // secret. The browser calls this function; the key is attached server-side
 // (x-goog-api-key header) and never appears in any response or log line.
 //
+// Seller's own key: when the request carries a signed-in seller's JWT
+// (not the public anon key) and that seller saved their own Gemini key
+// through the seller-keys function, the stored ciphertext is decrypted
+// here (AES-GCM, SELLER_SECRETS_ENCRYPTION_KEY secret — same value as on
+// seller-keys) and the call runs on the seller's key. ANY failure in
+// that path (no secret, no stored key, decrypt failure, provider
+// rejecting the seller key) falls back to the platform key silently —
+// the client is never told which key answered or why. Anon widget/demo
+// requests skip the seller lookup entirely and behave exactly as before.
+//
 // Deploy (JWT verification ON — the Supabase gateway verifies the anon or
 // user JWT before this code runs; this function only checks presence):
 //   supabase functions deploy gemini-proxy
@@ -18,9 +28,30 @@
 //   200  { text, model, source: 'server' }
 //   400  { error, code: 'bad_request' | 'question_too_long' }
 //   401  { error, code: 'unauthorized' }        (no Authorization header)
+//   403  { error, code: 'origin_not_allowed' }  (ALLOWED_ORIGINS set, Origin not in it)
 //   405  { error, code: 'method_not_allowed' }
+//   413  { error, code: 'payload_too_large' }   (body over 64 KB)
+//   429  { error, code: 'rate_limited' }        (+ Retry-After header)
 //   502  { error, code: 'provider_error' | 'empty_answer' }
-//   503  { error, code: 'not_configured' }      (GEMINI_API_KEY secret unset)
+//   503  { error, code: 'not_configured' }      (no usable key at all:
+//                                                GEMINI_API_KEY unset and
+//                                                no seller key resolved)
+//
+// Abuse protections (the anon key is public, so any bearer can call this):
+//   - Per-IP sliding-window rate limit: 30 requests/minute/IP. This is
+//     per-isolate, best-effort only — each warm isolate keeps its own
+//     in-memory counters, they reset on cold start, and it is NOT a
+//     distributed limit. It blunts casual quota-burning; a hard global
+//     limit would need a shared store (database/KV) and is future work.
+//   - Total body cap of 64 KB, checked from Content-Length before reading
+//     and again on the actual bytes read.
+//   - Optional Origin allowlist via the ALLOWED_ORIGINS env var (comma
+//     separated origins, e.g. "https://app.example.com,https://example.com").
+//     When set, requests whose Origin is missing or not listed get 403.
+//     When unset, every origin is allowed — that is the default because the
+//     chat widget is embedded on client websites whose origins we do not
+//     control. Only set it once every legit origin (platform site + every
+//     client site embedding the widget) is listed, or those widgets break.
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -39,11 +70,256 @@ const MAX_HISTORY_TURNS = 8;
 const MAX_HISTORY_TURN_CHARS = 2000;
 const MAX_BUSINESS_NAME_CHARS = 200;
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', ...extraHeaders },
   });
+}
+
+// --- abuse protections (pure helpers; tests extract and run this section) ---
+// Written without type annotations so the Node test can evaluate the exact
+// source. Keep it that way.
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_TRACKED_IPS = 10_000;
+
+// Best-effort client IP. cf-connecting-ip is set by the edge network and is
+// harder to spoof than x-forwarded-for, so it wins; otherwise the first
+// x-forwarded-for entry is the original client. Anything that does not look
+// like an IP literal falls into one shared 'unknown' bucket.
+function clientIp(headers) {
+  const raw = headers.get('cf-connecting-ip') || headers.get('x-forwarded-for') || '';
+  let ip = String(raw).split(',')[0].trim().toLowerCase();
+  const v4WithPort = ip.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (v4WithPort) ip = v4WithPort[1];
+  if (!ip || ip.length > 45 || !/^[0-9a-f:.]+$/.test(ip)) return 'unknown';
+  return ip;
+}
+
+// Sliding window: store maps ip -> array of request timestamps (ms) inside
+// the window. Rejected requests are not recorded, so a client that backs
+// off recovers as soon as its oldest counted request ages out.
+function checkRateLimit(store, ip, now) {
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  let stamps = store.get(ip);
+  if (stamps) {
+    stamps = stamps.filter((t) => t > cutoff);
+    if (stamps.length === 0) store.delete(ip);
+    else store.set(ip, stamps);
+  }
+  if (!stamps || stamps.length === 0) {
+    if (store.size >= MAX_TRACKED_IPS) {
+      // Bound memory: sweep expired buckets before tracking a new IP.
+      for (const [key, list] of store) {
+        const fresh = list.filter((t) => t > cutoff);
+        if (fresh.length === 0) store.delete(key);
+        else store.set(key, fresh);
+      }
+    }
+    stamps = [];
+    store.set(ip, stamps);
+  }
+  if (stamps.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((stamps[0] + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    return { allowed: false, retryAfterSeconds };
+  }
+  stamps.push(now);
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+function parseAllowedOrigins(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter(Boolean);
+}
+
+// Empty allowlist = allow all (widget embeds on client sites). Once an
+// allowlist is configured, a missing Origin is rejected too: every legit
+// browser caller (landing, seller dashboard, embedded widget) sends one.
+function isOriginAllowed(origin, allowedOrigins) {
+  if (!allowedOrigins || allowedOrigins.length === 0) return true;
+  if (allowedOrigins.includes('*')) return true;
+  const normalized = String(origin || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!normalized) return false;
+  return allowedOrigins.includes(normalized);
+}
+
+// contentLengthRaw is the raw Content-Length header (may be null/invalid);
+// byteLength is the actual body size once read, or null before reading.
+function payloadTooLarge(contentLengthRaw, byteLength) {
+  const declared = Number.parseInt(String(contentLengthRaw ?? ''), 10);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return true;
+  if (typeof byteLength === 'number' && byteLength > MAX_BODY_BYTES) return true;
+  return false;
+}
+// --- end abuse protections ---
+
+// --- seller key decryption (pure helpers; tests extract this section) ---
+// Written without type annotations so the Node test can evaluate the exact
+// source. Keep it that way. Duplicated from seller-keys (encrypt side)
+// because every function deploys as one self-contained file, no imports.
+// Only WebCrypto + atob are used, available in both Deno and Node.
+const SELLER_KEY_MIN_CHARS = 20;
+const SELLER_KEY_MAX_CHARS = 512;
+const ENCRYPTION_KEY_BYTES = 32; // AES-256
+const IV_BYTES = 12; // AES-GCM standard nonce size
+
+// Same loose shape check as seller-keys: current keys start with "AQ.",
+// older keys with "AIza"; both accepted. A decrypted value that does not
+// pass is treated as no seller key (platform fallback), never sent out.
+function cleanSellerKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().replace(/^["']|["']$/g, '').trim();
+  if (v.length < SELLER_KEY_MIN_CHARS || v.length > SELLER_KEY_MAX_CHARS) return null;
+  if (/\s/.test(v)) return null;
+  if (!v.startsWith('AQ.') && !v.startsWith('AIza')) return null;
+  return v;
+}
+
+function base64ToBytes(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const binary = atob(raw.trim());
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+// The encryption secret must be base64 of exactly 32 bytes; anything else
+// is treated as not configured (seller path skipped, platform key used).
+async function importEncryptionKey(rawBase64) {
+  const bytes = base64ToBytes(typeof rawBase64 === 'string' ? rawBase64.trim() : '');
+  if (!bytes || bytes.length !== ENCRYPTION_KEY_BYTES) return null;
+  try {
+    return await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+// Seller id is the AES-GCM additional authenticated data (bound at
+// encrypt time in seller-keys), so a ciphertext row copied onto another
+// seller will not decrypt. Null on ANY failure; reason never surfaced.
+async function decryptSellerKey(cryptoKey, sellerId, ciphertextB64, ivB64) {
+  const ciphertext = base64ToBytes(ciphertextB64);
+  const iv = base64ToBytes(ivB64);
+  if (!ciphertext || !iv || iv.length !== IV_BYTES) return null;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new TextEncoder().encode(String(sellerId)),
+      },
+      cryptoKey,
+      ciphertext,
+    );
+    const value = new TextDecoder().decode(plain).trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+// --- end seller key decryption ---
+
+// Per-isolate counters (see header comment): best-effort, not distributed.
+const rateLimitStore = new Map();
+
+// Resolve the caller's own saved Gemini key, or null. Null means "use the
+// platform key" for every reason alike: anon/demo request, encryption
+// secret unset, no stored key, lookup/decrypt failure. The decrypted key
+// exists only in this function's memory for the provider call — it is
+// never returned, logged, or put in an error. Lookups are time-boxed so
+// a slow database can never hang the answer path.
+async function resolveSellerGeminiKey(authorization: string): Promise<string | null> {
+  try {
+    const encryptionKey = await importEncryptionKey(
+      Deno.env.get('SELLER_SECRETS_ENCRYPTION_KEY') ?? '',
+    );
+    if (!encryptionKey) return null;
+
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+    const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+    const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
+    if (!supabaseUrl || !serviceKey) return null;
+
+    // Anon widget/demo flow: the public anon key (or, defensively, the
+    // service key) is not a seller session — skip every lookup so those
+    // requests behave exactly as before this feature existed.
+    const bearer = authorization.replace(/^bearer\s+/i, '').trim();
+    if (!bearer || bearer === anonKey || bearer === serviceKey) return null;
+
+    const fetchJson = async (
+      url: string,
+      headers: Record<string, string>,
+    ): Promise<{ ok: boolean; status: number; data: unknown }> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        const data = await res.json().catch(() => null);
+        return { ok: res.ok, status: res.status, data };
+      } catch {
+        return { ok: false, status: 0, data: null };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const serviceHeaders = {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+    };
+
+    // JWT -> signed-in user (the anon key resolves to no user / role anon).
+    const userRes = await fetchJson(`${supabaseUrl}/auth/v1/user`, {
+      apikey: anonKey || serviceKey,
+      Authorization: authorization,
+    });
+    const user = (userRes.data ?? {}) as { id?: string; role?: string };
+    if (!userRes.ok || !user.id || user.role === 'anon') return null;
+
+    // User -> own active seller row (mirrors public.my_seller_id()).
+    const sellerRes = await fetchJson(
+      `${supabaseUrl}/rest/v1/sellers?select=id&user_id=eq.${encodeURIComponent(user.id)}&status=eq.active&limit=1`,
+      serviceHeaders,
+    );
+    const seller = Array.isArray(sellerRes.data)
+      ? (sellerRes.data[0] as { id?: string } | undefined)
+      : undefined;
+    if (!sellerRes.ok || !seller?.id) return null;
+
+    const secretRes = await fetchJson(
+      `${supabaseUrl}/rest/v1/seller_secrets?select=llm_key_ciphertext,llm_key_iv&seller_id=eq.${encodeURIComponent(seller.id)}&limit=1`,
+      serviceHeaders,
+    );
+    const secret = Array.isArray(secretRes.data)
+      ? (secretRes.data[0] as
+          | { llm_key_ciphertext?: string | null; llm_key_iv?: string | null }
+          | undefined)
+      : undefined;
+    if (!secretRes.ok || !secret?.llm_key_ciphertext || !secret?.llm_key_iv) return null;
+
+    const decrypted = await decryptSellerKey(
+      encryptionKey,
+      seller.id,
+      secret.llm_key_ciphertext,
+      secret.llm_key_iv,
+    );
+    return cleanSellerKey(decrypted ?? '');
+  } catch {
+    // Status-free, detail-free: the platform key path takes over.
+    console.warn('[gemini-proxy] seller key lookup failed; using platform key');
+    return null;
+  }
 }
 
 function resolveModel(raw: unknown): string {
@@ -76,19 +352,47 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Authorization header required.', code: 'unauthorized' }, 401);
   }
 
-  const apiKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
-  if (!apiKey) {
+  // Optional Origin allowlist (unset = allow all, for widget embeds).
+  const allowedOrigins = parseAllowedOrigins(Deno.env.get('ALLOWED_ORIGINS') ?? '');
+  if (!isOriginAllowed(req.headers.get('Origin'), allowedOrigins)) {
+    return json({ error: 'Origin not allowed.', code: 'origin_not_allowed' }, 403);
+  }
+
+  // Reject oversized bodies from the declared length before reading.
+  if (payloadTooLarge(req.headers.get('Content-Length'), null)) {
+    return json({ error: `Request body is too large (max ${MAX_BODY_BYTES} bytes).`, code: 'payload_too_large' }, 413);
+  }
+
+  // Per-IP rate limit (per-isolate best-effort; see header comment).
+  const rate = checkRateLimit(rateLimitStore, clientIp(req.headers), Date.now());
+  if (!rate.allowed) {
     return json(
-      { error: 'AI is not configured on the server yet (GEMINI_API_KEY secret is not set).', code: 'not_configured' },
-      503,
+      { error: 'Too many requests. Please wait and try again.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': String(rate.retryAfterSeconds) },
     );
   }
 
+  // Platform key may be unset while a seller's own key still works, so
+  // the not_configured decision waits until both paths are known (below,
+  // after the body is validated).
+  const platformKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
+
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    // Read as text first so the real byte size is capped even when the
+    // Content-Length header is missing or lies.
+    const rawText = await req.text();
+    if (payloadTooLarge(null, new TextEncoder().encode(rawText).length)) {
+      return json({ error: `Request body is too large (max ${MAX_BODY_BYTES} bytes).`, code: 'payload_too_large' }, 413);
+    }
+    body = JSON.parse(rawText) as Record<string, unknown>;
   } catch {
     return json({ error: 'Request body must be valid JSON.', code: 'bad_request' }, 400);
+  }
+
+  if (!body || typeof body !== 'object') {
+    return json({ error: 'Request body must be a JSON object.', code: 'bad_request' }, 400);
   }
 
   const questionRaw = typeof body.question === 'string' ? body.question : '';
@@ -136,49 +440,84 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
   contents.push({ role: 'user', parts: [{ text: question }] });
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents,
-          generationConfig: { temperature, maxOutputTokens: 500 },
-        }),
-        signal: controller.signal,
-      },
+  // Seller's own key first when this is a signed-in seller session with
+  // one saved; platform key otherwise and as the silent fallback. The
+  // response never says which key answered.
+  const sellerKey = await resolveSellerGeminiKey(authorization);
+  if (!sellerKey && !platformKey) {
+    return json(
+      { error: 'AI is not configured on the server yet (GEMINI_API_KEY secret is not set).', code: 'not_configured' },
+      503,
     );
-    if (!res.ok) {
-      // Status only — never echo the provider body (it can contain request
-      // details) and never log the key.
-      console.warn('[gemini-proxy] provider request failed with status', res.status);
-      return json(
-        { error: 'The AI provider request failed. Please try again.', code: 'provider_error', status: res.status },
-        502,
+  }
+
+  const callProvider = async (
+    apiKey: string,
+  ): Promise<{ text: string } | { status: number } | { unreachable: true }> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: system }] },
+            contents,
+            generationConfig: { temperature, maxOutputTokens: 500 },
+          }),
+          signal: controller.signal,
+        },
       );
+      if (!res.ok) return { status: res.status };
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = (data.candidates?.[0]?.content?.parts ?? [])
+        .map((part) => part.text ?? '')
+        .join('')
+        .trim();
+      return { text };
+    } catch {
+      return { unreachable: true };
+    } finally {
+      clearTimeout(timeout);
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = (data.candidates?.[0]?.content?.parts ?? [])
-      .map((part) => part.text ?? '')
-      .join('')
-      .trim();
-    if (!text) {
-      return json({ error: 'The AI provider returned an empty answer.', code: 'empty_answer' }, 502);
-    }
-    return json({ text, model, source: 'server' });
-  } catch {
+  };
+
+  let result = await callProvider(sellerKey ?? platformKey);
+  const sellerAttemptFailed = 'status' in result || 'unreachable' in result;
+  if (sellerKey && platformKey && sellerKey !== platformKey && sellerAttemptFailed) {
+    // The seller key was rejected/unreachable (bad or revoked key, quota):
+    // one silent retry on the platform key so the agent keeps answering.
+    // Status only in the log — never the key, never the reason to client.
+    console.warn(
+      '[gemini-proxy] seller key attempt failed',
+      'status' in result ? `with status ${result.status}` : '(unreachable)',
+      '; retrying with platform key',
+    );
+    result = await callProvider(platformKey);
+  }
+
+  if ('status' in result) {
+    // Status only — never echo the provider body (it can contain request
+    // details) and never log the key.
+    console.warn('[gemini-proxy] provider request failed with status', result.status);
+    return json(
+      { error: 'The AI provider request failed. Please try again.', code: 'provider_error', status: result.status },
+      502,
+    );
+  }
+  if ('unreachable' in result) {
     console.warn('[gemini-proxy] provider request error');
     return json({ error: 'The AI provider could not be reached. Please try again.', code: 'provider_error' }, 502);
-  } finally {
-    clearTimeout(timeout);
   }
+  if (!result.text) {
+    return json({ error: 'The AI provider returned an empty answer.', code: 'empty_answer' }, 502);
+  }
+  return json({ text: result.text, model, source: 'server' });
 });

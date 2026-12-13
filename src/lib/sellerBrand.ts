@@ -1,0 +1,140 @@
+// Per-seller white-label brand for client-facing surfaces (Wave 6):
+// the client signup link (#/join/<sellerId>), the client portal (and its
+// sign-in), the public pay page, the public test link / demo and the
+// embed chat must show the SELLER's brand (name / logo / accent), not
+// the platform's, whenever the seller behind the surface is known and
+// has actually set branding. The platform brand is the honest fallback
+// only when no branding is set, the seller is unknown / not live, or
+// the brand RPC (DELTA #17b) has not been deployed yet.
+//
+// This module is pure (no Supabase import) so the normalisation rules
+// are unit-testable in node. The RPC call itself lives in realData.ts
+// (loadSellerBrand); the React hook + header mark live in
+// components/SellerBrandMark.tsx.
+
+// .ts extensions so node tests can import this pure module directly
+// (same convention as chatbot.ts / webhooks.ts).
+import { PLATFORM_NAME } from './config.ts';
+import type { Brand } from './types.ts';
+
+export interface SellerBrand {
+  /** Display name: the seller's brand name, or PLATFORM_NAME on fallback. */
+  name: string;
+  /** Seller logo URL / data URL; '' means "use the platform logo". */
+  logoUrl: string;
+  /** Monochrome accent shade (same three shades the dashboard allows). */
+  accent: string;
+  /** Seller's own display name, when known (never an email). */
+  sellerName: string;
+  /** True only when a real seller brand was set — false = AW fallback. */
+  isSellerBrand: boolean;
+}
+
+/** Shape returned by the get_seller_brand RPC (DELTA #17b). */
+export interface SellerBrandRow {
+  brand_name?: unknown;
+  logo_url?: unknown;
+  accent_color?: unknown;
+  seller_name?: unknown;
+}
+
+/** How a client-facing surface identifies its seller to the RPC. */
+export interface SellerBrandLookup {
+  sellerId?: string;
+  clientId?: string;
+  payToken?: string;
+}
+
+export const BRAND_ACCENTS = ['#111111', '#3f3f46', '#6b7280'];
+export const DEFAULT_BRAND_ACCENT = '#111111';
+
+// Names that mean "the seller never set a brand", even when a branding
+// row exists: the DB column default, and the platform name the seller
+// dashboard pre-fills (saving Settings without touching the brand field
+// persists PLATFORM_NAME as brand_name). Showing either as if it were
+// the seller's own brand would be a lie, so both fall back to AW.
+const PLACEHOLDER_BRAND_NAMES = ['my ai agency', PLATFORM_NAME.toLowerCase()];
+
+export function awFallbackBrand(): SellerBrand {
+  return {
+    name: PLATFORM_NAME,
+    logoUrl: '',
+    accent: DEFAULT_BRAND_ACCENT,
+    sellerName: '',
+    isSellerBrand: false,
+  };
+}
+
+function cleanText(v: unknown, max: number): string {
+  if (typeof v !== 'string') return '';
+  // Strip control characters (a brand name is one line of plain text)
+  // and collapse whitespace; React escapes the rest on render.
+  return v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/**
+ * A seller-supplied logo is rendered as <img src>. Only web-safe image
+ * sources pass: http(s) URLs, root-relative paths, and data:image/…
+ * (the dashboard stores uploaded logos as data URLs). Anything else
+ * (javascript:, data:text/html, protocol-relative //host, …) is
+ * dropped and the platform logo shows instead.
+ */
+export function safeLogoUrl(v: unknown): string {
+  if (typeof v !== 'string') return '';
+  const url = v.trim();
+  if (!url || url.length > 2_000_000) return '';
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(url)) return url;
+  if (/^\/(?!\/)[^\s"'<>]*$/.test(url)) return url;
+  if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml);/i.test(url)) return url;
+  return '';
+}
+
+export function safeAccent(v: unknown): string {
+  return typeof v === 'string' && BRAND_ACCENTS.includes(v.trim().toLowerCase())
+    ? v.trim().toLowerCase()
+    : DEFAULT_BRAND_ACCENT;
+}
+
+export function isPlaceholderBrandName(name: string): boolean {
+  return PLACEHOLDER_BRAND_NAMES.includes(name.trim().toLowerCase());
+}
+
+/**
+ * Normalise one RPC row (or null / garbage) into a display brand.
+ * No row, no brand name, or a placeholder name => AW fallback, even
+ * when the seller's display name is known: a person name is not a
+ * brand the seller chose to publish.
+ */
+export function normalizeSellerBrand(row: SellerBrandRow | null | undefined): SellerBrand {
+  if (!row || typeof row !== 'object') return awFallbackBrand();
+  const name = cleanText(row.brand_name, 80);
+  if (!name || isPlaceholderBrandName(name)) return awFallbackBrand();
+  return {
+    name,
+    logoUrl: safeLogoUrl(row.logo_url),
+    accent: safeAccent(row.accent_color),
+    sellerName: cleanText(row.seller_name, 80),
+    isSellerBrand: true,
+  };
+}
+
+/** Demo / local mode: the seller's own in-browser brand, same rules. */
+export function brandFromLocalBrand(brand: Brand | null | undefined): SellerBrand {
+  if (!brand) return awFallbackBrand();
+  return normalizeSellerBrand({
+    brand_name: brand.name,
+    logo_url: brand.logoUrl,
+    accent_color: brand.accent,
+  });
+}
+
+/** Exactly one lookup key must be set, or the RPC is not called at all. */
+export function sellerBrandLookupKey(lookup: SellerBrandLookup | null | undefined): string {
+  if (!lookup) return '';
+  const parts = [
+    lookup.sellerId?.trim() ? `seller:${lookup.sellerId.trim()}` : '',
+    lookup.clientId?.trim() ? `client:${lookup.clientId.trim()}` : '',
+    lookup.payToken?.trim() ? `pay:${lookup.payToken.trim()}` : '',
+  ].filter(Boolean);
+  return parts.length === 1 ? parts[0] : '';
+}

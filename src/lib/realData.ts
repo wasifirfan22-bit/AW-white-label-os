@@ -34,6 +34,14 @@ import {
   type SupportMessage,
   type WidgetSettings,
 } from './types';
+import {
+  awFallbackBrand,
+  normalizeSellerBrand,
+  sellerBrandLookupKey,
+  type SellerBrand,
+  type SellerBrandLookup,
+  type SellerBrandRow,
+} from './sellerBrand';
 
 // ---- Row → app-type mappers ----
 
@@ -425,6 +433,38 @@ export async function insertPlatformLead(name: string, phone: string, note: stri
   return { error: error ? error.message : null };
 }
 
+// ---- Seller white-label brand (client-facing surfaces) ----
+
+/**
+ * The brand shown on a seller's client-facing surfaces (join link,
+ * portal + its sign-in, pay page, test link, embed), resolved from
+ * exactly one identifier the surface's URL already carries. Goes
+ * through the get_seller_brand RPC (DELTA #17b): seller_branding is
+ * seller-own-only under RLS, so a signed-out client cannot read it
+ * directly, and the RPC exposes only brand name / logo / accent +
+ * seller display name, only for a live seller.
+ *
+ * Best-effort by contract: never throws. Until DELTA #17b runs, when
+ * the seller set no branding, or when the seller is unknown / not
+ * live, the platform fallback comes back and the surface renders
+ * exactly as it did before white-label branding.
+ */
+export async function loadSellerBrand(lookup: SellerBrandLookup): Promise<SellerBrand> {
+  if (!supabase || !sellerBrandLookupKey(lookup)) return awFallbackBrand();
+  try {
+    const { data, error } = await supabase.rpc('get_seller_brand', {
+      p_seller_id: lookup.sellerId?.trim() || null,
+      p_client_id: lookup.clientId?.trim() || null,
+      p_pay_token: lookup.payToken?.trim() || null,
+    });
+    if (error) return awFallbackBrand();
+    const row = (Array.isArray(data) ? data[0] : data) as SellerBrandRow | null;
+    return normalizeSellerBrand(row);
+  } catch {
+    return awFallbackBrand();
+  }
+}
+
 // ---- Public test links (anon) ----
 
 export interface PublicAgentBundle {
@@ -435,6 +475,9 @@ export interface PublicAgentBundle {
   /** Batch 9: true when the seller is suspended or expired (DELTA #9 RPC).
    *  The test-link page shows a "paused" card instead of the agent. */
   sellerPaused: boolean;
+  /** Wave 6: the seller's white-label brand for the test-link / embed
+   *  header (platform fallback until DELTA #17b / no branding set). */
+  sellerBrand: SellerBrand;
 }
 
 function deriveBusinessName(row: AgentRow): string {
@@ -472,19 +515,25 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
   } catch { /* DELTA #9 not run — agent-status check above still applies */ }
   const sellerPaused = agentPaused || rpcPaused;
 
-  const { data: knowledgeRows } = await supabase
-    .from('agent_knowledge')
-    .select('id, agent_id, question, answer')
-    .eq('agent_id', agentId)
-    .returns<AgentKnowledgeRow[]>();
+  // Brand for the test-link / embed header, fetched alongside the
+  // knowledge reads (loadSellerBrand never throws; fallback = platform).
+  const [knowledgeRes, sourceRes, sellerBrand] = await Promise.all([
+    supabase
+      .from('agent_knowledge')
+      .select('id, agent_id, question, answer')
+      .eq('agent_id', agentId)
+      .returns<AgentKnowledgeRow[]>(),
+    supabase
+      .from('knowledge_sources')
+      .select('id, agent_id, kind, title, content, url, enabled')
+      .eq('agent_id', agentId)
+      .eq('enabled', true)
+      .returns<KnowledgeSourceRow[]>(),
+    loadSellerBrand({ sellerId: row.seller_id }),
+  ]);
+  const knowledgeRows = knowledgeRes.data;
   const knowledge = (knowledgeRows ?? []).map((k) => `Q: ${k.question} A: ${k.answer}`).join('\n');
-
-  const { data: sourceRows } = await supabase
-    .from('knowledge_sources')
-    .select('id, agent_id, kind, title, content, url, enabled')
-    .eq('agent_id', agentId)
-    .eq('enabled', true)
-    .returns<KnowledgeSourceRow[]>();
+  const sourceRows = sourceRes.data;
   const sources: KnowledgeSource[] = (sourceRows ?? []).map((s) => ({
     id: s.id,
     agentId: s.agent_id,
@@ -507,7 +556,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     createdAt: row.created_at.slice(0, 10),
   };
 
-  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id, sellerPaused };
+  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id, sellerPaused, sellerBrand };
 }
 
 export async function insertPublicLead(args: {
@@ -547,10 +596,14 @@ export async function insertPublicBooking(args: {
   phone: string;
   service: string;
   appointment: string;
+  /** Structured start instant (ISO UTC) + the timezone it was read in,
+   *  when the visitor's words were unambiguous (delta17 columns). */
+  appointmentAt?: string | null;
+  appointmentTimezone?: string | null;
   source: 'chat_widget' | 'test_call';
 }): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('bookings').insert({
+  const row = {
     seller_id: args.sellerId,
     client_id: args.clientId,
     agent_id: args.agentId,
@@ -561,7 +614,25 @@ export async function insertPublicBooking(args: {
     appointment: args.appointment,
     status: 'booked',
     source: args.source,
-  });
+  };
+  const structured = args.appointmentAt && args.appointmentTimezone
+    ? {
+      appointment_at: args.appointmentAt,
+      appointment_timezone: args.appointmentTimezone,
+    }
+    : {};
+  let { error } = await supabase.from('bookings').insert({ ...row, ...structured });
+  if (error && args.appointmentAt) {
+    const m = error.message.toLowerCase();
+    const missingColumn = (m.includes('appointment_at') || m.includes('appointment_timezone'))
+      && (m.includes('column') || m.includes('schema cache') || m.includes('could not find'));
+    if (missingColumn) {
+      // delta17 not run yet: save free-text-only rather than losing the
+      // booking; structured capture persists once the SQL has run.
+      console.warn('Booking saved without structured datetime — run delta17_bookings.sql:', error.message);
+      ({ error } = await supabase.from('bookings').insert(row));
+    }
+  }
   return { error: error ? error.message : null };
 }
 
@@ -662,6 +733,9 @@ export interface PublicPaymentLink {
   payBankName: string | null;
   payAccountTitle: string | null;
   payAccountNumber: string | null;
+  /** Wave 6: the seller's white-label brand for the pay-page header,
+   *  resolved from the same token (DELTA #17b; platform fallback). */
+  sellerBrand: SellerBrand;
 }
 
 // Reads one payment link by its public token through a SECURITY DEFINER
@@ -674,6 +748,8 @@ export async function getPaymentLink(
   if (error) return { link: null, error: error.message };
   const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
   if (!row) return { link: null, error: null };
+  // Brand header for the pay page; best-effort, never blocks the link.
+  const sellerBrand = await loadSellerBrand({ payToken: token });
   return {
     link: {
       token: String(row.token ?? token),
@@ -687,6 +763,7 @@ export async function getPaymentLink(
       payBankName: (row.pay_bank_name as string | null) ?? null,
       payAccountTitle: (row.pay_account_title as string | null) ?? null,
       payAccountNumber: (row.pay_account_number as string | null) ?? null,
+      sellerBrand,
     },
     error: null,
   };
@@ -740,6 +817,9 @@ export interface PortalBundle {
   /** Batch 9: true when the seller is suspended or expired — the portal
    *  shows a "paused" card instead of the client's data. */
   sellerPaused: boolean;
+  /** Wave 6: the seller's white-label brand for the portal header
+   *  (platform fallback until DELTA #17b / no branding set). */
+  sellerBrand: SellerBrand;
 }
 
 interface CallRow {
@@ -768,15 +848,18 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
   support: SupportMessage[];
   calls: PortalCall[];
   subscription: PortalSubscription | null;
+  sellerBrand: SellerBrand;
 }> {
-  const empty = { agents: [] as Agent[], leads: [] as Lead[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null };
+  const empty = { agents: [] as Agent[], leads: [] as Lead[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null, sellerBrand: awFallbackBrand() };
   if (!supabase) return empty;
-  const [agentRes, leadRes, supportRes, callRes, subRes] = await Promise.all([
+  const [agentRes, leadRes, supportRes, callRes, subRes, sellerBrand] = await Promise.all([
     supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>(),
     supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>(),
     supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>(),
     supabase.from('calls').select('id, caller_number, summary, duration_sec, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
     supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    // Portal header brand (best-effort; platform fallback on any miss).
+    loadSellerBrand({ sellerId: clientRow.seller_id }),
   ]);
   const agentRows = agentRes.data ?? [];
   // Agent knowledge text is not needed for the portal summary; keep it empty
@@ -804,6 +887,7 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
     support: (supportRes.data ?? []).map(mapSupportRow),
     calls,
     subscription: sub ? { status: sub.status, amountPkr: Number(sub.amount_pkr) || 0, periodEnd: sub.period_end } : null,
+    sellerBrand,
   };
 }
 
@@ -860,11 +944,21 @@ export async function sendClientSupport(clientRow: ClientRow, text: string): Pro
 
 export async function setAgentActive(agentId: string, active: boolean): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase
+  // .select('id') so a zero-row update is visible: clients have a
+  // select-only policy on agents, so their update matches no rows and
+  // PostgREST returns no error — without this check the portal showed
+  // a false success that reverted on reload. Zero rows = not permitted
+  // (or no such agent) and is reported as a failure to the UI.
+  const { data, error } = await supabase
     .from('agents')
     .update({ status: active ? 'active' : 'paused', active })
-    .eq('id', agentId);
-  return { error: error ? error.message : null };
+    .eq('id', agentId)
+    .select('id');
+  if (error) return { error: error.message };
+  if (!data || data.length === 0) {
+    return { error: 'Agent status was not changed — this account does not have permission to change it.' };
+  }
+  return { error: null };
 }
 
 // ---- Checkout: promo validation + payment requests (DELTA #3) ----
@@ -889,9 +983,30 @@ export function methodFromReceiptPath(path: string | null): CheckoutMethod {
 }
 
 /**
+ * Map raw insert errors (DELTA #15 guard trigger / pending-email unique
+ * index) to buyer-readable text. Unknown errors pass through unchanged.
+ */
+export function friendlyPaymentRequestError(message: string): string {
+  if (message.includes('already pending verification') || message.includes('payment_requests_one_pending_per_email')) {
+    return 'A payment request for this email is already pending verification. Please wait for approval, or message us on WhatsApp if you need to change it.';
+  }
+  if (message.includes('promo code is not valid')) return 'This promo code is not valid.';
+  if (message.includes('receipt has already been submitted')) {
+    return 'This receipt has already been submitted. Please upload the receipt for this payment.';
+  }
+  if (message.includes('receipt upload is required')) return 'A payment receipt upload is required.';
+  return message;
+}
+
+/**
  * Checkout submit (real mode): upload the receipt to the private
  * 'payment-proofs' bucket, then insert a pending payment_request.
  * No seller row is created until the owner verifies the payment.
+ * The amount/discount sent here are advisory only: once DELTA #15 has
+ * run, a database trigger re-derives both from platform_settings and
+ * the real promo row, so a tampered client cannot invent its price.
+ * Before DELTA #15 runs the sent values are stored as-is (unchanged
+ * legacy behaviour — the owner still eyeballs amount + receipt).
  */
 export async function submitPaymentRequest(args: {
   name: string;
@@ -905,12 +1020,23 @@ export async function submitPaymentRequest(args: {
   referrerSellerId?: string | null;
 }): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const path = `receipts/${Date.now()}-${args.method}-${sanitizeFileName(args.file.name)}`;
+  // Validate before uploading so a doomed insert never orphans a file in
+  // the bucket (anon/authenticated have no delete policy to clean up).
+  const email = args.email.trim().toLowerCase();
+  if (!args.name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || args.phone.replace(/\D/g, '').length < 10) {
+    return { error: 'Please enter a valid name, email and phone number.' };
+  }
+  // Random segment: receipt paths must not be guessable from the
+  // timestamp + file name (DELTA #15 also rejects reusing a path).
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const path = `receipts/${Date.now()}-${args.method}-${random}-${sanitizeFileName(args.file.name)}`;
   const { error: uploadError } = await supabase.storage.from('payment-proofs').upload(path, args.file);
   if (uploadError) return { error: `Receipt upload failed: ${uploadError.message}` };
   const { error } = await supabase.from('payment_requests').insert({
     name: args.name.trim(),
-    email: args.email.trim().toLowerCase(),
+    email,
     phone: args.phone.trim(),
     promo_code: args.promoCode,
     discount_percent: args.discountPercent,
@@ -919,7 +1045,7 @@ export async function submitPaymentRequest(args: {
     status: 'pending',
     referrer_seller_id: args.referrerSellerId || null,
   });
-  return { error: error ? error.message : null };
+  return { error: error ? friendlyPaymentRequestError(error.message) : null };
 }
 
 export function mapPaymentRequestRow(row: PaymentRequestRow): PaymentRequest {
@@ -966,12 +1092,201 @@ export async function getReceiptSignedUrl(path: string): Promise<{ url: string |
   return { url: data.signedUrl, error: null };
 }
 
+// ---- Subscription records (subscriptions table) ----
+// The table was read by BillingTab, the client portal and owner oversight
+// but nothing ever inserted rows, so those views were permanently empty.
+// Rows are now written at the two moments a payment is verified:
+//   seller_platform — owner verifies a seller's yearly payment request;
+//   client_agent    — seller verifies a client's payment link, but ONLY
+//                     when the link is clearly the client's monthly agent
+//                     fee (see clientLinkIsMonthlyFee). Payment links are
+//                     otherwise generic one-off payments with a free-text
+//                     label, so inventing a subscription period for them
+//                     would be dishonest; those stay payment records only.
+//
+// AMOUNT UNIT: the legacy column is named amount_pkr, but billing is
+// dollar-only — payment_requests.amount_pkr holds the USD yearly fee
+// ($249/year, owner-editable, displayed with $ everywhere) and a payment
+// link's amount_pkr holds USD too (links are created/displayed in USD,
+// client monthlyPrice is USD). So subscriptions.amount_pkr likewise
+// stores the USD amount for BOTH kinds, matching every existing reader,
+// which formats it with formatMoney/$ — never as PKR. The column is int,
+// so amounts are rounded to whole dollars on write.
+//
+// Idempotency: subscriptions has no link back to the payment request /
+// payment link, so a pre-check query dedupes on seller+kind(+client)+
+// period_end before inserting. The seller side is additionally protected
+// by the pending-claim guard in verifyPaymentRequest (a request can be
+// verified once, and each verify moves period_end a year out, so a retry
+// of the same request finds the same period_end and inserts nothing).
+// The client side is protected by the invoice linkId guard (Verify is
+// hidden once the Paid record exists). Known limitation: two truly
+// simultaneous verifies could both pass the pre-check before either
+// inserts — there is no unique constraint to stop that race without SQL.
+//
+// Failure contract: recording a subscription NEVER fails the payment
+// verification itself. Callers get { recorded, error } and surface the
+// error honestly instead of claiming a subscription was recorded.
+
+export interface SubscriptionWriteResult {
+  recorded: boolean;
+  /** True when an identical row already existed (retry — nothing inserted). */
+  alreadyExisted?: boolean;
+  periodStart?: string;
+  periodEnd?: string;
+  error: string | null;
+}
+
+function dateOnlyUtc(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** Seller-platform period: starts where the paid year starts (today for a
+ *  first payment, the previous expiry for an early renewal) and ends at
+ *  the new sellers.expires_at. */
+export function sellerPlatformPeriod(base: Date, newExpiryIso: string): { periodStart: string; periodEnd: string } {
+  return { periodStart: dateOnlyUtc(base), periodEnd: newExpiryIso.slice(0, 10) };
+}
+
+/**
+ * Is this payment link clearly the client's monthly agent fee?
+ * Evidence in code: client billing is monthly (Client.monthlyPrice,
+ * "Client Billing — monthly total", portal "Monthly price"), and the
+ * payment-link label placeholder is "e.g. December monthly". A link
+ * counts as the monthly fee only when the seller's own label says
+ * monthly/month, or the amount exactly equals the client's set monthly
+ * price. Anything else is treated as a generic one-off payment.
+ */
+export function clientLinkIsMonthlyFee(label: string, amount: number, clientMonthlyPrice: number): boolean {
+  if (/\bmonth(ly)?\b/i.test(label)) return true;
+  return clientMonthlyPrice > 0 && amount === clientMonthlyPrice;
+}
+
+/** One monthly period = 30 days from the period start. The start is the
+ *  later of the payment date and the previous period's end, so paying
+ *  early extends instead of overlapping, and paying late restarts today. */
+export function clientAgentPeriod(paymentDate: Date, previousPeriodEnd: string | null): { periodStart: string; periodEnd: string } {
+  const prevEnd = previousPeriodEnd ? new Date(`${previousPeriodEnd.slice(0, 10)}T00:00:00.000Z`) : null;
+  const start = prevEnd && !Number.isNaN(prevEnd.getTime()) && prevEnd > paymentDate ? prevEnd : paymentDate;
+  const end = new Date(start.getTime() + 30 * 24 * 60 * 60 * 1000);
+  return { periodStart: dateOnlyUtc(start), periodEnd: dateOnlyUtc(end) };
+}
+
+async function insertSubscriptionRow(args: {
+  sellerId: string;
+  clientId: string | null;
+  kind: 'seller_platform' | 'client_agent';
+  amountUsd: number;
+  periodStart: string;
+  periodEnd: string;
+}): Promise<SubscriptionWriteResult> {
+  if (!supabase) return { recorded: false, error: 'Real mode is not configured.' };
+  try {
+    // Dedupe pre-check (see race limitation in the header comment).
+    let check = supabase
+      .from('subscriptions')
+      .select('id')
+      .eq('seller_id', args.sellerId)
+      .eq('kind', args.kind)
+      .eq('period_end', args.periodEnd);
+    check = args.clientId ? check.eq('client_id', args.clientId) : check.is('client_id', null);
+    const { data: existing, error: checkError } = await check.limit(1).maybeSingle();
+    if (checkError) return { recorded: false, error: checkError.message };
+    if (existing) {
+      return { recorded: true, alreadyExisted: true, periodStart: args.periodStart, periodEnd: args.periodEnd, error: null };
+    }
+    const { error } = await supabase.from('subscriptions').insert({
+      seller_id: args.sellerId,
+      client_id: args.clientId,
+      kind: args.kind,
+      // Legacy column name; holds the USD amount (see header comment).
+      amount_pkr: Math.round(args.amountUsd),
+      period_start: args.periodStart,
+      period_end: args.periodEnd,
+      status: 'active',
+    });
+    if (error) return { recorded: false, error: error.message };
+    return { recorded: true, periodStart: args.periodStart, periodEnd: args.periodEnd, error: null };
+  } catch (e) {
+    return { recorded: false, error: e instanceof Error ? e.message : 'Subscription record could not be saved.' };
+  }
+}
+
+/**
+ * Record the seller_platform subscription for a verified yearly payment.
+ * Owner-only in practice: the delta14 guard rejects seller_platform rows
+ * from non-admins, so a failure here (e.g. guard/RLS) is reported back
+ * as a warning — the verification and access extension still stand.
+ */
+export async function recordSellerPlatformSubscription(args: {
+  sellerId: string;
+  amountUsd: number;
+  base: Date;
+  newExpiryIso: string;
+}): Promise<SubscriptionWriteResult> {
+  const { periodStart, periodEnd } = sellerPlatformPeriod(args.base, args.newExpiryIso);
+  return insertSubscriptionRow({
+    sellerId: args.sellerId,
+    clientId: null,
+    kind: 'seller_platform',
+    amountUsd: args.amountUsd,
+    periodStart,
+    periodEnd,
+  });
+}
+
+/**
+ * Record the client_agent subscription for a verified monthly-fee payment
+ * link. Callers must gate on clientLinkIsMonthlyFee first — this helper
+ * assumes the payment really is one month of agent fee and extends from
+ * the client's latest existing client_agent period end when that is
+ * still in the future.
+ */
+export async function recordClientAgentSubscription(args: {
+  sellerId: string;
+  clientId: string;
+  amountUsd: number;
+  paymentDate: Date;
+}): Promise<SubscriptionWriteResult> {
+  if (!supabase) return { recorded: false, error: 'Real mode is not configured.' };
+  let previousPeriodEnd: string | null = null;
+  try {
+    const { data, error } = await supabase
+      .from('subscriptions')
+      .select('period_end')
+      .eq('seller_id', args.sellerId)
+      .eq('client_id', args.clientId)
+      .eq('kind', 'client_agent')
+      .order('period_end', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) return { recorded: false, error: error.message };
+    previousPeriodEnd = (data as { period_end: string } | null)?.period_end ?? null;
+  } catch (e) {
+    return { recorded: false, error: e instanceof Error ? e.message : 'Subscription record could not be saved.' };
+  }
+  const { periodStart, periodEnd } = clientAgentPeriod(args.paymentDate, previousPeriodEnd);
+  return insertSubscriptionRow({
+    sellerId: args.sellerId,
+    clientId: args.clientId,
+    kind: 'client_agent',
+    amountUsd: args.amountUsd,
+    periodStart,
+    periodEnd,
+  });
+}
+
 /**
  * Verify a payment request: create the seller (active, unclaimed) unless a
  * seller with this email already exists, then mark the request verified.
  * The seller claims the row by signing up/in with the same email.
+ * Also records the seller_platform subscription row for the paid year;
+ * if that insert fails the verification still succeeds and the failure
+ * comes back as subscriptionWarning for the owner UI to show honestly.
  */
-export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error: string | null }> {
+export async function verifyPaymentRequest(
+  req: PaymentRequest,
+): Promise<{ error: string | null; subscriptionRecorded?: boolean; subscriptionWarning?: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   // Claim the request FIRST, only from 'pending': a double-click, a second
   // tab, or a stale list can never verify (and extend the seller) twice.
@@ -1045,8 +1360,29 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
       if (refError) console.error('Referral record failed:', refError.message);
     }
   }
-  await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
-  return { error: null };
+  // Subscription record for the paid year (amount_pkr holds USD — see the
+  // subscriptions header comment). Best-effort by contract: a failed
+  // insert never undoes the verification or the access extension; the
+  // owner sees the warning instead of a false "recorded" claim.
+  let subscriptionRecorded = false;
+  let subscriptionWarning: string | null = null;
+  if (sellerId) {
+    const sub = await recordSellerPlatformSubscription({
+      sellerId,
+      amountUsd: req.amountPkr,
+      base,
+      newExpiryIso: newExpiry,
+    });
+    subscriptionRecorded = sub.recorded;
+    if (!sub.recorded) {
+      subscriptionWarning = `Payment verified and access extended, but the subscription record could not be saved: ${sub.error ?? 'unknown error'}`;
+      console.error('Seller subscription record failed:', sub.error);
+    }
+  } else {
+    subscriptionWarning = 'Payment verified, but no seller row id was returned, so no subscription record was saved.';
+  }
+  await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}${subscriptionRecorded ? '; subscription recorded' : '; subscription record FAILED'}`);
+  return { error: null, subscriptionRecorded, subscriptionWarning };
 }
 
 export async function rejectPaymentRequest(id: string, note: string): Promise<{ error: string | null }> {

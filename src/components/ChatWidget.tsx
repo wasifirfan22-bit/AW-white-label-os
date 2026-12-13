@@ -26,8 +26,13 @@ interface Props {
     collectedData: Record<string, string>,
   ) => void | boolean | Promise<boolean | void>;
   accent: string;
-  // Live-preview mode (Chatbot Builder): the widget is positioned inside
-  // the preview frame instead of fixed to the browser corner.
+  // Inline positioning only: the widget sits inside its parent frame
+  // instead of fixed to the browser corner. Used by BOTH the Chatbot
+  // Builder preview and the real public embed page — so this flag
+  // must never decide persistence. Whether a transcript/lead is saved
+  // is decided by the parent's onMessages/onLead handlers: the
+  // builder preview keeps everything in local state (nothing saved),
+  // the embed page and seller widget demo persist (DELTA #16).
   preview?: boolean;
 }
 

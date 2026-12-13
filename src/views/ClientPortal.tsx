@@ -4,6 +4,8 @@ import type { PortalCall, PortalSubscription } from '../lib/realData';
 import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
 import { formatMinutes } from '../lib/usage';
 import { formatMoney, sellerCurrency } from '../lib/config';
+import SellerBrandMark from '../components/SellerBrandMark';
+import type { SellerBrand } from '../lib/sellerBrand';
 
 interface Props {
   client: Client;
@@ -20,9 +22,12 @@ interface Props {
   toggleError?: string;
   backLabel?: string;
   onSignOut?: () => void;
+  /** Wave 6: the seller's white-label brand for the portal header.
+   *  Absent / platform fallback = previous unbranded header. */
+  sellerBrand?: SellerBrand;
 }
 
-export default function ClientPortal({ client, agent, agents, calls, subscription, preview, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut }: Props) {
+export default function ClientPortal({ client, agent, agents, calls, subscription, preview, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut, sellerBrand }: Props) {
   const allAgents = agents && agents.length > 0 ? agents : agent ? [agent] : [];
   const chats = state.chats[client.id] ?? [];
   const localCalls = state.calls.filter((c) => c.clientId === client.id);
@@ -59,6 +64,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           </p>
         </div>
       )}
+      {sellerBrand?.isSellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
       <h1>{client.businessName}</h1>
       <p className="muted">{client.city} · {client.phone}</p>
 
@@ -133,6 +139,25 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           </ul>
         ) : (
           <p className="muted">No calls yet. When someone calls your agent, the call will appear here. Real phone calls arrive with telephony in Phase 2; test calls appear here as soon as they happen.</p>
+        )}
+      </div>
+
+      <div className="card wide">
+        <h2>Chats</h2>
+        {chats.length === 0 ? (
+          <p className="muted">No chats yet. When a visitor chats with your website chatbot, the conversation will appear here.</p>
+        ) : (
+          <>
+            <p className="muted small">Latest {Math.min(chats.length, 50)} saved messages, oldest first.</p>
+            <div className="transcript">
+              {chats.slice(-50).map((m, i) => (
+                <div key={`${m.at}-${i}`} className={`bubble ${m.role === 'user' ? 'user' : 'agent'}`}>
+                  <strong>{m.role === 'user' ? 'Visitor' : 'Agent'}:</strong> {m.text}
+                  {m.at && <div className="muted small">{m.at}</div>}
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </div>
 
