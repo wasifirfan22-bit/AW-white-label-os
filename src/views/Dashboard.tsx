@@ -156,6 +156,33 @@ const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[]
   { label: 'HELP', items: [{ tab: 'videos', label: 'Help Videos' }, { tab: 'support', label: 'Support' }] },
 ];
 
+
+// Clean line icons for the sidebar (no emoji in the interior chrome).
+const NAV_ICONS: Record<string, string> = {
+  home: 'M4 11.5 12 4l8 7.5M6.5 9.5V20h11V9.5',
+  agents: 'M12 3v3M5 10a7 7 0 0 1 14 0v6a3 3 0 0 1-3 3h-8a3 3 0 0 1-3-3v-6ZM9 14h.01M15 14h.01',
+  numbers: 'M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z',
+  clients: 'M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM17 11a3.5 3.5 0 0 0 0-6.6M21 19v-1a4 4 0 0 0-3-3.9',
+  landing: 'M4 5h16v11H4zM2 20h20',
+  calendar: 'M5 6h14v14H5zM5 10h14M8 3v4M16 3v4',
+  payments: 'M3 7h18v11H3zM3 10h18M7 15h4',
+  billing: 'M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21zM9 8h6M9 12h6',
+  referrals: 'M12 21s-7-4.6-9.3-9A5.4 5.4 0 0 1 12 6.5 5.4 5.4 0 0 1 21.3 12C19 16.4 12 21 12 21Z',
+  videos: 'M4 5h16v14H4zM10 9.5v5l4.5-2.5z',
+  support: 'M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z',
+  overview: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z',
+  notifications: 'M18 16v-5a6 6 0 1 0-12 0v5l-2 3h16zM10 21a2.2 2.2 0 0 0 4 0',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+};
+function NavIcon({ name }: { name: string }) {
+  return (
+    <svg className="side-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={NAV_ICONS[name] ?? NAV_ICONS.overview} />
+    </svg>
+  );
+}
+
 function emptyRealState(): AppState {
   return {
     brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
@@ -814,23 +841,13 @@ export default function Dashboard(p: Props) {
         aria-current={tab === item.tab && !studioAgent ? 'page' : undefined}
         onClick={() => selectTab(item.tab)}
       >
-        {item.label}{countFor(item.tab)}
+        <NavIcon name={item.tab} /><span>{item.label}{countFor(item.tab)}</span>
       </button>
     );
   }
 
   return (
     <div className="dash">
-      <header className="dash-head">
-        <div className="brand-row">
-          <img src={eff.state.brand.logoUrl || '/logo.svg'} alt="logo" className="logo" />
-          <div>
-            <strong>{eff.state.brand.name}</strong>
-            <div className="small light">Seller Dashboard · {realMode ? 'Supabase connected' : 'Demo mode (local data)'}</div>
-          </div>
-        </div>
-        <button className="btn light-btn" onClick={p.onLogout}>Logout</button>
-      </header>
 
       {bannerAnnouncements.map((a) => (
         <div key={a.id} className="announcement-banner" role="status">
@@ -861,6 +878,13 @@ export default function Dashboard(p: Props) {
       <div className={`dash-layout ${showGlobalNav ? '' : 'ai-home-full'}`}>
         {showGlobalNav && (
           <aside className="side-nav" aria-label="Seller sections">
+            <div className="side-brand">
+              <img src={eff.state.brand.logoUrl || '/logo.svg'} alt="logo" className="logo" />
+              <div className="side-brand-meta">
+                <strong>{eff.state.brand.name}</strong>
+                <span>Seller Dashboard · {realMode ? 'Connected' : 'Demo mode'}</span>
+              </div>
+            </div>
             {NAV_SECTIONS.map((section) => (
               <div key={section.label ?? 'top'} className="side-group">
                 {section.label && <div className="side-section">{section.label}</div>}
@@ -872,14 +896,14 @@ export default function Dashboard(p: Props) {
               aria-current={tab === 'overview' && !studioAgent ? 'page' : undefined}
               onClick={() => selectTab('overview')}
             >
-              Advanced Dashboard
+              <NavIcon name="overview" /><span>Advanced Dashboard</span>
             </button>
             <div className="side-bottom">
               <button
                 className={`side-item${tab === 'settings' && !studioAgent ? ' active' : ''}`}
                 aria-current={tab === 'settings' && !studioAgent ? 'page' : undefined}
                 onClick={() => selectTab('settings')}
-              >⚙ Settings</button>
+              ><NavIcon name="settings" /><span>Settings</span></button>
               <div className="side-bell-wrap">
                 <button
                   className="side-item side-bell"
@@ -887,7 +911,7 @@ export default function Dashboard(p: Props) {
                   aria-label={`Notifications (${notificationCount})`}
                   aria-expanded={showNotifications}
                 >
-                  🔔 Notifications {notificationCount > 0 && <span className="tag">{notificationCount}</span>}
+                  <NavIcon name="notifications" /><span>Notifications</span> {notificationCount > 0 && <span className="tag side-count">{notificationCount}</span>}
                 </button>
                 {showNotifications && (
                   <div className="notifications-panel">
@@ -912,6 +936,9 @@ export default function Dashboard(p: Props) {
                   </div>
                 )}
               </div>
+              <button className="side-item side-logout" onClick={p.onLogout}>
+                <NavIcon name="logout" /><span>Logout</span>
+              </button>
             </div>
           </aside>
         )}
