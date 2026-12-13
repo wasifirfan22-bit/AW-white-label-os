@@ -5,9 +5,10 @@
 import type { Agent, DataField, KnowledgeSource } from './types';
 import type { ChatTurn } from './gemini';
 import {
-  buildBrainPrompt, classifyIntent, escalationReply, unknownReply,
+  buildBrainPrompt, classifyIntent, directContactHint, escalationReply,
+  hasWordPhrase, unknownReply,
   type BrainChannel, type BrainIntent,
-} from './brain';
+} from './brain.ts';
 
 const STOP = new Set([
   'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
@@ -22,17 +23,117 @@ const STOP = new Set([
   'aapki', 'chahiye', 'batao', 'bataein',
 ]);
 
-const BOOKING_WORDS = [
-  'book', 'booking', 'appointment', 'reserve', 'reservation', 'order',
-  'slot', 'schedule', 'table', 'visit', 'enroll', 'enrol',
-  // Roman Urdu aliases (extra matching only; UI text stays English)
-  'book karna', 'appointment chahiye',
-];
-
 // Shared booking-intent check (test call + chatbot): does this message ask
 // to book, reserve or place an order?
 export function isBookingIntent(text: string): boolean {
   return classifyIntent(text) === 'booking';
+}
+
+// Lead intent for the chat widget: the visitor wants to book / order / be
+// contacted. Whole-word matching only — "facebook" is not "book", "border"
+// is not "order", "contactless" is not "contact".
+const LEAD_INTENT_WORDS = [
+  'book', 'booking', 'bookings', 'appointment', 'appointments', 'reserve',
+  'reservation', 'reservations', 'order', 'orders', 'contact',
+  // Roman Urdu aliases (extra matching only; UI text stays English)
+  'rabta', 'call karein', 'call karen', 'number dein',
+  'book karna', 'appointment chahiye',
+];
+
+export function isLeadIntent(text: string): boolean {
+  return LEAD_INTENT_WORDS.some((w) => hasWordPhrase(text || '', w));
+}
+
+// ---- Bot Builder settings as pure helpers (overnight chatbot batch) ----
+
+/**
+ * Reply wait from Bot Builder → "Wait Time Before Responding"
+ * ('Instant' | '1 Second' | '2 Seconds' | '5 Seconds'). Accepts the agent,
+ * a partial agent, the raw setting string, or a number of milliseconds.
+ * Always clamped to 0–10000ms; anything unrecognised means Instant (0).
+ */
+export function waitTimeMs(
+  agent?: { botWaitTime?: string | number } | string | number | null,
+): number {
+  const raw = agent && typeof agent === 'object' ? agent.botWaitTime : agent;
+  if (raw === undefined || raw === null || raw === '') return 0;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.min(10000, Math.max(0, Math.round(raw))) : 0;
+  }
+  const text = String(raw).trim().toLowerCase();
+  if (!text || text === 'instant' || text === 'none' || text === '0') return 0;
+  const match = text.match(/^(\d+(?:\.\d+)?)\s*(ms|millisecond|milliseconds|s|sec|secs|second|seconds)?$/);
+  if (!match) return 0;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return 0;
+  const unit = match[2] || 's';
+  const ms = unit.startsWith('ms') || unit.startsWith('millisecond') ? value : value * 1000;
+  return Math.min(10000, Math.max(0, Math.round(ms)));
+}
+
+/** Lead capture is ON unless the seller explicitly turned it off. */
+export function leadCaptureEnabled(
+  agent?: { botLeadCapture?: boolean } | null,
+): boolean {
+  return agent?.botLeadCapture !== false;
+}
+
+export interface OfflineState {
+  offline: boolean;
+  status: string;
+  /** Message to show as the first bubble while offline. */
+  message: string;
+}
+
+export const DEFAULT_OFFLINE_MESSAGE = "We're away right now — please try again later.";
+
+/** Escape a value for safe use inside a double-quoted HTML attribute. */
+export function escapeHtmlAttr(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Custom widget width: 0 / blank / junk means the 360px default. */
+export function clampCustomWidth(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 360;
+  return Math.min(480, Math.max(280, Math.round(value)));
+}
+
+/**
+ * A real saved website URL, normalised — or '' when there is none.
+ * Never guesses a domain from the business name.
+ */
+export function savedWebsiteUrl(raw: string | undefined): string {
+  const text = (raw || '').trim();
+  if (!text) return '';
+  const candidate = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+  try {
+    const url = new URL(candidate);
+    if (!url.hostname.includes('.') && url.hostname !== 'localhost') return '';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Honest offline state: the bot is offline whenever the agent is not
+ * 'active' (draft or paused). No business-hours parsing is faked — there
+ * is no hours setting on the agent, so `now` is accepted for callers but
+ * never used to invent an open/closed schedule.
+ */
+export function offlineState(
+  agent?: { status?: string; active?: boolean; botOfflineMessage?: string } | null,
+  _now?: Date,
+): OfflineState {
+  const status = agent?.status ?? (agent?.active ? 'active' : 'paused');
+  const offline = status !== 'active';
+  const message = agent?.botOfflineMessage?.trim() || DEFAULT_OFFLINE_MESSAGE;
+  return { offline, status, message };
 }
 
 export function isEscalationIntent(text: string): boolean {
@@ -115,13 +216,21 @@ export function answerQuestion(
   question: string,
   knowledge: string,
   businessName: string,
+  opts: { leadCapture?: boolean; transferPhone?: string } = {},
 ): string {
-  const q = question.toLowerCase();
+  const leadCapture = opts.leadCapture !== false;
   const entries = parseKnowledge(knowledge);
 
   // Escalation first, then booking — the money action for these businesses.
-  if (classifyIntent(question) === 'escalation') return escalationReply(businessName);
+  if (classifyIntent(question) === 'escalation') {
+    return escalationReply(businessName, opts.transferPhone, leadCapture);
+  }
   if (isBookingIntent(question)) {
+    if (!leadCapture) {
+      // Lead capture OFF: never ask for name/phone, never promise the
+      // booking will be noted here — route to the business directly.
+      return `I can't take booking details in this chat. ${directContactHint(businessName, opts.transferPhone)}`;
+    }
     return `Of course! To book with ${businessName}, please share your name, phone number and preferred time — I will note it right away and the team will confirm shortly.`;
   }
 
@@ -135,7 +244,8 @@ export function answerQuestion(
       if (qTokens.has(t)) score += 1;
     }
     // Small boost when the visitor asks about price and the entry has a number.
-    if (PRICE_WORDS.some((w) => q.includes(w)) && /\d/.test(entry.answer)) score += 1;
+    // Whole-word only: "rs" must not fire inside "first".
+    if (PRICE_WORDS.some((w) => hasWordPhrase(question, w)) && /\d/.test(entry.answer)) score += 1;
     if (score > bestScore) {
       bestScore = score;
       best = entry;
@@ -147,7 +257,7 @@ export function answerQuestion(
   const qSize = Math.max(1, qTokens.size);
   if (best && (bestScore >= 2 || bestScore / qSize >= 0.6)) return best.answer;
 
-  return unknownReply(businessName);
+  return unknownReply(businessName, { transferPhone: opts.transferPhone, leadCapture });
 }
 
 // ---- LLM key precedence + agent prompt (Batch 9, LLM A–Z gaps 4, 5) ----
@@ -165,6 +275,8 @@ export interface AnswerContext {
   sellerId?: string;
   /** Last turns of this conversation, oldest first. */
   history?: ChatTurn[];
+  /** Override for the agent's botLeadCapture setting (default: from agent). */
+  leadCapture?: boolean;
 }
 
 export interface AnswerResult {
@@ -206,6 +318,9 @@ export function buildAgentSystemPrompt(agent: Agent): string {
     : 'Personality: follow the system prompt only, no added default personality.');
   if (agent.language?.trim()) lines.push(`Language: ${agent.language.trim()}.`);
   if (agent.timezone?.trim()) lines.push(`Timezone: ${agent.timezone.trim()}.`);
+  if (!leadCaptureEnabled(agent)) {
+    lines.push('Lead capture is OFF: never ask for a name or phone number, never promise a callback or captured booking — route the visitor to contact the business directly.');
+  }
   return lines.join('\n');
 }
 
@@ -221,14 +336,15 @@ export async function answerQuestionDetailed(
 ): Promise<AnswerResult> {
   const intent = classifyIntent(question);
   const agent = ctx.agent;
+  const leadCapture = ctx.leadCapture ?? leadCaptureEnabled(agent);
   // Upset visitor / human request: deterministic, instant, never argues —
   // the LLM is not needed to apologise and route to a person.
   if (intent === 'escalation') {
     return {
-      text: escalationReply(businessName, agent?.transferPhone),
+      text: escalationReply(businessName, agent?.transferPhone, leadCapture),
       source: 'keyword',
       intent,
-      needsLead: true,
+      needsLead: leadCapture,
     };
   }
   // LLM first, trained by the brain prompt (grounded facts, booking rules,
@@ -254,8 +370,9 @@ export async function answerQuestionDetailed(
         knowledge,
         channel: ctx.channel ?? 'chat',
         builderSettings: agent ? buildAgentSystemPrompt(agent) : undefined,
-        bookingFields: agent ? enabledFields(agent).map((f) => f.label) : undefined,
+        bookingFields: leadCapture && agent ? enabledFields(agent).map((f) => f.label) : undefined,
         transferPhone: agent?.transferPhone,
+        leadCapture,
       });
       const ai = await askGeminiDetailed(question, knowledge, businessName, {
         model: resolveGeminiModel(agent?.botLlmModel || agent?.llmModel),
@@ -271,8 +388,12 @@ export async function answerQuestionDetailed(
   } catch {
     // Fall through to the keyword matcher below.
   }
-  const text = answerQuestion(question, knowledge, businessName);
-  return { text, source: 'keyword', intent, needsLead: text === unknownReply(businessName) };
+  const text = answerQuestion(question, knowledge, businessName, {
+    leadCapture,
+    transferPhone: agent?.transferPhone,
+  });
+  const unknown = unknownReply(businessName, { transferPhone: agent?.transferPhone, leadCapture });
+  return { text, source: 'keyword', intent, needsLead: leadCapture && text === unknown };
 }
 
 export async function answerQuestionAsync(

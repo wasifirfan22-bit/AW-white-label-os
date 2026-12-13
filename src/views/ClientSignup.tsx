@@ -23,6 +23,10 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  // True once the Auth account exists but registration has not completed —
+  // submitting again with the same email + password finishes registration
+  // (sign-in, then register) instead of dead-ending on "already exists".
+  const [recovering, setRecovering] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -43,33 +47,65 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
       setError('Signup is not available right now — the platform is not connected. Please contact the seller directly.');
       return;
     }
+    const cleanEmail = email.trim();
+    const register = () => registerClient({
+      sellerId,
+      businessName: businessName.trim(),
+      type,
+      contactName: contactName.trim(),
+      contactEmail: cleanEmail,
+      contactPhone: phone.trim(),
+      city: city.trim(),
+      website: website.trim() || undefined,
+    });
     setBusy(true);
     try {
-      const signUp = await supabase.auth.signUp({ email: email.trim(), password });
-      if (signUp.error) {
-        if (/already registered|already exists/i.test(signUp.error.message)) {
-          setError('An account with this email already exists. Please sign in instead — if your signup is still waiting, ask the seller to approve it.');
-        } else {
-          setError(signUp.error.message);
-        }
+      // Already signed in as this email (e.g. confirmed, then came back):
+      // skip account creation and just complete the registration.
+      const { data: sessionData } = await supabase.auth.getSession();
+      const signedInEmail = sessionData.session?.user?.email?.toLowerCase();
+      if (signedInEmail && signedInEmail === cleanEmail.toLowerCase()) {
+        await register();
+        setDone(true);
         return;
       }
-      await registerClient({
-        sellerId,
-        businessName: businessName.trim(),
-        type,
-        contactName: contactName.trim(),
-        contactEmail: email.trim(),
-        contactPhone: phone.trim(),
-        city: city.trim(),
-        website: website.trim() || undefined,
-      });
+
+      const signUp = await supabase.auth.signUp({ email: cleanEmail, password });
+      // Supabase may also return a user with no identities (and no error)
+      // when the email is already registered — treat both as "exists".
+      const alreadyExists = Boolean(
+        (signUp.error && /already registered|already exists/i.test(signUp.error.message)) ||
+        (signUp.data?.user && (signUp.data.user.identities?.length ?? 1) === 0),
+      );
+      if (signUp.error && !alreadyExists) {
+        setError(signUp.error.message);
+        return;
+      }
+      if (alreadyExists) {
+        // Recovery: the login exists but registration may never have
+        // completed. Sign in with the password just entered, then register.
+        const signIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+        if (signIn.error) {
+          setRecovering(true);
+          setError('An account with this email already exists, but that password did not sign you in (or the email is not confirmed yet — check your inbox for the confirmation link). Enter the correct password and submit again to finish your registration.');
+          return;
+        }
+        await register();
+        setDone(true);
+        return;
+      }
+      await register();
       setDone(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Signup could not be saved. Please try again.';
-      setError(/already registered|duplicate/i.test(msg)
-        ? 'This business email is already registered with this seller. Please sign in instead.'
-        : msg);
+      if (/already registered|duplicate/i.test(msg)) {
+        setError('This business email is already registered with this seller. Please sign in instead — if your signup is still waiting, ask the seller to approve it.');
+      } else {
+        // The login may already be created even though registration failed;
+        // the same form finishes it on the next submit (sign-in + register).
+        setRecovering(true);
+        setError(`${msg} If your login was already created, submit again with the same email and password to finish your registration.`);
+      }
     } finally {
       setBusy(false);
     }
@@ -119,7 +155,7 @@ export default function ClientSignup({ sellerId }: { sellerId: string }) {
             <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
             <label>Website (optional)<input type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://yourwebsite.com" /></label>
             {error && <p className="err">{error}</p>}
-            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Request account'}</button>
+            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : recovering ? 'Finish registration' : 'Request account'}</button>
             <p className="muted small">Your account starts as pending. The seller approves it before you can sign in — no payment is taken here.</p>
           </form>
         )}

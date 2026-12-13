@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { answerQuestionDetailed, answerSourceLabel, buildKnowledge, enabledFields, fieldPlaceholder, fieldPrompt, validateField } from '../lib/chatbot';
+import {
+  answerQuestionDetailed, answerSourceLabel, buildKnowledge, enabledFields,
+  clampCustomWidth, fieldPlaceholder, fieldPrompt, isLeadIntent, leadCaptureEnabled,
+  offlineState, validateField, waitTimeMs,
+} from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
 import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
@@ -9,18 +13,30 @@ interface Props {
   messages: ChatMessage[];
   sources: KnowledgeSource[];
   onMessages: (msgs: ChatMessage[]) => void;
-  onLead: (name: string, phone: string, note: string, collectedData: Record<string, string>) => void;
+  /**
+   * Save a captured lead. Backward compatible: existing void callbacks
+   * keep working (undefined = saved). Return/resolve `false` — or throw —
+   * when the lead was NOT saved, and the widget tells the visitor honestly
+   * and offers a retry instead of claiming the details were sent.
+   */
+  onLead: (
+    name: string,
+    phone: string,
+    note: string,
+    collectedData: Record<string, string>,
+  ) => void | boolean | Promise<boolean | void>;
   accent: string;
   // Live-preview mode (Chatbot Builder): the widget is positioned inside
   // the preview frame instead of fixed to the browser corner.
   preview?: boolean;
 }
 
-const LEAD_INTENT = [
-  'book', 'booking', 'appointment', 'reserve', 'reservation', 'order',
-  'contact', 'rabta', 'call karein', 'call karen', 'number dein',
-  'book karna', 'appointment chahiye',
-];
+interface PendingLead {
+  name: string;
+  phone: string;
+  note: string;
+  data: Record<string, string>;
+}
 
 export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon; size?: number; iconUrl?: string }) {
   const s = { width: size, height: size, display: 'inline-block', verticalAlign: 'middle' } as const;
@@ -67,6 +83,9 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
+  // Sends are serialised: while a reply (or a lead save) is in flight the
+  // input is disabled, so two quick messages can never race and drop one.
+  const [busy, setBusy] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [fieldIdx, setFieldIdx] = useState(0);
   const [collected, setCollected] = useState<Record<string, string>>({});
@@ -74,7 +93,15 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   // never to the website visitor.
   const [answerSource, setAnswerSource] = useState<string | null>(null);
   const [leadNote, setLeadNote] = useState('');
+  // A lead whose save honestly failed — kept so the visitor can retry
+  // without re-typing every field.
+  const [pendingLead, setPendingLead] = useState<PendingLead | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const timersRef = useRef<Map<number, () => void>>(new Map());
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   const [leadOnly, setLeadOnly] = useState(false);
   const allFields = enabledFields(agent);
@@ -84,7 +111,8 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   // The client-facing widget uses the widget colour theme chosen in Bot
   // Builder → Appearance (Classic is black, matching the dashboard).
   const shade = widgetThemeColor(w);
-  const boxWidth = w.size === 'custom' ? Math.min(480, Math.max(280, w.customWidth ?? 360)) : undefined;
+  // Custom width 0 / blank / junk falls back to the 360px default.
+  const boxWidth = w.size === 'custom' ? clampCustomWidth(w.customWidth) : undefined;
   const boxStyle: React.CSSProperties =
     w.size === 'custom'
       ? { width: boxWidth, maxWidth: 'calc(100vw - 32px)' }
@@ -95,100 +123,232 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       : { background: shade };
   const posClass = w.position === 'left' ? ' pos-left' : '';
 
+  // Honest bot state from the seller's own Bot Builder settings.
+  const waitMs = waitTimeMs(agent);
+  const leadCapture = leadCaptureEnabled(agent);
+  const offline = offlineState(agent);
+  const headerSubline = offline.offline
+    ? `${businessName} · Away`
+    : waitMs > 0
+      ? `${businessName} · Online`
+      : `${businessName} · Online - Replies instantly`;
+
+  // Clear every pending reply timer on unmount — no setState (and no
+  // onMessages) after the widget is gone.
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = timersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const [id, resolve] of timers) {
+        window.clearTimeout(id);
+        resolve();
+      }
+      timers.clear();
+    };
+  }, []);
+
   useEffect(() => {
     if (open && messages.length === 0) {
-      onMessages([{ role: 'agent', text: agent.firstMessage || agent.greeting, at: new Date().toISOString() }]);
+      const first = offline.offline
+        ? offline.message + (leadCapture
+          ? ''
+          : ` Please contact ${businessName} directly${agent.transferPhone ? ` on ${agent.transferPhone}` : ''}.`)
+        : agent.firstMessage || agent.greeting;
+      onMessages([{ role: 'agent', text: first, at: new Date().toISOString() }]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, typing, open]);
+  }, [messages, typing, open, pendingLead]);
 
-  function agentReply(base: ChatMessage[], text: string) {
+  /**
+   * Show the typing bubble, then the reply, honouring the seller's wait
+   * time: total delay from `startedAt` is waitMs, so time already spent
+   * waiting for the brain is not waited twice.
+   */
+  function agentReply(base: ChatMessage[], text: string, startedAt = Date.now()): Promise<void> {
+    if (!mountedRef.current) return Promise.resolve();
     setTyping(true);
-    window.setTimeout(() => {
-      onMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
-      setTyping(false);
-    }, 650);
+    const delay = Math.max(0, waitMs - (Date.now() - startedAt));
+    return new Promise<void>((resolve) => {
+      const id = window.setTimeout(() => {
+        timersRef.current.delete(id);
+        if (mountedRef.current) {
+          onMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
+          setTyping(false);
+        }
+        resolve();
+      }, delay);
+      timersRef.current.set(id, resolve);
+    });
   }
 
-  function finishCollection(base: ChatMessage[], data: Record<string, string>) {
+  function leadSavedText(): string {
+    return isRealMode
+      ? `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm.`
+      : `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm. (Demo: the lead has been saved in the Leads list of the seller dashboard.)`;
+  }
+
+  function leadFailedText(): string {
+    return `Sorry — I could not send your details to ${businessName} just now, so nothing has been saved yet. Please tap "Retry sending details" below to try again${agent.transferPhone ? `, or contact ${businessName} directly on ${agent.transferPhone}` : ''}.`;
+  }
+
+  /** Returns true only when the lead really saved (or a legacy void callback ran). */
+  async function saveLead(lead: PendingLead): Promise<boolean> {
+    try {
+      const result = await onLead(lead.name, lead.phone, lead.note, lead.data);
+      return result !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  async function finishCollection(base: ChatMessage[], data: Record<string, string>, startedAt: number) {
     const name = data.name || 'Visitor';
     const phone = data.phone || '—';
     const summary = fields
       .filter((f) => data[f.key])
       .map((f) => `${f.label}: ${data[f.key]}`)
       .join(' · ');
-    onLead(name, phone, `${leadNote}${summary ? ` | ${summary}` : ''}`, data);
+    const lead: PendingLead = {
+      name,
+      phone,
+      note: `${leadNote}${summary ? ` | ${summary}` : ''}`,
+      data,
+    };
+    const saved = await saveLead(lead);
+    if (!mountedRef.current) return;
     setLeadOnly(false);
     setCollecting(false);
     setFieldIdx(0);
     setCollected({});
     setLeadNote('');
-    agentReply(
-      base,
-      isRealMode
-        ? `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm.`
-        : `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm. (Demo: the lead has been saved in the Leads list of the seller dashboard.)`,
-    );
+    if (saved) {
+      setPendingLead(null);
+      await agentReply(base, leadSavedText(), startedAt);
+    } else {
+      // Honest failure: do not claim the details were sent. Keep them for
+      // a one-tap retry.
+      setPendingLead(lead);
+      await agentReply(base, leadFailedText(), startedAt);
+    }
+  }
+
+  async function retryLead() {
+    if (!pendingLead || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const saved = await saveLead(pendingLead);
+      if (!mountedRef.current) return;
+      if (saved) {
+        setPendingLead(null);
+        await agentReply(messagesRef.current, leadSavedText());
+      } else {
+        await agentReply(messagesRef.current, leadFailedText());
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   async function send() {
     const text = draft.trim();
-    if (!text) return;
-    setDraft('');
-    const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
-    onMessages(withUser);
+    if (!text || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    const startedAt = Date.now();
+    try {
+      setDraft('');
+      const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
+      onMessages(withUser);
 
-    // Data-collection flow: ask each enabled field in turn.
-    if (collecting && currentField) {
-      const err = validateField(currentField, text);
-      if (err) {
-        agentReply(withUser, err);
+      // Lead capture was switched off mid-collection (live preview): stop
+      // collecting at once and answer normally instead.
+      const collectingNow = collecting && leadCapture;
+      if (collecting && !leadCapture) {
+        setCollecting(false);
+        setLeadOnly(false);
+        setFieldIdx(0);
+        setCollected({});
+        setLeadNote('');
+      }
+
+      // Data-collection flow: ask each enabled field in turn.
+      if (collectingNow && currentField) {
+        const err = validateField(currentField, text);
+        if (err) {
+          await agentReply(withUser, err, startedAt);
+          return;
+        }
+        const data = { ...collected, [currentField.key]: text };
+        setCollected(data);
+        const next = fieldIdx + 1;
+        if (next >= fields.length) {
+          await finishCollection(withUser, data, startedAt);
+        } else {
+          setFieldIdx(next);
+          await agentReply(withUser, fieldPrompt(fields[next]), startedAt);
+        }
         return;
       }
-      const data = { ...collected, [currentField.key]: text };
-      setCollected(data);
-      const next = fieldIdx + 1;
-      if (next >= fields.length) {
-        finishCollection(withUser, data);
-      } else {
-        setFieldIdx(next);
-        agentReply(withUser, fieldPrompt(fields[next]));
+
+      // Booking / order / contact intent starts collection ONLY when lead
+      // capture is on. When it is off, the brain answers with facts and a
+      // direct-contact route — no name/phone is asked for, no callback or
+      // captured booking is promised. Whole-word matching, so "facebook"
+      // and "border" never trigger this.
+      if (leadCapture && isLeadIntent(text)) {
+        setLeadOnly(false);
+        setCollecting(true);
+        setFieldIdx(0);
+        setCollected({});
+        setLeadNote(`Lead from widget: "${text}"`);
+        await agentReply(
+          withUser,
+          `Certainly! I just need a few details to complete your booking. ${fieldPrompt(fields[0])}`,
+          startedAt,
+        );
+        return;
       }
-      return;
-    }
 
-    const lower = text.toLowerCase();
-    if (LEAD_INTENT.some((w2) => lower.includes(w2))) {
-      setLeadOnly(false);
-      setCollecting(true);
-      setFieldIdx(0);
-      setCollected({});
-      setLeadNote(`Lead from widget: "${text}"`);
-      agentReply(withUser, `Certainly! I just need a few details to complete your booking. ${fieldPrompt(fields[0])}`);
-      return;
+      // Batch 9: agent's own prompt + last turns go to Gemini with the
+      // question; keyword matcher stays the fallback. The lead-capture
+      // flag travels with the question so neither brain asks for a
+      // name/phone when the seller turned capture off.
+      const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+      const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, {
+        agent,
+        history,
+        channel: 'chat',
+        leadCapture,
+      });
+      if (!mountedRef.current) return;
+      setAnswerSource(answerSourceLabel(result.source));
+      if (leadCapture && result.needsLead) {
+        // Unknown or escalation: honest reply, then collect name + phone so
+        // the business follows up instead of losing the visitor.
+        setLeadOnly(true);
+        setCollecting(true);
+        setFieldIdx(0);
+        setCollected({});
+        setLeadNote(`Callback request from widget: "${text}"`);
+        await agentReply(
+          withUser,
+          `${result.text} ${fieldPrompt(allFields.find((f) => f.key === 'name') ?? allFields[0])}`,
+          startedAt,
+        );
+        return;
+      }
+      await agentReply(withUser, result.text, startedAt);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-
-    // Batch 9: agent's own prompt + last turns go to Gemini with the
-    // question; keyword matcher stays the fallback.
-    const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
-    const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, { agent, history, channel: 'chat' });
-    setAnswerSource(answerSourceLabel(result.source));
-    if (result.needsLead) {
-      // Unknown or escalation: honest reply, then collect name + phone so
-      // the business follows up instead of losing the visitor.
-      setLeadOnly(true);
-      setCollecting(true);
-      setFieldIdx(0);
-      setCollected({});
-      setLeadNote(`Callback request from widget: "${text}"`);
-      agentReply(withUser, `${result.text} ${fieldPrompt(allFields.find((f) => f.key === 'name') ?? allFields[0])}`);
-      return;
-    }
-    agentReply(withUser, result.text);
   }
 
   if (!open) {
@@ -198,6 +358,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         style={fabStyle}
         onClick={() => setOpen(true)}
         aria-label="Open chat"
+        aria-expanded={false}
       >
         <WidgetIconMark icon={w.icon} iconUrl={w.iconUrl} /> Chat with us
       </button>
@@ -217,10 +378,10 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           )}
           <div>
             <strong>{agent.name}</strong>
-            <div className="widget-sub">{businessName} · Online - Replies instantly</div>
+            <div className="widget-sub">{headerSubline}</div>
           </div>
         </div>
-        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat">✕</button>
+        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat" aria-expanded={true}>✕</button>
       </div>
       <div className="widget-body" ref={scrollRef}>
         {preview && answerSource && <p className="muted small" style={{ padding: '4px 12px 0' }}>Preview only — last answer: {answerSource}</p>}
@@ -228,6 +389,17 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
         {typing && <div className="bubble agent typing">Typing…</div>}
+        {pendingLead && !typing && (
+          <button
+            type="button"
+            className="btn small"
+            style={{ margin: '4px 12px 8px' }}
+            onClick={retryLead}
+            disabled={busy}
+          >
+            Retry sending details
+          </button>
+        )}
       </div>
       <div className="widget-input">
         <input
@@ -236,8 +408,9 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           onKeyDown={(e) => e.key === 'Enter' && send()}
           placeholder={currentField ? fieldPlaceholder(currentField) : 'Type your question… e.g. haircut price?'}
           aria-label="Type your question"
+          disabled={busy}
         />
-        <button onClick={send} style={{ background: shade }}>Send</button>
+        <button onClick={send} style={{ background: shade }} disabled={busy}>Send</button>
       </div>
     </div>
   );

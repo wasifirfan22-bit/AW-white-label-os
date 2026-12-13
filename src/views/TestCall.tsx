@@ -301,6 +301,18 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       return;
     }
     if (isBookingIntent(text)) {
+      if (agent.botLeadCapture === false) {
+        // Lead capture OFF for this agent: never collect booking fields
+        // and never promise a callback/confirmation from this call.
+        // Answer informationally and route to the business directly
+        // (transfer number when set). Default (undefined/true) is
+        // unchanged below.
+        const transferPhone = agent.transferPhone?.trim();
+        agentSay(transferPhone
+          ? `I can't take booking details on this call, but I can answer questions about ${client.businessName}. To book, please contact ${client.businessName} directly on ${transferPhone}. Is there anything else I can help with?`
+          : `I can't take booking details on this call, but I can answer questions about ${client.businessName}. To book, please contact ${client.businessName} directly. Is there anything else I can help with?`);
+        return;
+      }
       const fields = enabledFields(agent);
       collectingRef.current = { fields, index: 0, purpose: 'booking' };
       agentSay(`Of course! I'll take a few details to complete your booking. ${fieldPrompt(fields[0])}`);

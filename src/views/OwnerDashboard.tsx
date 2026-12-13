@@ -30,6 +30,7 @@ import {
 } from '../lib/realData';
 import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } from '../lib/audit';
 import { addYear, expiryLabel, expiryStatus } from '../lib/expiry';
+import { waDigits } from '../lib/clientShare';
 
 interface Props {
   state: AppState;
@@ -68,7 +69,14 @@ function blankToNull(v: string): string | null {
 // Owner data export (Phase 2 owner authority): download the rows already
 // loaded on screen as CSV. No keys or secrets are ever included.
 function downloadCsv(filename: string, rows: Array<Array<string | number>>): void {
-  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  // Neutralise spreadsheet formula injection: a cell starting with
+  // = + - @ (or tab/CR, which some sheets strip first) is prefixed with
+  // a single quote so Excel/Sheets show it as text, never run it.
+  const esc = (v: string | number) => {
+    const raw = String(v);
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
   const a = document.createElement('a');
@@ -192,9 +200,17 @@ export default function OwnerDashboard({
   }, [realMode]);
 
   async function save() {
+    const feeNum = Number(fee);
+    const foundingNum = foundingFee.trim() === '' ? null : Number(foundingFee);
+    const feeInRange = (n: number) => Number.isFinite(n) && n >= 1 && n <= 5000;
+    if (!feeInRange(feeNum) || (foundingNum !== null && !feeInRange(foundingNum))) {
+      setMsg('');
+      setError('Yearly fee must be between $1 and $5,000 (founding fee too, when set). Nothing was saved — fix the fee and save again.');
+      return;
+    }
     const settings: PlatformSettings = {
-      yearlyFeePkr: Math.max(0, Number(fee) || 0),
-      foundingFeePkr: foundingFee.trim() === '' ? null : Math.max(0, Number(foundingFee) || 0),
+      yearlyFeePkr: feeNum,
+      foundingFeePkr: foundingNum,
       foundingLabel: foundingLabel.trim() || 'Founding seller offer',
       phonePriceUsd: Math.max(0, Number(phonePrice) || 0),
       domainPriceUsd: Math.max(0, Number(domainPrice) || 0),
@@ -425,6 +441,10 @@ export default function OwnerDashboard({
   async function verifyRequest(r: PaymentRequest) {
     setRequestMsg('');
     setError('');
+    if (r.status !== 'pending') {
+      setError('This payment request is no longer pending (already verified or rejected), so it was not verified again.');
+      return;
+    }
     if (realMode) {
       setBusy(true);
       const { error: verifyError } = await verifyPaymentRequest(r);
@@ -444,6 +464,10 @@ export default function OwnerDashboard({
   }
 
   async function rejectRequest(r: PaymentRequest) {
+    if (r.status !== 'pending') {
+      setError('This payment request is no longer pending (already verified or rejected), so it was not changed.');
+      return;
+    }
     const note = window.prompt('Reason for rejection (optional):', '');
     if (note === null) return;
     setRequestMsg('');
@@ -467,8 +491,10 @@ export default function OwnerDashboard({
 
   // ---- Seller oversight bundle (real: Supabase; demo: demo store) ----
   function waLink(phone: string, text?: string): string {
-    const digits = phone.replace(/\D/g, '');
-    const intl = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
+    // Same normalisation as the seller side: keep the full international
+    // number as entered (+1/+44/+971/+92 …), never prepend a country code
+    // to a number that already has one.
+    const intl = waDigits(phone);
     return text ? `https://wa.me/${intl}?text=${encodeURIComponent(text)}` : `https://wa.me/${intl}`;
   }
 
@@ -606,7 +632,7 @@ export default function OwnerDashboard({
         </div>
         <div className="row-actions">
           <button className="btn light-btn" onClick={onBack}>Back to landing page</button>
-          <button className="btn light-btn" onClick={onSignOut ? onSignOut : () => { window.location.hash = ''; }}>Sign out</button>
+          <button className="btn light-btn" onClick={onSignOut ?? onBack}>Sign out</button>
         </div>
       </header>
 
@@ -629,10 +655,10 @@ export default function OwnerDashboard({
         <p className="muted">Set the yearly fee sellers pay, in US dollars (seed $249/year — change it here any time). The landing, pricing and checkout pages always show the values set here.</p>
         <div className="form-grid">
           <label>Yearly platform fee (USD $)
-            <input type="number" min="0" value={fee} onChange={(e) => setFee(e.target.value)} />
+            <input type="number" min="1" max="5000" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
           <label>Founding / discount fee (USD $, leave blank for no discount)
-            <input type="number" min="0" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 199" />
+            <input type="number" min="1" max="5000" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 199" />
           </label>
           <label>Founding offer label
             <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} />

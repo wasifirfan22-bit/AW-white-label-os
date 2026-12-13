@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import TestCall from './TestCall';
 import type { Agent, CallDoneResult, Client, KnowledgeSource } from '../lib/types';
 import { isRealMode } from '../lib/supabase';
-import { incrementAgentCalls, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
+import { incrementAgentCalls, insertPublicBooking, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
+import { appointmentFromCollected } from '../lib/bookings';
 
 interface Props {
   agentId: string;
@@ -22,6 +23,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   const [calling, setCalling] = useState(false);
   const [bundle, setBundle] = useState<PublicAgentBundle | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
+  const [saveNotice, setSaveNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!isRealMode) return;
@@ -48,35 +50,75 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     const data = result.collected;
     if (isRealMode && bundle) {
       const summary = Object.entries(data).map(([k, v]) => `${k}: ${v}`).join(' · ');
-      insertPublicLead({
-        sellerId: bundle.sellerId,
-        clientId: bundle.client.id,
-        agentId: bundle.agent.id,
-        name: data.name || 'Test Call Visitor',
-        phone: data.phone || '—',
-        note: `Lead from test call: ${summary}`,
-        source: 'test_call',
-        collectedData: data,
-      }).then(({ error }) => {
-        if (error) console.error('Test lead insert failed:', error);
-      });
-      // Batch 3 fix: the old code returned here without ever incrementing
-      // the agent's call count, so test-link calls never counted.
-      incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).then(({ error }) => {
-        if (error) console.error('Test-link call count update failed:', error);
-      });
-      // Batch 5: persist the call itself (transcript + real duration) so
-      // the seller sees it in Conversations after reload. Anonymous
-      // visitors cannot write the calls table directly — the RPC does it.
-      insertPublicCall({
-        agentId: bundle.agent.id,
-        clientId: bundle.client.id,
-        callerNumber: data.phone || '—',
-        summary: `Lead from test call: ${summary}`,
-        transcript: result.transcript,
-        durationSec: result.durationSec,
-      }).then(({ error }) => {
-        if (error) console.error('Test-link call record failed:', error);
+      const appointment = appointmentFromCollected(data);
+      setSaveNotice({ ok: true, text: 'Saving your details…' });
+      // Save lead + call record (+ booking when an appointment was given)
+      // and tell the visitor honestly if any of it failed — never claim
+      // success from a console-only error.
+      const jobs: Array<{ label: string; run: Promise<{ error: string | null }> }> = [
+        {
+          label: 'your contact details',
+          run: insertPublicLead({
+            sellerId: bundle.sellerId,
+            clientId: bundle.client.id,
+            agentId: bundle.agent.id,
+            name: data.name || 'Test Call Visitor',
+            phone: data.phone || '—',
+            note: `Lead from test call: ${summary}`,
+            source: 'test_call',
+            collectedData: data,
+          }),
+        },
+        {
+          label: 'the call record',
+          run: insertPublicCall({
+            agentId: bundle.agent.id,
+            clientId: bundle.client.id,
+            callerNumber: data.phone || '—',
+            summary: `Lead from test call: ${summary}`,
+            transcript: result.transcript,
+            durationSec: result.durationSec,
+          }),
+        },
+        {
+          label: 'the call count',
+          run: incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0),
+        },
+      ];
+      if (appointment) {
+        jobs.push({
+          label: 'your appointment booking',
+          run: insertPublicBooking({
+            sellerId: bundle.sellerId,
+            clientId: bundle.client.id,
+            agentId: bundle.agent.id,
+            name: data.name || 'Test Call Visitor',
+            phone: data.phone || '—',
+            service: data.service || '',
+            appointment,
+            source: 'test_call',
+          }),
+        });
+      }
+      Promise.allSettled(jobs.map((j) => j.run)).then((results) => {
+        const failed = results
+          .map((r, idx) => ({ r, label: jobs[idx].label }))
+          .filter(({ r }) => r.status === 'rejected' || r.value.error)
+          .map(({ label }) => label);
+        if (failed.length) {
+          console.error('Test-link save failed for:', failed.join(', '));
+          setSaveNotice({
+            ok: false,
+            text: `Sorry — we could not save ${failed.join(' and ')}. Please contact the business directly so they do not miss you${appointment ? ' or your appointment' : ''}.`,
+          });
+        } else {
+          setSaveNotice({
+            ok: true,
+            text: appointment
+              ? 'Thank you — your details and appointment request were saved. The business will confirm shortly.'
+              : 'Thank you — your details were saved and sent to the business.',
+          });
+        }
       });
       return;
     }
@@ -131,6 +173,8 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
 
   if (calling) {
     return (
+      <>
+      {saveNotice && <p className={saveNotice.ok ? 'ok' : 'err'} role="status">{saveNotice.text}</p>}
       <TestCall
         client={realClient}
         agent={realAgent}
@@ -140,6 +184,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         onCallDone={handleCallDone}
         closeLabel="Back to demo card"
       />
+      </>
     );
   }
 
@@ -155,6 +200,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         <div className="cta-row center">
           <button className="btn big call-btn-green" onClick={() => setCalling(true)}>Call {realAgent.name}</button>
         </div>
+        {saveNotice && <p className={saveNotice.ok ? 'ok' : 'err'} role="status">{saveNotice.text}</p>}
         <p className="muted small">
           Test simulation — no real phone number is used. Details shared are saved as a demo lead.
         </p>

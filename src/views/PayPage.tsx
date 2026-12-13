@@ -19,7 +19,8 @@ import { formatMoney, sellerCurrency } from '../lib/config';
 interface Props {
   token: string;
   state: AppState;
-  onConfirmPaid: (token: string, reference: string) => void;
+  // May be async: resolve true/void on success, false (or throw) on failure.
+  onConfirmPaid: (token: string, reference: string) => Promise<boolean> | boolean | void;
   onHome: () => void;
 }
 
@@ -43,6 +44,26 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
   const [loadError, setLoadError] = useState('');
   const [reference, setReference] = useState('');
   const [done, setDone] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
+
+  async function handleConfirmPaid() {
+    if (submitting) return;
+    setSubmitting(true);
+    setConfirmError('');
+    try {
+      const ok = await onConfirmPaid(token, reference.trim());
+      if (ok === false) {
+        setConfirmError('Your payment confirmation could not be recorded. Please check your connection and tap “I Have Paid” again — do not pay twice.');
+        return;
+      }
+      setDone(true);
+    } catch {
+      setConfirmError('Your payment confirmation could not be recorded. Please check your connection and tap “I Have Paid” again — do not pay twice.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   useEffect(() => {
     const local = state.paymentLinks.find((l) => l.token === token);
@@ -163,15 +184,13 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
                 <div className="cta-row">
                   <button
                     className="btn primary big"
-                    disabled={!hasPayDetails}
-                    onClick={() => {
-                      onConfirmPaid(token, reference.trim());
-                      setDone(true);
-                    }}
+                    disabled={!hasPayDetails || submitting}
+                    onClick={handleConfirmPaid}
                   >
-                    I Have Paid
+                    {submitting ? 'Recording…' : 'I Have Paid'}
                   </button>
                 </div>
+                {confirmError && <p className="err" role="alert">{confirmError}</p>}
                 <p className="muted small">
                   Pay the amount above, then tap “I Have Paid”. Your seller verifies the payment before
                   it is marked as received.

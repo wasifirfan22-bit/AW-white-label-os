@@ -433,6 +433,30 @@ export interface Referral {
   demo: boolean;
 }
 
+// A request to connect a phone number to an agent (Phone Numbers tab).
+// Real mode: one row in public.phone_setup_requests (DELTA #10/#12),
+// scoped to the seller by RLS. Status starts at 'setup_pending' (DB
+// default — the client never sends a status) and only a verified live
+// connection may move it to 'connected'; the UI renders "Connected" only
+// for that DB status. A SIP password is NEVER part of this record.
+export type PhoneSetupKind = 'new' | 'forwarding' | 'sip';
+export type PhoneSetupStatus = 'setup_pending' | 'in_progress' | 'connected' | 'rejected' | 'cancelled';
+
+export interface PhoneSetup {
+  id: string;
+  sellerId?: string; // real mode only
+  clientId?: string; // the agent's client, when known
+  agentId: string;
+  kind: PhoneSetupKind;
+  country: string;
+  existingNumber?: string; // forwarding / SIP number, international format
+  sipHost?: string;
+  sipUsername?: string; // username only — never a SIP password
+  status: PhoneSetupStatus;
+  createdAt: string;
+  demo: boolean;
+}
+
 export interface AppState {
   brand: Brand;
   settings: PlatformSettings;
@@ -447,6 +471,11 @@ export interface AppState {
   payments: PaymentRecord[];
   paymentLinks: PaymentLink[];
   bookings: Booking[];
+  phoneSetups: PhoneSetup[];
+  // Real mode only: true when phone_setup_requests could not be read
+  // (DELTA #10/#12 not run yet). The dashboard shows an honest
+  // unavailable note instead of crashing or faking saved setups.
+  phoneSetupsUnavailable?: boolean;
   webhooks: Webhook[];
   referrals: Referral[];
   chats: Record<string, ChatMessage[]>; // by clientId

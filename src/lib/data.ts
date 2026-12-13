@@ -26,10 +26,15 @@ import {
   type Lead,
   type PaymentRecord,
   type PaymentLink,
+  type PhoneSetup,
+  type PhoneSetupKind,
+  type PhoneSetupStatus,
   type PlatformSettings,
   type Prospect,
   type ProspectStatus,
   type Referral,
+  type SmsAction,
+  type TransferAction,
   type SupportMessage,
   type VoiceProvider,
   type Webhook,
@@ -75,11 +80,35 @@ function fail(error: { message: string } | null): void {
   if (error) throw new Error(error.message);
 }
 
+// Cached seller id, KEYED BY AUTH UID: signing out and in as a different
+// seller in the same browser must never reuse the previous seller's id
+// (that leaked one account's workspace into another). The cache is also
+// cleared on any auth change to a different / no user.
 let cachedSellerId: string | null = null;
+let cachedSellerUid: string | null = null;
+
+export function clearCachedSellerId(): void {
+  cachedSellerId = null;
+  cachedSellerUid = null;
+}
+
+if (supabase) {
+  supabase.auth.onAuthStateChange((_event, session) => {
+    const uid = session?.user?.id ?? null;
+    if (uid !== cachedSellerUid) clearCachedSellerId();
+  });
+}
 
 export async function getSellerId(): Promise<string> {
   const sb = requireSupabase();
-  if (cachedSellerId) return cachedSellerId;
+  const { data: sessionData } = await sb.auth.getSession();
+  const uid = sessionData.session?.user?.id ?? null;
+  if (!uid) {
+    clearCachedSellerId();
+    throw new Error('No active seller account was found for this login. Please contact the platform owner to activate your seller account.');
+  }
+  if (cachedSellerId && cachedSellerUid === uid) return cachedSellerId;
+  clearCachedSellerId();
   const first = await sb.rpc('my_seller_id');
   fail(first.error);
   let id = (first.data as string | null) ?? null;
@@ -92,6 +121,7 @@ export async function getSellerId(): Promise<string> {
     throw new Error('No active seller account was found for this login. Please contact the platform owner to activate your seller account.');
   }
   cachedSellerId = id;
+  cachedSellerUid = uid;
   return id;
 }
 
@@ -119,6 +149,9 @@ interface ClientRow {
   contact_phone: string | null;
   // DELTA #6: Google review link the seller shares with the client.
   review_url: string | null;
+  // DELTA #13: client business website. Optional because rows read from
+  // a database where DELTA #13 has not run yet have no such column.
+  website?: string | null;
   // DELTA #4 client claim: linked Auth user id, null until the client
   // signs in with the contact email.
   user_id: string | null;
@@ -210,6 +243,17 @@ interface InvoiceRow {
   method: string | null;
   status: string;
   created_at: string;
+  // Optional columns (added by a later delta): present only once that
+  // SQL has run. Reads/writes must tolerate their absence.
+  link_id?: string | null;
+  label?: string | null;
+}
+
+function isMissingColumnError(error: { message: string } | null, columns: string[]): boolean {
+  if (!error) return false;
+  const m = error.message.toLowerCase();
+  return columns.some((c) => m.includes(c)) &&
+    (m.includes('column') || m.includes('schema cache') || m.includes('could not find'));
 }
 
 interface SubscriptionRow {
@@ -236,6 +280,7 @@ function clientFromRow(r: ClientRow): Client {
     contactEmail: r.contact_email || undefined,
     contactPhone: r.contact_phone || undefined,
     reviewUrl: r.review_url || undefined,
+    website: r.website || undefined,
     userId: r.user_id ?? null,
     status: (['pending', 'active', 'suspended'].includes(r.status ?? '') ? r.status : 'active') as Client['status'],
     demo: false,
@@ -276,8 +321,64 @@ function parseWidget(raw: unknown): WidgetSettings {
   };
 }
 
+// Agent fields with no agents-table column (build-form website, SMS &
+// Transfer tab, integration request) persist inside the widget_settings
+// jsonb under an `extras` key, next to the widget appearance keys and
+// the `bot` key — the same pattern the Bot Builder fields already use.
+// Before this (2026-12-12 wave-2 audit) they lived only in memory in
+// real mode and reset on every reload. parseWidget deliberately does
+// not surface `extras` on WidgetSettings; agentEditableFields writes it
+// after spreading a.widget so a stale copy can never clobber the
+// current values, and the widget/bot keys are written alongside it.
+interface AgentExtras {
+  website?: string;
+  transferPhone?: string;
+  smsActions?: SmsAction[];
+  smsEnabled?: boolean;
+  transferActions?: TransferAction[];
+  integrationRequest?: string;
+}
+
+function parseAgentExtras(raw: unknown): AgentExtras {
+  if (!raw || typeof raw !== 'object') return {};
+  const extras = (raw as Record<string, unknown>).extras;
+  if (!extras || typeof extras !== 'object') return {};
+  const o = extras as Record<string, unknown>;
+  const smsActions: SmsAction[] = [];
+  if (Array.isArray(o.smsActions)) {
+    for (const item of o.smsActions) {
+      if (item && typeof item === 'object') {
+        const a = item as Record<string, unknown>;
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.message === 'string') {
+          smsActions.push({ id: a.id, name: a.name, message: a.message });
+        }
+      }
+    }
+  }
+  const transferActions: TransferAction[] = [];
+  if (Array.isArray(o.transferActions)) {
+    for (const item of o.transferActions) {
+      if (item && typeof item === 'object') {
+        const a = item as Record<string, unknown>;
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.phone === 'string') {
+          transferActions.push({ id: a.id, name: a.name, phone: a.phone });
+        }
+      }
+    }
+  }
+  return {
+    website: typeof o.website === 'string' && o.website ? o.website : undefined,
+    transferPhone: typeof o.transferPhone === 'string' && o.transferPhone ? o.transferPhone : undefined,
+    smsActions: smsActions.length ? smsActions : undefined,
+    smsEnabled: typeof o.smsEnabled === 'boolean' ? o.smsEnabled : undefined,
+    transferActions: transferActions.length ? transferActions : undefined,
+    integrationRequest: typeof o.integrationRequest === 'string' && o.integrationRequest ? o.integrationRequest : undefined,
+  };
+}
+
 function agentFromRow(r: AgentRow, knowledge: string): Agent {
   const status = (['draft', 'active', 'paused'].includes(r.status) ? r.status : 'draft') as AgentStatus;
+  const extras = parseAgentExtras(r.widget_settings);
   return {
     id: r.id,
     clientId: r.client_id,
@@ -319,6 +420,12 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     botAnswerStyle: parseWidget(r.widget_settings).bot?.answerStyle,
     botOfflineMessage: parseWidget(r.widget_settings).bot?.offlineMessage,
     botLeadCapture: parseWidget(r.widget_settings).bot?.leadCapture,
+    website: extras.website,
+    transferPhone: extras.transferPhone,
+    smsActions: extras.smsActions,
+    smsEnabled: extras.smsEnabled,
+    transferActions: extras.transferActions,
+    integrationRequest: extras.integrationRequest,
     callsCount: r.calls_count ?? 0,
     chatsCount: r.chats_count ?? 0,
     createdAt: r.created_at ? r.created_at.slice(0, 10) : undefined,
@@ -356,6 +463,16 @@ function agentEditableFields(a: Agent) {
         answerStyle: a.botAnswerStyle, offlineMessage: a.botOfflineMessage,
         leadCapture: a.botLeadCapture,
       },
+      // Written after the a.widget spread (like `bot` above) so the
+      // current agent values always win; see parseAgentExtras.
+      extras: {
+        website: a.website,
+        transferPhone: a.transferPhone,
+        smsActions: a.smsActions,
+        smsEnabled: a.smsEnabled,
+        transferActions: a.transferActions,
+        integrationRequest: a.integrationRequest,
+      },
     },
   };
 }
@@ -389,26 +506,39 @@ export async function listClients(): Promise<Client[]> {
 export async function createClient(client: Client): Promise<Client> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { data, error } = await sb
+  const base = {
+    id: client.id,
+    seller_id: sellerId,
+    business_name: client.businessName,
+    business_type: client.type,
+    phone: client.phone,
+    city: client.city === '—' ? null : client.city,
+    monthly_price_pkr: client.monthlyPrice,
+    contact_name: client.contactName?.trim() || null,
+    contact_email: client.contactEmail?.trim() || null,
+    contact_phone: client.contactPhone?.trim() || null,
+    review_url: client.reviewUrl?.trim() || null,
+    status: client.status ?? 'active',
+  };
+  // website is a DELTA #13 column: include it when set, and on a
+  // database where that delta has not run yet retry without it instead
+  // of failing the whole client save. The returned client then honestly
+  // has no website (it was not stored) rather than pretending it saved.
+  const website = client.website?.trim() || null;
+  const payload: Record<string, unknown> = website ? { ...base, website } : base;
+  const first = await sb
     .from('clients')
-    .upsert({
-      id: client.id,
-      seller_id: sellerId,
-      business_name: client.businessName,
-      business_type: client.type,
-      phone: client.phone,
-      city: client.city === '—' ? null : client.city,
-      monthly_price_pkr: client.monthlyPrice,
-      contact_name: client.contactName?.trim() || null,
-      contact_email: client.contactEmail?.trim() || null,
-      contact_phone: client.contactPhone?.trim() || null,
-      review_url: client.reviewUrl?.trim() || null,
-      status: client.status ?? 'active',
-    })
+    .upsert(payload)
     .select()
     .single();
-  fail(error);
-  return clientFromRow(data as ClientRow);
+  if (!first.error) return clientFromRow(first.data as ClientRow);
+  if (website && isMissingColumnError(first.error, ['website'])) {
+    const retry = await sb.from('clients').upsert(base).select().single();
+    fail(retry.error);
+    return clientFromRow(retry.data as ClientRow);
+  }
+  fail(first.error);
+  throw new Error('Client could not be saved. Please try again.');
 }
 
 export async function updateClientPrice(clientId: string, price: number): Promise<void> {
@@ -419,6 +549,10 @@ export async function updateClientPrice(clientId: string, price: number): Promis
 
 // Partial client update for the Clients edit form. Contact fields map to
 // the DELTA #3d columns; an empty string clears the stored value (null).
+// website maps to the DELTA #13 column: on a database where that delta
+// has not run yet, the rest of the update still saves and then this
+// throws a plain error — the website was NOT stored, and the caller
+// must not be told the whole edit saved.
 export async function updateClient(
   clientId: string,
   patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>,
@@ -434,9 +568,21 @@ export async function updateClient(
   if (patch.contactEmail !== undefined) row.contact_email = patch.contactEmail.trim() || null;
   if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone.trim() || null;
   if (patch.reviewUrl !== undefined) row.review_url = patch.reviewUrl.trim() || null;
+  if (patch.website !== undefined) row.website = patch.website.trim() || null;
   if (patch.status !== undefined) row.status = patch.status;
   if (Object.keys(row).length === 0) return;
   const { error } = await sb.from('clients').update(row).eq('id', clientId);
+  if (!error) return;
+  if ('website' in row && isMissingColumnError(error, ['website'])) {
+    const { website: _website, ...rest } = row;
+    if (Object.keys(rest).length > 0) {
+      const retry = await sb.from('clients').update(rest).eq('id', clientId);
+      fail(retry.error);
+    }
+    throw new Error(
+      'The other client changes were saved, but the website was not: the database update for client websites (DELTA #13) has not been run yet.',
+    );
+  }
   fail(error);
 }
 
@@ -880,8 +1026,8 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     yearlyFeePkr: Number(r.yearly_fee_pkr) || 249,
     foundingFeePkr: r.founding_fee_pkr,
     foundingLabel: r.founding_label || 'Founding seller offer',
-    phonePriceUsd: Number(r.phone_price_usd),
-    domainPriceUsd: Number(r.domain_price_usd),
+    phonePriceUsd: Number.isFinite(Number(r.phone_price_usd)) ? Number(r.phone_price_usd) : 5,
+    domainPriceUsd: Number.isFinite(Number(r.domain_price_usd)) ? Number(r.domain_price_usd) : 1,
     bankName: r.bank_name ?? null,
     accountTitle: r.account_title ?? null,
     iban: r.iban ?? null,
@@ -918,16 +1064,18 @@ export async function listInvoices(): Promise<PaymentRecord[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('invoices').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  // The invoices table has no label column, so the label is derived from the
-  // invoice date. The seller-entered label is kept in the UI until reload.
+  // Label/link come from the row when those columns exist; older
+  // databases without them fall back to a date-derived label and no
+  // link id (the Payments tab then uses its label+amount guard).
   return (data as InvoiceRow[]).map((r) => ({
     id: r.id,
     clientId: r.client_id ?? '',
-    label: `Invoice — ${dateOnly(r.created_at)}`,
+    label: r.label?.trim() ? r.label : `Invoice — ${dateOnly(r.created_at)}`,
     amount: r.amount_pkr ?? 0,
     method: invoiceMethodToUi(r.method),
     status: r.status === 'paid' ? 'Paid' : 'Pending',
     at: dateOnly(r.created_at),
+    linkId: r.link_id ?? undefined,
     demo: false,
   }));
 }
@@ -935,15 +1083,30 @@ export async function listInvoices(): Promise<PaymentRecord[]> {
 export async function createInvoice(record: PaymentRecord): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('invoices').upsert({
+  const base = {
     id: record.id,
     seller_id: sellerId,
     client_id: record.clientId || null,
     amount_pkr: record.amount,
     method: invoiceMethodToDb(record.method),
     status: record.status === 'Paid' ? 'paid' : 'pending',
-  });
-  fail(error);
+  };
+  // Persist link_id + label when those columns exist (double-verify
+  // guard + seller label survive reload). On a database where that
+  // delta has not run yet, retry without them instead of failing.
+  const withExtras = {
+    ...base,
+    ...(record.linkId ? { link_id: record.linkId } : {}),
+    ...(record.label ? { label: record.label } : {}),
+  };
+  const first = await sb.from('invoices').upsert(withExtras);
+  if (!first.error) return;
+  if (isMissingColumnError(first.error, ['link_id', 'label'])) {
+    const retry = await sb.from('invoices').upsert(base);
+    fail(retry.error);
+    return;
+  }
+  fail(first.error);
 }
 
 // ---------- Payment links (seller creates a direct pay link per client) ----------
@@ -1047,6 +1210,145 @@ export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
     periodEnd: r.period_end,
     status: (['active', 'expired', 'cancelled'].includes(r.status) ? r.status : 'active') as SubscriptionRecord['status'],
   }));
+}
+
+
+// ---------- Phone number setup requests (DELTA #10/#12) ----------
+// One row per request to connect a number to an agent. The seller UI can
+// insert/select/delete only: status is NEVER sent by the client, so the
+// DB default 'setup_pending' applies, and DELTA #12 revokes UPDATE from
+// authenticated so a seller cannot promote their own request to
+// 'connected'. Only a verified live connection (server/owner side) may
+// set that status. A SIP password is never accepted or stored.
+
+interface PhoneSetupRow {
+  id: string;
+  seller_id: string;
+  client_id: string | null;
+  agent_id: string | null;
+  kind: string;
+  country: string | null;
+  existing_number: string | null;
+  sip_host: string | null;
+  sip_username?: string | null;
+  status: string;
+  created_at: string;
+}
+
+function phoneSetupFromRow(r: PhoneSetupRow): PhoneSetup {
+  return {
+    id: r.id,
+    sellerId: r.seller_id,
+    clientId: r.client_id ?? undefined,
+    agentId: r.agent_id ?? '',
+    kind: (['new', 'forwarding', 'sip'].includes(r.kind) ? r.kind : 'new') as PhoneSetupKind,
+    country: r.country ?? '',
+    existingNumber: r.existing_number ?? undefined,
+    sipHost: r.sip_host ?? undefined,
+    sipUsername: r.sip_username ?? undefined,
+    status: (['setup_pending', 'in_progress', 'connected', 'rejected', 'cancelled'].includes(r.status)
+      ? r.status
+      : 'setup_pending') as PhoneSetupStatus,
+    createdAt: dateOnly(r.created_at),
+    demo: false,
+  };
+}
+
+function isMissingTableError(error: { message: string; code?: string } | null, table: string): boolean {
+  if (!error) return false;
+  if (error.code === '42P01' || error.code === 'PGRST205') return true;
+  const m = error.message.toLowerCase();
+  return m.includes(table) && (m.includes('does not exist') || m.includes('schema cache') || m.includes('could not find'));
+}
+
+export async function listPhoneSetups(): Promise<PhoneSetup[]> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('phone_setup_requests')
+    .select('*')
+    .eq('seller_id', sellerId)
+    .order('created_at', { ascending: false });
+  fail(error);
+  return (data as PhoneSetupRow[]).map(phoneSetupFromRow);
+}
+
+/** Load phone setups without ever crashing the workspace: when DELTA
+ *  #10/#12 has not run yet the table is missing, so report
+ *  unavailable=true and let the dashboard show an honest note. */
+export async function listPhoneSetupsSafe(): Promise<{ phoneSetups: PhoneSetup[]; unavailable: boolean }> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { data, error } = await sb
+    .from('phone_setup_requests')
+    .select('*')
+    .eq('seller_id', sellerId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (isMissingTableError(error, 'phone_setup_requests')) {
+      return { phoneSetups: [], unavailable: true };
+    }
+    fail(error);
+  }
+  return { phoneSetups: ((data ?? []) as PhoneSetupRow[]).map(phoneSetupFromRow), unavailable: false };
+}
+
+export async function createPhoneSetup(setup: PhoneSetup): Promise<PhoneSetup> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const base = {
+    id: setup.id,
+    seller_id: sellerId,
+    client_id: setup.clientId || null,
+    agent_id: setup.agentId || null,
+    kind: setup.kind,
+    country: setup.country || null,
+    existing_number: setup.existingNumber?.trim() || null,
+    sip_host: setup.sipHost?.trim() || null,
+    // status deliberately omitted — DB default 'setup_pending' applies.
+  };
+  const withUsername = setup.sipUsername?.trim()
+    ? { ...base, sip_username: setup.sipUsername.trim() }
+    : base;
+  const first = await sb.from('phone_setup_requests').insert(withUsername).select().single();
+  if (!first.error) return phoneSetupFromRow(first.data as PhoneSetupRow);
+  // DELTA #12 (sip_username column) not run yet: save the request without
+  // the username rather than losing it. The returned row has no
+  // sipUsername, so the UI can warn that the username was not stored.
+  if (isMissingColumnError(first.error, ['sip_username'])) {
+    const retry = await sb.from('phone_setup_requests').insert(base).select().single();
+    fail(retry.error);
+    return phoneSetupFromRow(retry.data as PhoneSetupRow);
+  }
+  fail(first.error);
+  throw new Error('Phone setup request could not be saved.');
+}
+
+export async function deletePhoneSetup(id: string): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb
+    .from('phone_setup_requests')
+    .delete()
+    .eq('id', id)
+    .eq('seller_id', sellerId);
+  fail(error);
+}
+
+// Payment links for one client, for the client portal. RLS allows the
+// linked client to read their own links (payment_links_client_read) and
+// the owning seller/admin to read theirs, so this works for both the
+// client portal and the seller preview without a seller id. Any read
+// failure returns [] — the portal still opens, just without links.
+export async function listClientPaymentLinks(clientId: string): Promise<PaymentLink[]> {
+  if (!supabase || !clientId) return [];
+  const { data, error } = await supabase
+    .from('payment_links')
+    .select('*')
+    .eq('client_id', clientId)
+    .order('created_at', { ascending: false });
+  if (error || !data) return [];
+  return (data as PaymentLinkRow[]).map(paymentLinkRowToUi);
 }
 
 // ---------- Aggregate load for the seller workspace ----------
@@ -1227,7 +1529,7 @@ export async function listReferrals(): Promise<Referral[]> {
 
 export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {
   await getSellerId();
-  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions, bookings, webhooks, referrals] = await Promise.all([
+  const [clients, agents, knowledgeSources, prospects, leads, support, payments, paymentLinks, calls, brand, settings, subscriptions, bookings, webhooks, referrals, phone] = await Promise.all([
     listClients(),
     listAgents(),
     listSources(),
@@ -1243,6 +1545,7 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
     listBookings(),
     listWebhooks(),
     listReferrals(),
+    listPhoneSetupsSafe(),
   ]);
   return {
     state: {
@@ -1263,6 +1566,8 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
       leads,
       support,
       bookings,
+      phoneSetups: phone.phoneSetups,
+      phoneSetupsUnavailable: phone.unavailable,
       webhooks,
       referrals,
     },

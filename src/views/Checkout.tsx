@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
-import { COMPANY_NAME, COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { submitPaymentRequest, validatePromo } from '../lib/realData';
 import { referralFromHash } from '../lib/clientShare';
@@ -30,7 +30,7 @@ interface AppliedPromo {
   percentOff: number;
 }
 
-const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello Wasif, I need help with my ${PLATFORM_NAME} checkout.`);
+const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello, I need help with my ${PLATFORM_NAME} checkout.`);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const METHOD_LABELS: Record<CheckoutMethod, string> = {
   bank: 'Bank transfer (USD)',
@@ -89,7 +89,6 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [country, setCountry] = useState(COUNTRIES[0].name);
   const [consent, setConsent] = useState(false);
   const [touched, setTouched] = useState({ name: false, email: false, phone: false });
 
@@ -104,6 +103,12 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   const [submitError, setSubmitError] = useState('');
   const [submitNotice, setSubmitNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  // Synchronous duplicate-submit latch: React state (and the disabled
+  // button) only update after a re-render, so two fast clicks could both
+  // enter submit() and create two payment requests. The ref flips
+  // immediately; it is released only on a retryable failure/notice and
+  // stays latched after success.
+  const submittingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
@@ -177,7 +182,8 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   }
 
   async function submit() {
-    if (!selectedMethod || !receipt) return;
+    if (!selectedMethod || !receipt || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError('');
     setSubmitNotice('');
@@ -188,12 +194,14 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
     if (appliedPromo) {
       const { percentOff, error } = await liveValidate(appliedPromo.code);
       if (error) {
+        submittingRef.current = false;
         setSubmitting(false);
         setSubmitError('We could not re-check your promo code just now. Please try again.');
         return;
       }
       if (percentOff === null) {
         setAppliedPromo(null);
+        submittingRef.current = false;
         setSubmitting(false);
         setSubmitError('This promo code is no longer valid. Your total has been updated — please review and submit again.');
         return;
@@ -201,6 +209,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
       if (percentOff !== appliedPromo.percentOff) {
         const updated = { code: appliedPromo.code, percentOff };
         setAppliedPromo(updated);
+        submittingRef.current = false;
         setSubmitting(false);
         setSubmitNotice(`Promo updated: your total is now $${discountedFee(baseFee, percentOff).toLocaleString()}. Please review and submit again.`);
         return;
@@ -221,8 +230,9 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         file: receipt,
         referrerSellerId,
       });
-      setSubmitting(false);
       if (error) {
+        submittingRef.current = false;
+        setSubmitting(false);
         setSubmitError(`We could not submit your payment request: ${error} Please try again, or message us on WhatsApp.`);
         return;
       }
@@ -238,8 +248,9 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         receiptName: receipt.name,
         referrerSellerId,
       });
-      setSubmitting(false);
     }
+    // Success: submittingRef stays latched so this checkout can never
+    // create a second payment request.
     setStep(3);
   }
 
@@ -343,11 +354,6 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
             <p className="muted small">Use the email you will sign up with — your seller account is claimed with this same email after approval.</p>
 
-            <label className="co-field">Country
-              <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
-                {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.dial})</option>)}
-              </select>
-            </label>
             <label className="co-field">Phone / WhatsApp number
               <input
                 value={phone}

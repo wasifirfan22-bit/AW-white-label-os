@@ -413,6 +413,15 @@ interface FinderBlockProps {
   landingLink?: string;
 }
 
+// One CSV cell: always quoted (embedded quotes doubled), and a leading
+// =, +, -, @, tab or carriage return is prefixed with an apostrophe so a
+// spreadsheet cannot execute the cell as a formula (formula injection —
+// prospect names/emails are user-entered text).
+export function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function FinderResults(p: FinderBlockProps) {
   const [copied, setCopied] = useState('');
   const [sourceFor, setSourceFor] = useState<string | null>(null);
@@ -449,7 +458,10 @@ export function FinderResults(p: FinderBlockProps) {
   }
 
   function exportList() {
-    const csv = ['Business Name,Email,Industry', ...p.results.map((r) => `"${r.businessName.replace(/"/g, '""')}","${r.email}","${r.industry}"`)].join('\n');
+    const csv = [
+      ['Business Name', 'Email', 'Industry'].map(csvCell).join(','),
+      ...p.results.map((r) => [r.businessName, r.email, r.industry].map(csvCell).join(',')),
+    ].join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const aEl = document.createElement('a');
     aEl.href = url;

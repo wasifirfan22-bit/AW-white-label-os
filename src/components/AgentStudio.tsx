@@ -7,6 +7,7 @@ import ChatWidget from './ChatWidget';
 import { buildDemoFromUrl } from '../lib/websiteDemo';
 import { TIMEZONES } from '../lib/config';
 import { trainingChecklist } from '../lib/brain';
+import { clampCustomWidth, escapeHtmlAttr, savedWebsiteUrl } from '../lib/chatbot';
 
 interface Props {
   agent: Agent;
@@ -222,7 +223,7 @@ export default function AgentStudio(p: Props) {
   const [botAnswerStyle, setBotAnswerStyle] = useState(a.botAnswerStyle || 'Friendly & concise');
   const [botLlmModel, setBotLlmModel] = useState(resolveGeminiModel(a.botLlmModel));
   const [botPersonality, setBotPersonality] = useState(a.botPersonality || '');
-  const [botGoal, setBotGoal] = useState(a.chatbotGoal || '');
+  const [botGoal, setBotGoal] = useState(a.botGoal || a.chatbotGoal || '');
   const [botAdditionalInfo, setBotAdditionalInfo] = useState(a.botAdditionalInfo || '');
   const [botOfflineMessage, setBotOfflineMessage] = useState(a.botOfflineMessage || "We're away right now — leave a message and we'll get back to you.");
   const [botLeadCapture, setBotLeadCapture] = useState(a.botLeadCapture ?? true);
@@ -235,10 +236,44 @@ export default function AgentStudio(p: Props) {
     new Map(p.leads.map((l) => [l.phone, l])).values(),
   );
 
-  // Live-preview agent: the same local edits Bot Builder changes (name,
-  // greeting, knowledge, widget), so the preview updates without saving.
-  const previewAgent: Agent = { ...a, name, firstMessage, greeting: firstMessage, knowledge, widget };
-  const previewSiteUrl = botWebsite || a.website || p.client?.website || `${businessName.toLowerCase().replace(/[^a-z0-9]+/g, '')}.com`;
+  // Live-preview agent: ALL unsaved local edits (agent + Bot Builder), so
+  // the preview behaves exactly like the saved bot will — wait time,
+  // offline message, lead capture, goals, personality, model, data
+  // fields, prompt, language, timezone and transfer number included.
+  const previewBusinessName = botBusinessName.trim() || businessName;
+  const previewAgent: Agent = {
+    ...a,
+    name,
+    firstMessage,
+    greeting: firstMessage,
+    knowledge,
+    widget: { ...widget, customWidth: clampCustomWidth(widget.customWidth) },
+    industry,
+    agentType,
+    voiceGoal,
+    chatbotGoal,
+    systemPrompt,
+    personalityDefault,
+    language,
+    timezone,
+    llmModel,
+    responsiveness,
+    dataFields: fields,
+    transferPhone: transferActions[0]?.phone || transferPhone.trim(),
+    botWaitTime,
+    botOfflineMessage,
+    botLeadCapture,
+    botGoal,
+    botPersonality,
+    botAdditionalInfo,
+    botAnswerStyle,
+    botLlmModel,
+  };
+  // Only a real SAVED website is iframed as the "live site" — a domain is
+  // never guessed from the business name. No saved URL = sample site.
+  const previewSiteUrl = savedWebsiteUrl(p.client?.website || a.website);
+  const hasLiveSite = previewSiteUrl !== '';
+  const effectivePreviewSite: 'live' | 'sample' = hasLiveSite ? previewSite : 'sample';
   const previewSiteFacts = knowledge.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 4);
   const siteLoadedRef = useRef(false);
   // Most real websites block being embedded (X-Frame-Options / CSP), so
@@ -249,12 +284,12 @@ export default function AgentStudio(p: Props) {
     siteLoadedRef.current = false;
     setSiteLoaded(false);
     setSiteBlocked(false);
-    if (previewSite !== 'live') return;
+    if (effectivePreviewSite !== 'live' || !previewSiteUrl) return;
     const t = window.setTimeout(() => {
       if (!siteLoadedRef.current) setSiteBlocked(true);
     }, 6000);
     return () => window.clearTimeout(t);
-  }, [previewSite, previewSiteUrl]);
+  }, [effectivePreviewSite, previewSiteUrl]);
 
   // Knowledge Base "Add URL" (Fix Batch 8): read the page NOW and save
   // its facts as the source content, so the chatbot can answer from them.
@@ -301,7 +336,7 @@ export default function AgentStudio(p: Props) {
       voiceName,
       voice: `${voiceProvider} — ${voiceName}`,
       dataFields: fields,
-      widget,
+      widget: { ...widget, customWidth: clampCustomWidth(widget.customWidth) },
       llmKey: '',
       voiceKey: '',
       transferPhone: transferActions[0]?.phone || transferPhone.trim(),
@@ -385,6 +420,20 @@ export default function AgentStudio(p: Props) {
     reader.readAsDataURL(file);
   }
 
+  function onIconFile(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 400 * 1024) {
+      setMsg('Please keep the icon under 400KB (in the demo, it is saved in your browser).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setWidget({ ...widget, iconUrl: String(reader.result) });
+      setMsg('Icon applied. Click Save, then view it in the widget demo.');
+    };
+    reader.readAsDataURL(file);
+  }
+
   function onKnowledgeFile(file: File | undefined) {
     if (!file) return;
     const reader = new FileReader();
@@ -405,7 +454,8 @@ export default function AgentStudio(p: Props) {
     else p.onOpenCall(a.clientId);
   }
 
-  const embedSnippet = `<script src="${window.location.origin}/widget.js" data-agent="${a.id}" data-business="${businessName}" async></script>\n<!-- Opens your working demo in a chat panel on the client site. The full embedded chat widget arrives in Phase 2 — for now, test using the widget demo: ${testLinkFor(a.id)} -->`;
+  const embedBase = `${window.location.origin}${window.location.pathname.replace(/[^/]*$/, '')}`;
+  const embedSnippet = `<script src="${escapeHtmlAttr(`${embedBase}widget.js`)}" data-agent="${escapeHtmlAttr(a.id)}" data-business="${escapeHtmlAttr(previewBusinessName)}" data-position="${escapeHtmlAttr(widget.position === 'left' ? 'left' : 'right')}" data-color="${escapeHtmlAttr(widgetThemeColor(widget))}" async></script>\n<!-- Opens the chat panel for this agent on the client website. Test it first in the widget demo: ${testLinkFor(a.id)} -->`;
   const filteredVoices = VOICES[voiceProvider].filter(
     (v) => v.name.toLowerCase().includes(voiceSearch.toLowerCase()) || v.style.toLowerCase().includes(voiceSearch.toLowerCase()),
   );
@@ -874,8 +924,9 @@ export default function AgentStudio(p: Props) {
               <button className="btn small ghost" onClick={() => { setPreviewMessages([]); setPreviewNote(''); }}>Reset preview chat</button>
             </div>
             <div className="preview-site-toggle" role="group" aria-label="Preview website">
-              <button className={`btn small ${previewSite === 'live' ? 'primary' : ''}`} onClick={() => setPreviewSite('live')}>Live site</button>
-              <button className={`btn small ${previewSite === 'sample' ? 'primary' : ''}`} onClick={() => setPreviewSite('sample')}>Sample site</button>
+              <button className={`btn small ${effectivePreviewSite === 'live' ? 'primary' : ''}`} onClick={() => setPreviewSite('live')} disabled={!hasLiveSite} title={hasLiveSite ? undefined : 'Add and save the business website in Bot Builder first — no website is guessed from the business name.'}>Live site</button>
+              <button className={`btn small ${effectivePreviewSite === 'sample' ? 'primary' : ''}`} onClick={() => setPreviewSite('sample')}>Sample site</button>
+              {!hasLiveSite && <span className="muted small">No saved business website yet, so the sample site is shown.</span>}
               <span className="muted small">Current widget: {WIDGET_THEMES.find((t) => t.name === widget.theme)?.name ?? 'Classic'} theme · {widget.size} size · {widget.icon} icon · {widget.position === 'left' ? 'bottom left' : 'bottom right'}.</span>
             </div>
             <div className="chat-preview-wrap">
@@ -883,27 +934,29 @@ export default function AgentStudio(p: Props) {
                 <span className="site-dot" aria-hidden="true" />
                 <span className="site-dot" aria-hidden="true" />
                 <span className="site-dot" aria-hidden="true" />
-                <span className="site-url">{previewSiteUrl}</span>
-                <a className="site-open-link" href={/^https?:\/\//i.test(previewSiteUrl) ? previewSiteUrl : `https://${previewSiteUrl}`} target="_blank" rel="noreferrer">Open live site ↗</a>
+                <span className="site-url">{hasLiveSite ? previewSiteUrl : 'Sample site — add and save the business website in Bot Builder to preview the live site'}</span>
+                {hasLiveSite && <a className="site-open-link" href={previewSiteUrl} target="_blank" rel="noreferrer">Open live site ↗</a>}
               </div>
-              {previewSite === 'live' && !siteBlocked ? (
+              {effectivePreviewSite === 'live' && !siteBlocked ? (
                 <iframe
                   className="chat-preview-frame"
-                  title={`${businessName} website preview`}
-                  src={/^https?:\/\//i.test(previewSiteUrl) ? previewSiteUrl : `https://${previewSiteUrl}`}
+                  title={`${previewBusinessName} website preview`}
+                  src={previewSiteUrl}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+                  loading="lazy"
                   onLoad={() => { siteLoadedRef.current = true; setSiteLoaded(true); }}
                 />
               ) : (
                 <div className="preview-site">
-                  {previewSite === 'live' && siteBlocked && (
+                  {effectivePreviewSite === 'live' && siteBlocked && (
                     <p className="muted small" style={{ margin: '0 0 10px' }}>This site blocks embedding, so the preview below is a sample of the same site built from its own facts — the chat widget on top is live either way.</p>
                   )}
                   <header className="preview-site-head">
-                    <strong>{businessName}</strong>
+                    <strong>{previewBusinessName}</strong>
                     <nav aria-hidden="true"><span>Home</span><span>Services</span><span>Book</span><span>Contact</span></nav>
                   </header>
                   <div className="preview-site-hero">
-                    <h3>Welcome to {businessName}</h3>
+                    <h3>Welcome to {previewBusinessName}</h3>
                     <p className="muted">{p.client?.city || '—'}{p.client?.phone ? ` · ${p.client.phone}` : ''} · {a.industry}</p>
                     <span className="btn small">Book now</span>
                   </div>
@@ -917,14 +970,14 @@ export default function AgentStudio(p: Props) {
                     )}
                   </div>
                   <footer className="preview-site-foot muted small">
-                    {businessName}{p.client?.phone ? ` · ${p.client.phone}` : ''}{p.client?.city ? ` · ${p.client.city}` : ''}
+                    {previewBusinessName}{p.client?.phone ? ` · ${p.client.phone}` : ''}{p.client?.city ? ` · ${p.client.city}` : ''}
                   </footer>
                 </div>
               )}
               <ChatWidget
                 preview
                 agent={previewAgent}
-                businessName={businessName}
+                businessName={previewBusinessName}
                 messages={previewMessages}
                 sources={mySources}
                 onMessages={setPreviewMessages}
@@ -1339,7 +1392,17 @@ export default function AgentStudio(p: Props) {
                 </div>
                 {widget.size === 'custom' && (
                   <label className="block">Custom width (px)
-                    <input type="number" min={280} max={480} value={widget.customWidth ?? 360} onChange={(e) => setWidget({ ...widget, customWidth: Number(e.target.value) })} aria-label="Custom widget width" />
+                    <input
+                      type="number"
+                      min={280}
+                      max={480}
+                      value={widget.customWidth ? widget.customWidth : ''}
+                      placeholder="360"
+                      onChange={(e) => setWidget({ ...widget, customWidth: e.target.value === '' ? 0 : Number(e.target.value) })}
+                      onBlur={() => setWidget({ ...widget, customWidth: clampCustomWidth(widget.customWidth) })}
+                      aria-label="Custom widget width"
+                    />
+                    <span className="muted small">280–480px. Leave blank for the 360px default.</span>
                   </label>
                 )}
                 <h3 style={{ marginTop: 16 }}>Icon</h3>
@@ -1355,14 +1418,9 @@ export default function AgentStudio(p: Props) {
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => setWidget({ ...widget, iconUrl: String(reader.result) });
-                        reader.readAsDataURL(file);
-                      }}
+                      onChange={(e) => { onIconFile(e.target.files?.[0]); e.target.value = ''; }}
                     />
+                    <span className="muted small">Keep the icon under 400KB.</span>
                   </label>
                 )}
                 <h3 style={{ marginTop: 16 }}>Position</h3>

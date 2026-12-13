@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, Prospect, ProspectStatus, Webhook } from '../lib/types';
+import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
 import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
@@ -12,6 +12,8 @@ import {
   createClient as createClientRow,
   createInvoice,
   createPaymentLink as createPaymentLinkRow,
+  createPhoneSetup as createPhoneSetupRow,
+  deletePhoneSetup as deletePhoneSetupRow,
   createProspect as createProspectRow,
   createWebhook as createWebhookRow,
   deleteAgent as deleteAgentRow,
@@ -44,6 +46,12 @@ import {
   type FormDraft,
 } from '../lib/drafts';
 import Dialer from '../components/Dialer';
+import {
+  phoneSetupKindLabel,
+  phoneSetupStatusLabel,
+  phoneSetupSummary,
+  validatePhoneSetup,
+} from '../lib/phoneSetup';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 
 interface Props {
@@ -81,6 +89,12 @@ interface Props {
   onCancelPaymentLink: (id: string) => void;
   onVerifyPayment: (id: string) => void;
   onVerifyPaymentLink: (link: PaymentLink) => void;
+  // Phone number setup requests. Real mode saves to
+  // phone_setup_requests; demo mode keeps them in local app state.
+  // The returned promise resolves with the saved setup (real mode: the
+  // DB row) and rejects with an honest error — never a fake save.
+  onAddPhoneSetup?: (setup: PhoneSetup) => Promise<PhoneSetup>;
+  onDeletePhoneSetup?: (id: string) => Promise<void>;
   onOpenWidget: (clientId: string) => void;
   onOpenCall: (clientId: string) => void;
   onOpenPortal: (clientId: string) => void;
@@ -131,6 +145,7 @@ function emptyRealState(): AppState {
     payments: [],
     paymentLinks: [],
     bookings: [],
+    phoneSetups: [],
     webhooks: [],
     referrals: [],
     chats: {},
@@ -472,6 +487,21 @@ export default function Dashboard(p: Props) {
     enqueue('Payment record', async () => { await createInvoice(record); });
   }
 
+  // Phone setups (real mode): save to the DB first, then show the row
+  // the DB returned — a failed save shows an error, never a phantom
+  // "saved" setup. Status always comes back as the DB default
+  // 'setup_pending' until a verified connection moves it.
+  async function realAddPhoneSetup(setup: PhoneSetup): Promise<PhoneSetup> {
+    const saved = await createPhoneSetupRow(setup);
+    setRealState((s) => ({ ...s, phoneSetups: [saved, ...(s.phoneSetups ?? [])] }));
+    return saved;
+  }
+
+  async function realDeletePhoneSetup(id: string): Promise<void> {
+    await deletePhoneSetupRow(id);
+    setRealState((s) => ({ ...s, phoneSetups: (s.phoneSetups ?? []).filter((x) => x.id !== id) }));
+  }
+
   const eff: Props = realMode
     ? {
         ...p,
@@ -503,8 +533,16 @@ export default function Dashboard(p: Props) {
         onCancelPaymentLink: realCancelPaymentLink,
         onVerifyPayment: realVerifyPayment,
         onVerifyPaymentLink: realVerifyPaymentLink,
+        onAddPhoneSetup: realAddPhoneSetup,
+        onDeletePhoneSetup: realDeletePhoneSetup,
       }
     : p;
+
+  // Guided-create client price: the explicit default monthly price (USD)
+  // for a client created through AI Home. It is shown in the Clients tab
+  // form ("Monthly price (USD)", default 499) and editable per client in
+  // Clients / Client Billing — never a silent charge.
+  const GUIDED_CLIENT_MONTHLY_PRICE_USD = 499;
 
   // Shared guided-builder creation: finds or creates the client, builds the
   // knowledge lines, and saves a draft agent. Works in demo and real mode
@@ -526,7 +564,7 @@ export default function Dashboard(p: Props) {
           type: typeMap[input.industry] ?? 'other',
           phone: '—',
           city: '—',
-          monthlyPrice: 499,
+          monthlyPrice: GUIDED_CLIENT_MONTHLY_PRICE_USD,
           website: input.website || undefined,
         });
     const t = industryTemplate(input.industry);
@@ -835,7 +873,7 @@ export default function Dashboard(p: Props) {
                   )}
 
                   {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
-                  {tab === 'numbers' && <NumbersTab {...eff} />}
+                  {tab === 'numbers' && <NumbersTab {...eff} realMode={realMode} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
                   {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} onDeleteClient={eff.onDeleteClient} />}
                   {tab === 'landing' && <LandingTab {...eff} />}
@@ -886,7 +924,7 @@ function ClientsTab(p: Props) {
 
   function clearForm() {
     setName(''); setContactName(''); setContactEmail(''); setContactPhone('');
-    setPhone(''); setCity(''); setPrice('15000'); setType('salon');
+    setPhone(''); setCity(''); setPrice('499'); setType('salon');
     setReviewUrl('');
     setEditingId(null);
   }
@@ -1003,7 +1041,9 @@ function ClientsTab(p: Props) {
           </label>
           <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
           <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
-          <label>Monthly price (USD)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} /></label>
+          <label>Monthly price (USD)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
+            <span className="muted small">Default $499/month — change it to what this client pays you.</span>
+          </label>
           <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
         </div>
         <div className="cta-row">
@@ -1151,7 +1191,7 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
 function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; sellerId: string }) {
   const [brandName, setBrandName] = useState(p.state.brand.name);
   const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
-  const [accent, setAccent] = useState(p.state.brand.accent);
+  const [accent, setAccent] = useState(MONO_SHADES.some((x) => x.value === p.state.brand.accent) ? p.state.brand.accent : '#111111');
   const [saved, setSaved] = useState('');
   // AI answers (Batch 9, secure): agents answer from the platform Gemini
   // key when it is configured, otherwise from keyword matching. A seller's
@@ -1203,12 +1243,24 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         <label>Logo URL
           <input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://…" aria-label="Logo URL" />
         </label>
-        <label>Accent colour
-          <input type="color" value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour" />
+        <label>Accent shade (black/grey)
+          <select value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour">
+            {MONO_SHADES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+          </select>
         </label>
       </div>
       <h3>AI answers — Gemini</h3>
-      <p className="muted">Your agents answer visitors through the server (Express server or the Supabase Edge Function gemini-proxy){aiKeyConfigured || aiProxyStatus === 'verified' ? ' (connected — AI answers are served server-side, no AI key reaches the browser)' : aiProxyStatus === 'configured' ? ' (configured — the first AI answer this session verifies the connection)' : aiProxyStatus === 'unavailable' ? ' (not responding this session — check your server GEMINI_API_KEY secret or Supabase gemini-proxy, then reload)' : ' (setup pending — add GEMINI_API_KEY in server secrets)'}, with keyword matching as fallback. A seller's own key is not entered here: keys are never stored in the browser, because anything in the browser can be read from devtools. Seller keys live only in encrypted server-side storage behind the server proxy.</p>
+      <p className="muted">{
+        aiProxyStatus === 'verified'
+          ? 'Server proxy verified this session — AI answers are served server-side through the gemini-proxy, so the platform key stays on the server for those answers. Remove any old platform browser key once the proxy is live.'
+          : aiProxyStatus === 'configured'
+            ? 'Server proxy configured — the first AI answer this session verifies it. Until it is verified, a platform browser-key fallback may answer instead, so do not treat the key as server-only yet.'
+            : aiProxyStatus === 'unavailable'
+              ? 'Server proxy not responding this session — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. Meanwhile a platform browser-key fallback may answer, or keyword matching.'
+              : aiKeyConfigured
+                ? 'No server proxy is configured, so AI answers currently use a platform key in the browser build — anything in the browser can be read from devtools. Configure the gemini-proxy server secret to move answers server-side.'
+                : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy) for AI answers. Until then agents use keyword matching.'
+      } A seller's own key is never entered or stored in the browser; seller keys belong only in encrypted server-side storage behind the server proxy.</p>
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
@@ -1238,7 +1290,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       </div>
       <h3>Custom domain</h3>
       <p className="muted">
-        Your own domain for your seller landing page. Status: <strong>{p.state.brand.customDomain ? 'Pending verification' : 'No domain set'}</strong> — DNS verification is Phase 2, so a saved domain stays Pending until then; nothing here claims it is live.
+        Your own domain for your seller landing page. Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' ? 'Verified' : 'Pending verification'}</strong> — DNS verification is Phase 2, so a saved domain stays Pending until then; nothing here claims it is live.
       </p>
       <div className="form-grid">
         <label>Custom domain
@@ -1260,7 +1312,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       <div className="cta-row">
         <button
           className="btn primary"
-          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: domain.trim() || undefined, domainStatus: p.state.brand.domainStatus ?? 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
+          onClick={() => { p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: domain.trim() || undefined, domainStatus: domain.trim() && domain.trim() === p.state.brand.customDomain ? (p.state.brand.domainStatus ?? 'pending') : 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
         >
           Save Settings
         </button>
@@ -1299,8 +1351,10 @@ function Phase2ConnectionsCard(p: Props) {
     {
       name: 'AI proxy (Server & Supabase Edge Function)',
       status:
-        serverReady || proxyStatus === 'verified'
-          ? 'Connected — AI answers are served through the server (Express backend or Supabase Edge Function gemini-proxy), so no AI key reaches the browser.'
+        proxyStatus === 'verified'
+          ? 'Connected — the server proxy answered this session, so those AI answers were served server-side. Seller keys are never handled in the browser; remove any old platform browser key once the proxy is live.'
+          : serverReady
+            ? 'Platform browser key present, proxy not verified — answers may use the browser-key fallback, which is readable from devtools. Verify the gemini-proxy, then remove the browser key.'
           : proxyStatus === 'configured'
             ? 'Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use keyword matching.'
             : proxyStatus === 'unavailable'
@@ -1698,43 +1752,164 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
 }
 
 
-function NumbersTab(p: Props) {
+function NumbersTab(p: Props & { realMode: boolean }) {
   // Phone connect — three honest paths. Real telephony is Phase 2, so
-  // nothing here claims "connected": every setup is saved as
-  // "Setup pending" until telephony goes live and a test call passes.
+  // nothing here claims "connected": every request is recorded as
+  // "Setup pending" (the DB default) until telephony is live and a
+  // verified connection moves it. Real mode saves to
+  // phone_setup_requests (seller-scoped by RLS); demo mode keeps the
+  // same structured records in local app state. The old browser-only
+  // string list (aw_phone_setups) is never written again and never
+  // auto-imported: in demo it is shown once as an old-format deletable
+  // list; in real mode its contents are not shown at all (they could
+  // belong to a different account on this browser) and the key is
+  // cleared so nothing leaks across accounts.
   const [path, setPath] = useState<'new' | 'existing' | 'sip'>('existing');
   const [country, setCountry] = useState(COUNTRIES[0].name);
   const [existingNumber, setExistingNumber] = useState('');
-  const [agentId, setAgentId] = useState(p.state.agents[0]?.id ?? '');
+  const [agentId, setAgentId] = useState('');
   const [sipHost, setSipHost] = useState('');
   const [sipUser, setSipUser] = useState('');
-  const [saved, setSaved] = useState<string[]>(() => {
-    try { return JSON.parse(window.localStorage.getItem('aw_phone_setups') ?? '[]') as string[]; } catch { return []; }
-  });
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  // Local fallback only if no save callback was wired (preview embeds).
+  const [localSetups, setLocalSetups] = useState<PhoneSetup[]>([]);
+  const [legacy, setLegacy] = useState<string[]>([]);
+  const [legacyCleared, setLegacyCleared] = useState(0);
+
+  useEffect(() => {
+    let items: string[] = [];
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem('aw_phone_setups') ?? '[]') as unknown;
+      if (Array.isArray(parsed)) items = parsed.filter((x): x is string => typeof x === 'string');
+    } catch { items = []; }
+    if (items.length === 0) return;
+    if (p.realMode) {
+      // Never display or import another account's browser-saved strings.
+      try { window.localStorage.removeItem('aw_phone_setups'); } catch { /* private mode */ }
+      setLegacyCleared(items.length);
+    } else {
+      setLegacy(items);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const setups = p.onAddPhoneSetup ? (p.state.phoneSetups ?? []) : localSetups;
+  const unavailable = p.realMode && Boolean(p.state.phoneSetupsUnavailable);
+  // Only voice-capable agents can answer a phone number; chat-only
+  // agents are excluded from the picker and called out below.
+  const eligibleAgents = p.state.agents.filter((a) => a.agentType !== 'chat');
+  const chatOnlyAgents = p.state.agents.filter((a) => a.agentType === 'chat');
+  const selectedAgent = eligibleAgents.find((a) => a.id === agentId) ?? eligibleAgents[0];
   const dial = COUNTRIES.find((c) => c.name === country)?.dial ?? '+1';
-  const agentNumber = `${dial} ···· ···· (assigned in Phase 2)`;
+  const agentNumber = `${dial} ···· ···· (assigned only when telephony goes live)`;
   // Forwarding target is the AGENT number assigned in Phase 2 — never the
   // client's own number (dialling that would forward the number to itself).
   const forwardCode = country === 'United States' || country === 'Canada'
     ? '*72<agent-number>'
     : '**21*<agent-number>#';
   const cancelCode = country === 'United States' || country === 'Canada' ? '*73' : '##21#';
-  function saveSetup(text: string) {
-    const next = [text, ...saved];
-    setSaved(next);
-    try { window.localStorage.setItem('aw_phone_setups', JSON.stringify(next)); } catch { /* private mode */ }
+  const agentName = selectedAgent?.name ?? 'your agent';
+  const canSave = Boolean(selectedAgent) && !busy && !unavailable;
+
+  async function saveSetup(kind: PhoneSetup['kind']) {
+    setMsg('');
+    setErr('');
+    const result = validatePhoneSetup(
+      {
+        kind,
+        agentId: selectedAgent?.id ?? '',
+        agentType: selectedAgent?.agentType,
+        country,
+        dialCode: dial,
+        existingNumber,
+        sipHost,
+        sipUsername: sipUser,
+      },
+      setups,
+    );
+    if (!result.ok || !selectedAgent) {
+      setErr(result.errors[0] ?? 'Choose an agent first.');
+      return;
+    }
+    const setup: PhoneSetup = {
+      id: newUuid(),
+      clientId: selectedAgent.clientId,
+      agentId: selectedAgent.id,
+      kind,
+      country,
+      existingNumber: kind === 'new' ? undefined : result.normalized.existingNumber,
+      sipHost: kind === 'sip' ? result.normalized.sipHost : undefined,
+      sipUsername: kind === 'sip' ? result.normalized.sipUsername : undefined,
+      status: 'setup_pending',
+      createdAt: todayStr(),
+      demo: !p.realMode,
+    };
+    setBusy(true);
+    try {
+      const saved = p.onAddPhoneSetup ? await p.onAddPhoneSetup(setup) : setup;
+      if (!p.onAddPhoneSetup) setLocalSetups((prev) => [saved, ...prev]);
+      if (kind === 'sip' && p.realMode && !saved.sipUsername) {
+        setMsg('Request recorded — Setup pending. Note: the SIP username could not be stored yet (database update pending), so keep it ready for trunk setup. No SIP password was asked for or stored.');
+      } else {
+        setMsg('Request recorded — Setup pending. Nothing is connected yet; the number is set up only when telephony goes live and a test call passes.');
+      }
+      if (kind !== 'new') setExistingNumber('');
+    } catch (e) {
+      setErr(`Request could not be saved. ${e instanceof Error ? e.message : 'Please try again.'}`);
+    } finally {
+      setBusy(false);
+    }
   }
-  const agentName = p.state.agents.find((a) => a.id === agentId)?.name ?? 'your agent';
+
+  async function deleteSetup(id: string) {
+    setMsg('');
+    setErr('');
+    try {
+      if (p.onDeletePhoneSetup) await p.onDeletePhoneSetup(id);
+      else setLocalSetups((prev) => prev.filter((x) => x.id !== id));
+      setMsg('Number setup request deleted.');
+    } catch (e) {
+      setErr(`Delete failed. ${e instanceof Error ? e.message : 'Please try again.'}`);
+    }
+  }
+
+  function deleteLegacy(index: number) {
+    const next = legacy.filter((_, j) => j !== index);
+    setLegacy(next);
+    // Demo-only legacy cleanup; real mode never writes this key.
+    if (!p.realMode) {
+      try {
+        if (next.length === 0) window.localStorage.removeItem('aw_phone_setups');
+        else window.localStorage.setItem('aw_phone_setups', JSON.stringify(next));
+      } catch { /* private mode */ }
+    }
+  }
+
   return (
     <>
       <div className="card wide">
         <h2>Phone Numbers — connect a number to your agent</h2>
         <p className="muted">
-          Three ways to give a client a working number. Real telephony connects in Phase 2
+          Three ways to request a number for a client. Real telephony connects in Phase 2
           (number price from platform settings: <strong>${p.state.settings.phonePriceUsd}/number/month</strong>),
-          so every setup below is saved as <strong>Setup pending</strong> — nothing is shown as
+          so every request below is recorded as <strong>Setup pending</strong> — nothing is shown as
           connected until telephony is live and a test call passes. Test each agent today with the test call.
         </p>
+        {unavailable && (
+          <p className="err">
+            Number setup storage is not available yet (database update pending), so requests cannot be
+            saved right now. Nothing you enter here is stored until that update is run — please try again later.
+          </p>
+        )}
+        {legacyCleared > 0 && (
+          <p className="muted small">
+            {legacyCleared} old browser-saved number setup{legacyCleared === 1 ? '' : 's'} from before
+            account-based storage {legacyCleared === 1 ? 'was' : 'were'} found on this browser and cleared
+            without importing — saved setups now belong to your account only. Record the request again below if you still need it.
+          </p>
+        )}
         <div className="cta-row" role="tablist" aria-label="Number setup path">
           <button type="button" className={path === 'new' ? 'btn primary' : 'btn'} onClick={() => setPath('new')}>1 · Get a new number</button>
           <button type="button" className={path === 'existing' ? 'btn primary' : 'btn'} onClick={() => setPath('existing')}>2 · Connect my existing number</button>
@@ -1747,18 +1922,28 @@ function NumbersTab(p: Props) {
             </select>
           </label>
           <label>Agent
-            <select value={agentId} onChange={(e) => setAgentId(e.target.value)} aria-label="Agent">
-              {p.state.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            <select value={selectedAgent?.id ?? ''} onChange={(e) => setAgentId(e.target.value)} aria-label="Agent" disabled={eligibleAgents.length === 0}>
+              {eligibleAgents.length === 0 && <option value="">No voice agent yet</option>}
+              {eligibleAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           </label>
         </div>
+        {p.state.agents.length === 0 && (
+          <p className="err">Create an agent first (AI Home or AI Agents) — a number request must belong to an agent, so saving is disabled until one exists.</p>
+        )}
+        {p.state.agents.length > 0 && eligibleAgents.length === 0 && (
+          <p className="err">Your agent{chatOnlyAgents.length === 1 ? ' is' : 's are'} chatbot-only and cannot answer phone calls. Create a voice or voice + chatbot agent to request a number.</p>
+        )}
+        {chatOnlyAgents.length > 0 && eligibleAgents.length > 0 && (
+          <p className="muted small">Chatbot-only agent{chatOnlyAgents.length === 1 ? '' : 's'} ({chatOnlyAgents.map((a) => a.name).join(', ')}) cannot take a phone number and {chatOnlyAgents.length === 1 ? 'is' : 'are'} not listed above.</p>
+        )}
 
         {path === 'new' && (
           <>
             <h3>Get a new number</h3>
-            <p className="muted">Pick a country above and we reserve a fresh local number for {agentName} when telephony goes live in Phase 2. The number will look like <strong>{agentNumber}</strong>. No number is bought or charged today.</p>
-            <button type="button" className="btn primary" onClick={() => saveSetup(`New ${country} number for ${agentName} — Setup pending (Phase 2)`)}>
-              Request new number — Setup pending
+            <p className="muted">Pick a country above and record a request for {agentName}. A fresh local number is assigned only when telephony goes live in Phase 2 — it will look like <strong>{agentNumber}</strong>. No number is bought, held or charged today.</p>
+            <button type="button" className="btn primary" disabled={!canSave} onClick={() => void saveSetup('new')}>
+              Record new-number request — Setup pending
             </button>
           </>
         )}
@@ -1766,22 +1951,22 @@ function NumbersTab(p: Props) {
         {path === 'existing' && (
           <>
             <h3>Connect your existing number (call forwarding)</h3>
-            <p className="muted">Keep the number your customers already know. Forward its calls to the agent number — no porting, no new SIM, and you can switch it off any time.</p>
+            <p className="muted">Keep the number your customers already know. When telephony is live, its calls forward to the agent number — no porting, no new SIM, and you can switch it off any time.</p>
             <div className="form-grid">
-              <label>Your existing number
+              <label>Your existing number (international format)
                 <input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="Existing number" />
               </label>
             </div>
             <ol className="muted">
-              <li>Save this setup — status stays <strong>Setup pending — turn forwarding on</strong> until telephony is live.</li>
+              <li>Record this request — status stays <strong>Setup pending</strong> until telephony is live.</li>
               <li>When your agent number is assigned in Phase 2, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
               <li>Call your existing number from another phone — {agentName} should answer. That test call is what marks it connected.</li>
               <li>To stop forwarding at any time, dial <strong>{cancelCode}</strong>.</li>
             </ol>
             <p className="muted small">Forwarding codes vary by carrier — if the code above does not work, ask your carrier for “unconditional call forwarding” to the agent number, or use the SIP/BYON path.</p>
-            <button type="button" className="btn primary" disabled={!existingNumber.trim()}
-              onClick={() => saveSetup(`Existing number ${existingNumber.trim()} (${country}) → ${agentName} — Setup pending — turn forwarding on (${forwardCode})`)}>
-              Save existing-number setup — Setup pending
+            <button type="button" className="btn primary" disabled={!canSave || !existingNumber.trim()}
+              onClick={() => void saveSetup('forwarding')}>
+              Record existing-number request — Setup pending
             </button>
           </>
         )}
@@ -1789,29 +1974,54 @@ function NumbersTab(p: Props) {
         {path === 'sip' && (
           <>
             <h3>SIP / BYON — bring your own number</h3>
-            <p className="muted">For businesses with a PBX or a VoIP provider (Twilio, Telnyx, Vonage and similar). Enter the SIP details; the trunk is verified in Phase 2 — saving here does not connect anything yet, and no SIP password is stored in the browser.</p>
+            <p className="muted">For businesses with a PBX or a VoIP provider. Record the SIP host, username and number; the trunk is verified in Phase 2 — recording here does not connect anything yet. Never enter a SIP password: it is not asked for and never stored.</p>
             <div className="form-grid">
               <label>SIP host / domain<input value={sipHost} onChange={(e) => setSipHost(e.target.value)} placeholder="sip.yourprovider.com" aria-label="SIP host" /></label>
               <label>SIP username<input value={sipUser} onChange={(e) => setSipUser(e.target.value)} placeholder="username" aria-label="SIP username" /></label>
-              <label>Number (E.164)<input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="BYON number" /></label>
+              <label>Number (international format)<input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="BYON number" /></label>
             </div>
-            <button type="button" className="btn primary" disabled={!sipHost.trim() || !existingNumber.trim()}
-              onClick={() => saveSetup(`SIP/BYON ${existingNumber.trim()} via ${sipHost.trim()} → ${agentName} — Setup pending (trunk verification Phase 2)`)}>
-              Save SIP setup — Setup pending
+            <button type="button" className="btn primary" disabled={!canSave || !sipHost.trim() || !sipUser.trim() || !existingNumber.trim()}
+              onClick={() => void saveSetup('sip')}>
+              Record SIP request — Setup pending
             </button>
           </>
         )}
 
-        {saved.length > 0 && (
+        {err && <p className="err">{err}</p>}
+        {msg && <p className="ok">{msg}</p>}
+
+        <h3>Saved number setup requests ({setups.length})</h3>
+        {setups.length === 0 ? (
+          <p className="muted">No number setup requests recorded yet.</p>
+        ) : (
+          <ul className="list">{setups.map((setup) => {
+            const liveAgent = p.state.agents.find((a) => a.id === setup.agentId);
+            return (
+              <li key={setup.id} className="client-row">
+                <div className="client-main">
+                  <strong>{phoneSetupKindLabel(setup.kind)}</strong>{' '}
+                  <span className="tag">{phoneSetupStatusLabel(setup.status)}</span>
+                  <div className="muted small">
+                    {phoneSetupSummary(setup, liveAgent?.name ?? '')}
+                    {setup.createdAt ? ` · recorded ${setup.createdAt}` : ''}
+                  </div>
+                </div>
+                <button type="button" className="btn small ghost" onClick={() => void deleteSetup(setup.id)}>Delete</button>
+              </li>
+            );
+          })}</ul>
+        )}
+
+        {!p.realMode && legacy.length > 0 && (
           <>
-            <h3>Saved number setups</h3>
-            <ul className="list">{saved.map((s, i) => (
-              <li key={i} className="client-row"><span>{s}</span>
-                <button type="button" className="btn small ghost" onClick={() => {
-                  const next = saved.filter((_, j) => j !== i);
-                  setSaved(next);
-                  try { window.localStorage.setItem('aw_phone_setups', JSON.stringify(next)); } catch { /* private mode */ }
-                }}>Delete</button>
+            <h3>Old browser-saved setups (old format)</h3>
+            <p className="muted small">
+              These were saved in this browser before account-based storage. They are not imported
+              automatically — record the request again above if you still need it, then delete the old entry.
+            </p>
+            <ul className="list">{legacy.map((item, i) => (
+              <li key={i} className="client-row"><span>{item}</span>
+                <button type="button" className="btn small ghost" onClick={() => deleteLegacy(i)}>Delete</button>
               </li>))}</ul>
           </>
         )}
@@ -1821,11 +2031,18 @@ function NumbersTab(p: Props) {
         <ul className="list">
           {p.state.agents.map((a) => {
             const client = p.state.clients.find((c) => c.id === a.clientId);
+            const mine = setups.filter((x) => x.agentId === a.id && x.status !== 'cancelled' && x.status !== 'rejected');
+            const connected = mine.find((x) => x.status === 'connected');
+            const numberLine = connected
+              ? `Number: Connected${connected.existingNumber ? ` · ${connected.existingNumber}` : ''}`
+              : mine.length > 0
+                ? `Number: ${phoneSetupStatusLabel(mine[0].status)} — ${phoneSetupKindLabel(mine[0].kind)} recorded`
+                : 'Number: Setup pending — no request recorded yet';
             return (
               <li key={a.id} className="client-row">
                 <div className="client-main">
                   <strong>{a.name}</strong> <span className="tag">{statusBadge(a)}</span>
-                  <div className="muted">{client?.businessName ?? '—'} · Number: Setup pending — connect in Phase 2</div>
+                  <div className="muted">{client?.businessName ?? '—'} · {numberLine}</div>
                 </div>
                 <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Test call</button>
               </li>
@@ -2050,7 +2267,9 @@ function CalendarTab(p: Props) {
                   {b.status !== 'cancelled' && (
                     <button className="btn small" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'cancelled'); setMsg('Booking cancelled.'); }}>Cancel</button>
                   )}
-                  <a className="btn small" href={`https://wa.me/${b.phone.replace(/\D/g, '').replace(/^0/, '92')}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                  {waDigits(b.phone).length >= 7 && (
+                    <a className="btn small" href={`https://wa.me/${waDigits(b.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                  )}
                 </div>
               </li>
             );
@@ -2123,7 +2342,9 @@ function LeadsTab(p: Props) {
                     </div>
                   )}
                 </div>
-                <a className="btn small" href={`https://wa.me/${l.phone.replace(/\D/g, '').replace(/^0/, '92')}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                {waDigits(l.phone).length >= 7 && (
+                  <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                )}
               </li>
             );
           })}
@@ -2231,7 +2452,7 @@ function PaymentsTab(p: Props) {
           <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={linkMethod} onChange={(e) => setLinkMethod(e.target.value as PaymentLink['method'])}>
-              <option value="Card">Card (Stripe) — Phase 2</option><option value="PayPal">PayPal — Phase 2</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
+              <option value="Card" disabled>Card (Stripe) — Phase 2, not available yet</option><option value="PayPal" disabled>PayPal — Phase 2, not available yet</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
             </select>
           </label>
         </div>

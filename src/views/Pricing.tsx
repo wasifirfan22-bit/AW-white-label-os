@@ -30,6 +30,9 @@ const INCLUDED = [
 export default function Pricing({ settings, onSignIn, onGetStarted, onHome, signedIn, onDashboard }: Props) {
   const fee = effectiveYearlyFee(settings);
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
+  // Bank transfer is only promised when the owner has actually set the
+  // receiving details; until then the copy stays neutral (no invented details).
+  const hasBankDetails = Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
 
   return (
     <div className="pricing-page">
@@ -68,7 +71,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
             <p className="pricing-fee-amount">${fee.toLocaleString()}</p>
-            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout arrive in Phase 2; bank transfer (USD) is available now.</p>
+            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout are Phase 2 — Setup pending. {hasBankDetails ? 'Bank transfer (USD) is available now; the receiving details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
             {settings.foundingFeePkr !== null && (
               <p className="pricing-fee-sub">
                 {settings.foundingLabel} · Regular fee ${settings.yearlyFeePkr.toLocaleString()}
@@ -87,12 +90,13 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
 
         <section className="pricing-card pricing-byok">
-          <span className="eyebrow-pill">Your keys, your usage</span>
-          <h2>Bring your own API keys</h2>
+          <span className="eyebrow-pill">Your keys, your usage — Phase 2</span>
+          <h2>Bring your own API keys <span className="muted">(Phase 2 — Setup pending)</span></h2>
           <p>
-            Connect your own AI and voice provider keys. Usage is billed directly to your provider
-            account, so your running costs stay fully under your control — no hidden usage markups
-            from us, and no shared limits with other sellers.
+            Connecting your own AI and voice provider keys arrives in Phase 2 — it is not available
+            yet, and today your agents run on the platform&apos;s AI. When seller keys launch, usage
+            will be billed directly to your provider account, so your running costs stay fully under
+            your control — no hidden usage markups from us, and no shared limits with other sellers.
           </p>
         </section>
 
@@ -100,12 +104,12 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-card">
             <h2>Phone numbers</h2>
             <p className="pricing-infra-price">${settings.phonePriceUsd}<span>/month</span></p>
-            <p className="muted">Per number, billed separately when real phone calls are connected for your clients.</p>
+            <p className="muted">Per number, billed separately when real phone calls are connected for your clients (Phase 2 — Setup pending).</p>
           </div>
           <div className="pricing-card">
             <h2>Custom domain</h2>
             <p className="pricing-infra-price">${settings.domainPriceUsd}<span>/month</span></p>
-            <p className="muted">Run your seller pages on your own domain, billed separately from the annual plan.</p>
+            <p className="muted">Run your seller pages on your own domain, billed separately from the annual plan (Phase 2 — Setup pending).</p>
           </div>
         </section>
 

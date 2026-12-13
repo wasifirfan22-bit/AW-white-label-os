@@ -29,6 +29,8 @@ import {
   type PaymentRequest,
   type PlatformSettings,
   type PromoCode,
+  type SmsAction,
+  type TransferAction,
   type SupportMessage,
   type WidgetSettings,
 } from './types';
@@ -71,7 +73,60 @@ function parseWidget(raw: unknown): WidgetSettings {
   };
 }
 
+// Agent fields with no agents-table column (build-form website, SMS &
+// Transfer tab, integration request) persist inside the widget_settings
+// jsonb under an `extras` key — written by agentEditableFields in
+// data.ts, read back here and in data.ts's agentFromRow so both the
+// seller path and this public/portal path survive reload. parseWidget
+// above deliberately does not surface `extras` on WidgetSettings.
+interface AgentExtras {
+  website?: string;
+  transferPhone?: string;
+  smsActions?: SmsAction[];
+  smsEnabled?: boolean;
+  transferActions?: TransferAction[];
+  integrationRequest?: string;
+}
+
+function parseAgentExtras(raw: unknown): AgentExtras {
+  if (!raw || typeof raw !== 'object') return {};
+  const extras = (raw as Record<string, unknown>).extras;
+  if (!extras || typeof extras !== 'object') return {};
+  const o = extras as Record<string, unknown>;
+  const smsActions: SmsAction[] = [];
+  if (Array.isArray(o.smsActions)) {
+    for (const item of o.smsActions) {
+      if (item && typeof item === 'object') {
+        const a = item as Record<string, unknown>;
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.message === 'string') {
+          smsActions.push({ id: a.id, name: a.name, message: a.message });
+        }
+      }
+    }
+  }
+  const transferActions: TransferAction[] = [];
+  if (Array.isArray(o.transferActions)) {
+    for (const item of o.transferActions) {
+      if (item && typeof item === 'object') {
+        const a = item as Record<string, unknown>;
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.phone === 'string') {
+          transferActions.push({ id: a.id, name: a.name, phone: a.phone });
+        }
+      }
+    }
+  }
+  return {
+    website: typeof o.website === 'string' && o.website ? o.website : undefined,
+    transferPhone: typeof o.transferPhone === 'string' && o.transferPhone ? o.transferPhone : undefined,
+    smsActions: smsActions.length ? smsActions : undefined,
+    smsEnabled: typeof o.smsEnabled === 'boolean' ? o.smsEnabled : undefined,
+    transferActions: transferActions.length ? transferActions : undefined,
+    integrationRequest: typeof o.integrationRequest === 'string' && o.integrationRequest ? o.integrationRequest : undefined,
+  };
+}
+
 export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
+  const extras = parseAgentExtras(row.widget_settings);
   return {
     id: row.id,
     clientId: row.client_id,
@@ -108,6 +163,12 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     botAnswerStyle: parseWidget(row.widget_settings).bot?.answerStyle,
     botOfflineMessage: parseWidget(row.widget_settings).bot?.offlineMessage,
     botLeadCapture: parseWidget(row.widget_settings).bot?.leadCapture,
+    website: extras.website,
+    transferPhone: extras.transferPhone,
+    smsActions: extras.smsActions,
+    smsEnabled: extras.smsEnabled,
+    transferActions: extras.transferActions,
+    integrationRequest: extras.integrationRequest,
     callsCount: row.calls_count,
     chatsCount: row.chats_count,
     createdAt: row.created_at ? row.created_at.slice(0, 10) : undefined,
@@ -127,6 +188,10 @@ export function mapClientRow(row: ClientRow): Client {
     contactName: row.contact_name ?? undefined,
     contactEmail: row.contact_email ?? undefined,
     contactPhone: row.contact_phone ?? undefined,
+    // DELTA #13 column; absent (undefined) on a database where that
+    // delta has not run yet, and on explicit-column selects that do
+    // not ask for it. ClientRow in supabase.ts predates the column.
+    website: (row as ClientRow & { website?: string | null }).website || undefined,
     userId: row.user_id ?? null,
     city: row.city ?? '—',
     monthlyPrice: row.monthly_price_pkr,
@@ -382,9 +447,11 @@ function deriveBusinessName(row: AgentRow): string {
 
 export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundle | null> {
   if (!supabase) return null;
+  // Explicit column list (exactly what mapAgentRow/deriveBusinessName read)
+  // so a future sensitive column on agents is never shipped to anon visitors.
   const { data, error } = await supabase
     .from('agents')
-    .select('*')
+    .select('id, seller_id, client_id, name, greeting, voice, active, industry, agent_type, status, voice_goal, chatbot_goal, first_message, system_prompt, personality_default, timezone, language, llm_model, responsiveness, voice_provider, voice_name, data_fields, widget_settings, calls_count, chats_count, created_at')
     .eq('id', agentId)
     .maybeSingle();
   const row = data as AgentRow | null;
@@ -394,11 +461,16 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
   // The RPC returns one boolean and leaks no seller data; when DELTA #9
   // is not run yet, fall back to the agent's own status (paused agent =
   // paused link) so the link never opens for a paused agent either way.
-  let sellerPaused = row.status === 'paused';
+  // Draft and paused agents are explicitly blocked on public links, and a
+  // suspended/expired seller pauses the link too — either one blocks (OR),
+  // so a live seller RPC can never un-pause a draft/paused agent.
+  const agentPaused = row.status !== 'active';
+  let rpcPaused = false;
   try {
     const { data: paused } = await supabase.rpc('seller_pause_status', { p_seller_id: row.seller_id });
-    if (typeof paused === 'boolean') sellerPaused = paused;
-  } catch { /* DELTA #9 not run — agent-status fallback above applies */ }
+    if (typeof paused === 'boolean') rpcPaused = paused;
+  } catch { /* DELTA #9 not run — agent-status check above still applies */ }
+  const sellerPaused = agentPaused || rpcPaused;
 
   const { data: knowledgeRows } = await supabase
     .from('agent_knowledge')
@@ -409,7 +481,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
 
   const { data: sourceRows } = await supabase
     .from('knowledge_sources')
-    .select('*')
+    .select('id, agent_id, kind, title, content, url, enabled')
     .eq('agent_id', agentId)
     .eq('enabled', true)
     .returns<KnowledgeSourceRow[]>();
@@ -522,6 +594,34 @@ export async function incrementAgentCalls(
     .update({ calls_count: currentCount + 1 })
     .eq('id', agentId);
   return { error: error ? error.message : null, newCount: error ? null : currentCount + 1 };
+}
+
+// Chat-session bookkeeping: bump the agent's chats counter once per
+// chat session (the visitor's first message — see App.tsx). Unlike
+// calls, the visitor is usually signed out (embed page / shared widget
+// link), so this goes through the increment_agent_chats RPC (DELTA
+// #13), which counts only ACTIVE agents and is granted to anon +
+// authenticated. There is deliberately no direct-update fallback: an
+// anonymous visitor cannot update the agents table under RLS, and a
+// read-then-write from the page would race other visitors.
+//
+// Best-effort by contract: this never throws. Until DELTA #13 has run
+// on the live database the RPC does not exist and the count simply is
+// not recorded — the caller logs the error and the chat carries on.
+// Nothing in the UI claims a chat was counted before this resolves.
+export async function incrementAgentChats(
+  agentId: string,
+): Promise<{ error: string | null; newCount: number | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.', newCount: null };
+  try {
+    const { data, error } = await supabase.rpc('increment_agent_chats', {
+      p_agent_id: agentId,
+    });
+    if (error) return { error: error.message, newCount: null };
+    return { error: null, newCount: typeof data === 'number' ? data : null };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Chat count update failed.', newCount: null };
+  }
 }
 
 // Persist a finished public test call (anonymous visitor, no sign-in).
@@ -873,11 +973,30 @@ export async function getReceiptSignedUrl(path: string): Promise<{ url: string |
  */
 export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { data: existing } = await supabase
+  // Claim the request FIRST, only from 'pending': a double-click, a second
+  // tab, or a stale list can never verify (and extend the seller) twice.
+  // Zero affected rows = someone already verified/rejected it.
+  const { data: claimed, error: claimError } = await supabase
+    .from('payment_requests')
+    .update({ status: 'verified' })
+    .eq('id', req.id)
+    .eq('status', 'pending')
+    .select('id');
+  if (claimError) return { error: claimError.message };
+  if (!claimed || claimed.length === 0) {
+    return { error: 'This payment request is no longer pending (already verified or rejected), so it was not verified again. Refresh the list to see its current status.' };
+  }
+  // If anything below fails, hand the claim back to 'pending' so the owner
+  // can retry instead of being stuck with a verified-but-not-extended seller.
+  const releaseClaim = async () => {
+    await supabase?.from('payment_requests').update({ status: 'pending' }).eq('id', req.id).eq('status', 'verified');
+  };
+  const { data: existing, error: existingError } = await supabase
     .from('sellers')
     .select('id, phone, expires_at')
     .ilike('email', req.email.trim())
     .maybeSingle();
+  if (existingError) { await releaseClaim(); return { error: existingError.message }; }
   let sellerId = (existing as { id: string } | null)?.id ?? null;
   // Batch 9: verifying a payment (re)starts the yearly access — 1 year
   // from the later of now / current expiry, so a renewal never shortens
@@ -896,12 +1015,14 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
       paid_at: now.toISOString(),
       expires_at: newExpiry,
     }).select('id').single();
-    if (insertError) return { error: insertError.message };
+    if (insertError) { await releaseClaim(); return { error: insertError.message }; }
     sellerId = (inserted as { id: string } | null)?.id ?? null;
-  } else if (!(existing as { phone: string | null }).phone && req.phone.trim()) {
-    await supabase.from('sellers').update({ phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry }).eq('id', (existing as { id: string }).id);
   } else {
-    await supabase.from('sellers').update({ paid_at: now.toISOString(), expires_at: newExpiry }).eq('id', (existing as { id: string }).id);
+    const patch = !(existing as { phone: string | null }).phone && req.phone.trim()
+      ? { phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry }
+      : { paid_at: now.toISOString(), expires_at: newExpiry };
+    const { error: extendError } = await supabase.from('sellers').update(patch).eq('id', (existing as { id: string }).id);
+    if (extendError) { await releaseClaim(); return { error: extendError.message }; }
   }
   // Affiliate (Step 7): the new seller came through a referral link — record
   // it so the referrer sees the signup. Commission stays 0 until the owner
@@ -924,23 +1045,26 @@ export async function verifyPaymentRequest(req: PaymentRequest): Promise<{ error
       if (refError) console.error('Referral record failed:', refError.message);
     }
   }
-  const { error } = await supabase.from('payment_requests').update({ status: 'verified' }).eq('id', req.id);
-  if (!error) {
-    await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
-  }
-  return { error: error ? error.message : null };
+  await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}`);
+  return { error: null };
 }
 
 export async function rejectPaymentRequest(id: string, note: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase
+  // Only a pending request can be rejected — a verified request (seller
+  // already extended) can never be flipped to rejected from a stale list.
+  const { data: rejected, error } = await supabase
     .from('payment_requests')
     .update({ status: 'rejected', note: note.trim() || null })
-    .eq('id', id);
-  if (!error) {
-    await logOwnerAction('reject_payment', 'payment_request', id, note.trim() || 'rejected');
+    .eq('id', id)
+    .eq('status', 'pending')
+    .select('id');
+  if (error) return { error: error.message };
+  if (!rejected || rejected.length === 0) {
+    return { error: 'This payment request is no longer pending (already verified or rejected), so it was not changed. Refresh the list to see its current status.' };
   }
-  return { error: error ? error.message : null };
+  await logOwnerAction('reject_payment', 'payment_request', id, note.trim() || 'rejected');
+  return { error: null };
 }
 
 // ---- Owner: promo codes manager (real mode) ----

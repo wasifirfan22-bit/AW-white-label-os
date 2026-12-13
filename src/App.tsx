@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Landing from './views/Landing';
 import Dashboard, { newAgentFields } from './views/Dashboard';
 import WidgetDemo from './views/WidgetDemo';
@@ -12,7 +12,8 @@ import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
 import Pricing from './views/Pricing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
-import { createCallRow, createPaymentLink as createPaymentLinkDb, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
+import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentLinkDb, listClientPaymentLinks, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
+import ChatWidget from './components/ChatWidget';
 import { confirmPaymentLink as confirmPaymentLinkDb } from './lib/realData';
 import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
@@ -28,11 +29,13 @@ import {
 } from './lib/auth';
 import {
   incrementAgentCalls,
+  incrementAgentChats,
   insertPlatformLead,
   insertPublicBooking,
   insertPublicLead,
   loadClientPortal,
   loadPlatformSettings,
+  loadPublicAgent,
   loadSellerClientPortal,
   sendClientSupport,
   setAgentActive,
@@ -41,7 +44,7 @@ import {
 import { PLATFORM_NAME } from './lib/config';
 import { buildBookingFromCollected } from './lib/bookings';
 import { industryTemplate, suggestGoal } from './lib/industries';
-import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PlatformSettings, PromoCode, Prospect, SupportMessage, Webhook } from './lib/types';
+import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PhoneSetup, PlatformSettings, PromoCode, Prospect, SupportMessage, Webhook } from './lib/types';
 
 type Screen =
   | { kind: 'landing' }
@@ -56,23 +59,29 @@ type Screen =
   | { kind: 'join'; sellerId: string }
   | { kind: 'pay'; token: string }
   | { kind: 'test'; agentId: string }
+  | { kind: 'embed'; agentId: string }
   | { kind: 'notfound' };
 
 function screenFromHash(): Screen | null {
+  // Normalise trailing slashes so '#/owner/', '#/pay/<token>/' etc.
+  // resolve to the same screen as without the slash.
+  const hash = window.location.hash.replace(/\/+((?:\?.*)?)$/, '$1');
   // Owner access is only via this unlisted route — it is not linked anywhere in the UI.
-  if (window.location.hash === '#/owner') return { kind: 'owner' };
-  if (window.location.hash === '#/pricing') return { kind: 'pricing' };
-  if (window.location.hash === '#/checkout' || window.location.hash.startsWith('#/checkout?')) return { kind: 'checkout' };
-  const join = window.location.hash.match(/^#\/join\/(.+)$/);
+  if (hash === '#/owner') return { kind: 'owner' };
+  if (hash === '#/pricing') return { kind: 'pricing' };
+  if (hash === '#/checkout' || hash.startsWith('#/checkout?')) return { kind: 'checkout' };
+  const join = hash.match(/^#\/join\/(.+)$/);
   if (join) return { kind: 'join', sellerId: decodeURIComponent(join[1]) };
-  const pay = window.location.hash.match(/^#\/pay\/(.+)$/);
+  const pay = hash.match(/^#\/pay\/(.+)$/);
   if (pay) return { kind: 'pay', token: decodeURIComponent(pay[1]) };
-  const m = window.location.hash.match(/^#\/(test|portal)\/(.+)$/);
-  if (m) return m[1] === 'test' ? { kind: 'test', agentId: m[2] } : { kind: 'portal', clientId: m[2] };
+  const embed = hash.match(/^#\/embed\/(.+)$/);
+  if (embed) return { kind: 'embed', agentId: decodeURIComponent(embed[1]) };
+  const m = hash.match(/^#\/(test|portal)\/(.+)$/);
+  if (m) return m[1] === 'test' ? { kind: 'test', agentId: decodeURIComponent(m[2]) } : { kind: 'portal', clientId: decodeURIComponent(m[2]) };
   // Batch 9 (no-404 rule): an empty hash is the landing page, but any other
   // unknown hash is an in-app "not found" page with a working back button —
   // never a bare browser 404 and never a silent stay on the old screen.
-  if (window.location.hash) return { kind: 'notfound' };
+  if (hash && hash !== '#') return { kind: 'notfound' };
   return null;
 }
 
@@ -131,6 +140,160 @@ function LoadingCard({ text }: { text: string }) {
   );
 }
 
+// Public embed page (#/embed/<agentId>): the chat widget full-panel for
+// one public agent — the page a client website iframe / link opens.
+// Real mode loads the agent through the same public path as test links
+// (loadPublicAgent); leads/bookings go through the public inserts and
+// onLead reports honest success. Loading, unavailable and paused are
+// plain cards — never a fake chat.
+function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, onDemoLead }: {
+  agentId: string;
+  demoAgent: Agent | undefined;
+  demoClient: Client | undefined;
+  demoSources: KnowledgeSource[];
+  accent: string;
+  onDemoLead: (clientId: string, agentId: string, name: string, phone: string, note: string, collectedData: Record<string, string>) => Promise<boolean>;
+}) {
+  const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadPublicAgent>>>(null);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Chat counter (DELTA #13): count this session once, on the visitor's
+  // first message. ChatWidget reports every message list through
+  // onMessages, so the first list containing a user message is the
+  // session start. The ref stores the agent id already counted, so
+  // later messages — and a re-render — never count twice; opening a
+  // different agent's embed page counts that agent's session afresh.
+  // Best-effort: a failed increment (e.g. DELTA #13 not run yet) is
+  // only logged — it must never break or block the chat, and nothing
+  // on screen claims the chat was counted.
+  const countedChatAgentRef = useRef<string | null>(null);
+
+  function handleMessages(msgs: ChatMessage[]) {
+    setMessages(msgs);
+    if (!isRealMode || !bundle) return;
+    if (countedChatAgentRef.current === bundle.agent.id) return;
+    if (!msgs.some((m) => m.role === 'user')) return;
+    countedChatAgentRef.current = bundle.agent.id;
+    incrementAgentChats(bundle.agent.id).then(({ error }) => {
+      if (error) console.error('Chat count update failed:', error);
+    });
+  }
+
+  useEffect(() => {
+    if (!isRealMode) return;
+    let cancelled = false;
+    setLoadState('loading');
+    loadPublicAgent(agentId)
+      .then((b) => {
+        if (cancelled) return;
+        setBundle(b);
+        setLoadState(b ? 'ready' : 'missing');
+      })
+      .catch(() => {
+        if (!cancelled) setLoadState('missing');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  if (isRealMode && loadState === 'loading') {
+    return (
+      <div className="card wide">
+        <p className="muted">Loading chat…</p>
+      </div>
+    );
+  }
+
+  const agent = isRealMode ? bundle?.agent : demoAgent;
+  const client = isRealMode ? bundle?.client : demoClient;
+  const sources = isRealMode ? bundle?.sources ?? [] : demoSources;
+
+  if (!agent || !client) {
+    return (
+      <div className="card wide">
+        <h2>Chat unavailable</h2>
+        <p className="muted">
+          This chat link is not available. The agent may have been removed, or the link may be
+          incorrect. Please contact the business directly.
+        </p>
+      </div>
+    );
+  }
+
+  if ((isRealMode && bundle?.sellerPaused) || agent.status !== 'active') {
+    return (
+      <div className="card wide">
+        <h2>Chat paused</h2>
+        <p className="muted">
+          {client.businessName.replace(/ \(Demo\)$/, '')}&apos;s chat assistant is paused right now.
+          Please contact the business directly.
+        </p>
+      </div>
+    );
+  }
+
+  async function handleLead(name: string, phone: string, note: string, collectedData: Record<string, string>): Promise<boolean> {
+    if (!isRealMode || !bundle) {
+      return onDemoLead(client!.id, agent!.id, name, phone, note, collectedData);
+    }
+    const { error } = await insertPublicLead({
+      sellerId: bundle.sellerId,
+      clientId: bundle.client.id,
+      agentId: bundle.agent.id,
+      name,
+      phone,
+      note,
+      source: 'chat_widget',
+      collectedData,
+    });
+    if (error) {
+      console.error('Embed lead insert failed:', error);
+      return false;
+    }
+    const booking = buildBookingFromCollected({
+      leadId: '',
+      clientId: bundle.client.id,
+      agentId: bundle.agent.id,
+      name,
+      phone,
+      collected: collectedData,
+      source: 'chat_widget',
+    });
+    if (booking) {
+      const res = await insertPublicBooking({
+        sellerId: bundle.sellerId,
+        clientId: bundle.client.id,
+        agentId: bundle.agent.id,
+        name: booking.name,
+        phone: booking.phone,
+        service: booking.service ?? '',
+        appointment: booking.appointment,
+        source: 'chat_widget',
+      });
+      if (res.error) console.error('Embed booking insert failed:', res.error);
+    }
+    return true;
+  }
+
+  return (
+    <div className="card wide">
+      <h2>{client.businessName.replace(/ \(Demo\)$/, '')}</h2>
+      <p className="muted">Chat with {agent.name} — ask a question or book an appointment.</p>
+      <ChatWidget
+        agent={agent}
+        businessName={client.businessName}
+        sources={sources}
+        messages={messages}
+        onMessages={handleMessages}
+        onLead={handleLead}
+        accent={accent}
+        preview
+      />
+    </div>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadState());
   // Real mode: the seller Dashboard owns the Supabase workspace (its own
@@ -140,6 +303,11 @@ export default function App() {
   // otherwise every test call reports "No agent has been created for
   // this client yet."
   const [sellerState, setSellerState] = useState<AppState | null>(null);
+  // Agents whose widget-demo chat session has already been counted in
+  // real mode (DELTA #13) — once per agent per page session; the chat
+  // history itself is kept in state, so reopening the widget and
+  // continuing the same conversation is the same session, not a new one.
+  const countedChatAgentsRef = useRef<Set<string>>(new Set());
   const effState = isRealMode && sellerState ? sellerState : state;
   const [screen, setScreen] = useState<Screen>(() => screenFromHash() ?? { kind: 'landing' });
   const [email, setEmail] = useState(isRealMode ? '' : 'seller@example.com');
@@ -164,6 +332,11 @@ export default function App() {
   const [previewBundle, setPreviewBundle] = useState<PortalBundle | null>(null);
   const [previewGate, setPreviewGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
   const [toggleError, setToggleError] = useState('');
+  // Payment links for the open portal (client or seller preview), loaded
+  // via data.ts listClientPaymentLinks — RLS scopes the read to the
+  // linked client / owning seller. Keyed by client id so a stale load
+  // can never show another client's links.
+  const [portalLinks, setPortalLinks] = useState<Record<string, PaymentLink[]>>({});
   // Last test-call database sync failure, if any — shown on the dashboard
   // so a failed count save is visible instead of silently lost.
   const [callSyncError, setCallSyncError] = useState('');
@@ -307,6 +480,22 @@ export default function App() {
     };
   }, [screen.kind, session, role]);
 
+  const portalClientIds = [portalBundle?.client.id, previewBundle?.client.id]
+    .filter((x, i, arr): x is string => Boolean(x) && arr.indexOf(x) === i)
+    .join(',');
+  useEffect(() => {
+    if (!isRealMode || !portalClientIds) return;
+    let cancelled = false;
+    for (const clientId of portalClientIds.split(',')) {
+      listClientPaymentLinks(clientId).then((links) => {
+        if (!cancelled) setPortalLinks((prev) => ({ ...prev, [clientId]: links }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [portalClientIds]);
+
   const accent = state.brand.accent;
 
   function goHome() {
@@ -360,6 +549,9 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    clearCachedSellerId();
+    setPortalLinks({});
+    setSellerState(null);
     await signOut();
     setSession(null);
     setAuthError('');
@@ -432,7 +624,7 @@ export default function App() {
     setState((s) => ({ ...s, webhooks: s.webhooks.filter((w) => w.id !== id) }));
   }
 
-  function addLead(clientId: string, agentId: string | undefined, name: string, phone: string, note: string, collectedData?: Record<string, string>) {
+  async function addLead(clientId: string, agentId: string | undefined, name: string, phone: string, note: string, collectedData?: Record<string, string>): Promise<boolean> {
     const lead: Lead = {
       id: uid(),
       clientId,
@@ -449,23 +641,37 @@ export default function App() {
     // Real mode: persist the lead when the agent came from the database.
     // (Look the agent up in the effective state — App state is empty in
     // real mode, so the dashboard-reported state carries the seller id.)
-    if (isRealMode && agentId) {
-      const agent = effState.agents.find((a) => a.id === agentId);
-      if (agent?.sellerId) {
-        insertPublicLead({
-          sellerId: agent.sellerId,
-          clientId,
-          agentId,
-          name,
-          phone,
-          note,
-          source: 'chat_widget',
-          collectedData: collectedData ?? {},
-        }).then(({ error }) => {
-          if (error) console.error('Lead insert failed:', error);
-        });
+    if (isRealMode) {
+      const agent = agentId ? effState.agents.find((a) => a.id === agentId) : undefined;
+      if (!agent?.sellerId || !agentId) return false;
+      const { error } = await insertPublicLead({
+        sellerId: agent.sellerId,
+        clientId,
+        agentId,
+        name,
+        phone,
+        note,
+        source: 'chat_widget',
+        collectedData: collectedData ?? {},
+      });
+      if (error) {
+        console.error('Lead insert failed:', error);
+        return false;
       }
     }
+    return true;
+  }
+
+  // Demo-mode phone setup requests: structured records in local app
+  // state (persisted with the demo store). Real mode never uses these —
+  // Dashboard writes to phone_setup_requests instead.
+  async function addPhoneSetup(setup: PhoneSetup): Promise<PhoneSetup> {
+    setState((s) => ({ ...s, phoneSetups: [setup, ...(s.phoneSetups ?? [])] }));
+    return setup;
+  }
+
+  async function deletePhoneSetup(id: string): Promise<void> {
+    setState((s) => ({ ...s, phoneSetups: (s.phoneSetups ?? []).filter((x) => x.id !== id) }));
   }
 
   function supportSend(clientId: string, text: string) {
@@ -706,6 +912,43 @@ export default function App() {
   }
 
   function setChats(clientId: string, msgs: ChatMessage[]) {
+    // Real mode chat counter (DELTA #13): the demo branch below bumps
+    // App-level state per user message, but App state is empty in real
+    // mode, so chats_count never moved. Count once per chat session —
+    // the first visitor message for this client's agent — through the
+    // increment_agent_chats RPC (active agents only; a draft/paused
+    // agent the seller is previewing is not counted). Best-effort: on
+    // failure only log it, never break the chat; on success sync the
+    // dashboard state to the database's authoritative count. Nothing
+    // is bumped optimistically, so the screen never claims a count
+    // the database did not record.
+    if (isRealMode) {
+      const prevUser = (state.chats[clientId] ?? []).filter((m) => m.role === 'user').length;
+      const nextUser = msgs.filter((m) => m.role === 'user').length;
+      const agent = effState.agents.find((a) => a.clientId === clientId);
+      if (agent && prevUser === 0 && nextUser > 0 && !countedChatAgentsRef.current.has(agent.id)) {
+        countedChatAgentsRef.current.add(agent.id);
+        const agentId = agent.id;
+        incrementAgentChats(agentId).then(({ error, newCount }) => {
+          if (error) {
+            console.error('Chat count update failed:', error);
+            return;
+          }
+          if (typeof newCount === 'number') {
+            setSellerState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    agents: prev.agents.map((a) =>
+                      a.id === agentId ? { ...a, chatsCount: newCount } : a,
+                    ),
+                  }
+                : prev,
+            );
+          }
+        });
+      }
+    }
     setState((s) => {
       const prev = s.chats[clientId] ?? [];
       const prevUser = prev.filter((m) => m.role === 'user').length;
@@ -735,11 +978,20 @@ export default function App() {
   // Real-mode portal: toggle persists to the database when RLS allows it
   // (a seller viewing the portal can; a client cannot — show an honest note).
   async function portalToggleAgent(agentId: string) {
-    if (!isRealMode || !portalBundle?.agent) {
+    if (!isRealMode) {
       toggleAgent(agentId);
       return;
     }
-    const agent = portalBundle.agent;
+    // Toggle the CLICKED agent (not the bundle's first agent), in
+    // whichever bundle is open — the client's own portal or the
+    // seller/admin preview.
+    const inPortal = portalBundle?.agents.some((a) => a.id === agentId);
+    const bundle = inPortal ? portalBundle : previewBundle;
+    const agent = bundle?.agents.find((a) => a.id === agentId);
+    if (!bundle || !agent) {
+      setToggleError('That agent could not be found in this portal. Reload the page and try again.');
+      return;
+    }
     const nextActive = !agent.active;
     const { error } = await setAgentActive(agentId, nextActive);
     if (error) {
@@ -747,10 +999,12 @@ export default function App() {
       return;
     }
     setToggleError('');
-    setPortalBundle({
-      ...portalBundle,
-      agent: { ...agent, active: nextActive, status: nextActive ? 'active' : 'paused' },
-    });
+    const agents = bundle.agents.map((a) =>
+      a.id === agentId ? { ...a, active: nextActive, status: nextActive ? ('active' as const) : ('paused' as const) } : a,
+    );
+    const updated = { ...bundle, agents, agent: agents.find((a) => a.id === bundle.agent?.id) ?? agents[0] };
+    if (inPortal) setPortalBundle(updated);
+    else setPreviewBundle(updated);
   }
 
   async function portalSupportSend(clientId: string, text: string): Promise<boolean> {
@@ -1001,22 +1255,28 @@ export default function App() {
   // Public pay page: the client tapped "I Have Paid". In demo mode this
   // adds a Pending record for the seller to verify; in real mode the RPC
   // confirms the link in Supabase and the seller verifies it in Payments.
-  function confirmPaymentLinkPaid(token: string, reference: string) {
+  async function confirmPaymentLinkPaid(token: string, reference: string): Promise<boolean> {
+    if (isRealMode) {
+      // Await the RPC: the pay page may only claim success when the
+      // database actually recorded the confirmation.
+      const { error } = await confirmPaymentLinkDb(token, reference);
+      if (error) {
+        console.error('Payment link confirm failed:', error);
+        return false;
+      }
+      return true;
+    }
     const link = effState.paymentLinks.find((l) => l.token === token);
+    if (!link) return false;
+    if (link.status === 'paid') return true;
     setState((s) => ({
       ...s,
       paymentLinks: s.paymentLinks.map((l) =>
         l.token === token ? { ...l, status: 'paid', reference: reference || undefined, paidAt: new Date().toISOString().slice(0, 10) } : l,
       ),
     }));
-    if (!isRealMode && link) {
-      addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Pending' });
-    }
-    if (isRealMode) {
-      confirmPaymentLinkDb(token, reference).then(({ error }) => {
-        if (error) console.error('Payment link confirm failed:', error);
-      });
-    }
+    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Pending' });
+    return true;
   }
 
   function findClientAgent(clientId: string) {
@@ -1237,6 +1497,7 @@ export default function App() {
         agents: previewBundle.agents,
         leads: previewBundle.leads,
         support: previewBundle.support,
+        paymentLinks: portalLinks[previewBundle.client.id] ?? [],
       };
       return (
         <ClientPortal
@@ -1294,6 +1555,7 @@ export default function App() {
       agents: portalBundle.agents,
       leads: portalBundle.leads,
       support: portalBundle.support,
+      paymentLinks: portalLinks[portalBundle.client.id] ?? [],
     };
     return (
       <ClientPortal
@@ -1342,6 +1604,22 @@ export default function App() {
         state={effState}
         onConfirmPaid={confirmPaymentLinkPaid}
         onHome={goHome}
+      />
+    );
+  }
+
+  if (screen.kind === 'embed') {
+    const agent = state.agents.find((a) => a.id === screen.agentId);
+    const client = agent ? state.clients.find((c) => c.id === agent.clientId) : undefined;
+    return (
+      <EmbedPage
+        agentId={screen.agentId}
+        demoAgent={agent}
+        demoClient={client}
+        demoSources={state.knowledgeSources}
+        accent={accent}
+        onDemoLead={(clientId, agentId, name, phone, note, collectedData) =>
+          addLead(clientId, agentId, name, phone, note, collectedData)}
       />
     );
   }
@@ -1547,6 +1825,8 @@ export default function App() {
       onCancelPaymentLink={cancelPaymentLink}
       onVerifyPayment={verifyPayment}
       onVerifyPaymentLink={verifyPaymentLink}
+      onAddPhoneSetup={addPhoneSetup}
+      onDeletePhoneSetup={deletePhoneSetup}
       onOpenWidget={(clientId) => setScreen({ kind: 'widget', clientId })}
       onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
       onOpenPortal={(clientId) => setScreen({ kind: 'portal', clientId })}
