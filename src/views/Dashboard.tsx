@@ -1121,7 +1121,7 @@ function ClientsTab(p: Props) {
         )}
         {msg && <p className="ok">{msg}</p>}
         <h3 style={{ marginTop: 18 }}>Your landing page</h3>
-        <p className="muted">Your own branded page to share with businesses — it explains your offer and sends them to the signup link above. Set your brand name and logo in Settings first; until then the page honestly shows as unavailable.</p>
+        <p className="muted">Your own branded page to share with businesses — it explains your offer and sends them to the signup link above. Set your brand name and logo in Settings to make it fully yours; until then it loads with fallback branding.</p>
         {p.landingLink ? (
           <>
             <p className="small" style={{ wordBreak: 'break-all' }}>{p.landingLink}</p>

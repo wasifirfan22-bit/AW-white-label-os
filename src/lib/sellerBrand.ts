@@ -28,6 +28,11 @@ export interface SellerBrand {
   sellerName: string;
   /** True only when a real seller brand was set — false = AW fallback. */
   isSellerBrand: boolean;
+  /** True when the lookup confirmed a live seller row, even if that
+   *  seller has not set branding yet. The seller landing page loads
+   *  for live sellers with graceful fallback branding; unknown /
+   *  suspended / expired sellers return no row, so this stays false. */
+  liveSeller: boolean;
 }
 
 /** Shape returned by the get_seller_brand RPC (DELTA #17b). */
@@ -62,6 +67,7 @@ export function awFallbackBrand(): SellerBrand {
     accent: DEFAULT_BRAND_ACCENT,
     sellerName: '',
     isSellerBrand: false,
+    liveSeller: false,
   };
 }
 
@@ -101,20 +107,35 @@ export function isPlaceholderBrandName(name: string): boolean {
 
 /**
  * Normalise one RPC row (or null / garbage) into a display brand.
- * No row, no brand name, or a placeholder name => AW fallback, even
- * when the seller's display name is known: a person name is not a
- * brand the seller chose to publish.
+ * No row => AW fallback (unknown / not-live seller). A row means the
+ * RPC confirmed a LIVE seller: when that seller has not set a brand
+ * name yet (empty or placeholder), fall back gracefully to their
+ * display name, then the platform name, keeping any logo/accent they
+ * did set — a live seller's page must load, not read "unavailable".
+ * isSellerBrand stays false in that case so other surfaces do not
+ * claim a chosen brand exists.
  */
 export function normalizeSellerBrand(row: SellerBrandRow | null | undefined): SellerBrand {
   if (!row || typeof row !== 'object') return awFallbackBrand();
   const name = cleanText(row.brand_name, 80);
-  if (!name || isPlaceholderBrandName(name)) return awFallbackBrand();
+  const sellerName = cleanText(row.seller_name, 80);
+  if (!name || isPlaceholderBrandName(name)) {
+    return {
+      name: sellerName || PLATFORM_NAME,
+      logoUrl: safeLogoUrl(row.logo_url),
+      accent: safeAccent(row.accent_color),
+      sellerName,
+      isSellerBrand: false,
+      liveSeller: true,
+    };
+  }
   return {
     name,
     logoUrl: safeLogoUrl(row.logo_url),
     accent: safeAccent(row.accent_color),
-    sellerName: cleanText(row.seller_name, 80),
+    sellerName,
     isSellerBrand: true,
+    liveSeller: true,
   };
 }
 

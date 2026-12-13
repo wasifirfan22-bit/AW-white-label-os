@@ -33,18 +33,19 @@ export function clientSignupHash(sellerId: string): string {
 export type SellerLandingState = 'loading' | 'branded' | 'unavailable';
 
 /**
- * What the page may show. Branded only when a real seller brand
- * resolved (isSellerBrand): unknown seller, seller not live, no
- * branding set, or the brand lookup unavailable all read
- * 'unavailable' — the page must never present platform marketing as
- * if it were the seller's own page.
+ * What the page may show. Loads for every LIVE seller: with their
+ * chosen brand when set, otherwise graceful fallback branding
+ * (seller display name / platform name) — a live seller who has not
+ * finished Settings branding still gets a working page. Unknown
+ * seller, seller not live, or the brand lookup unavailable read
+ * 'unavailable'.
  */
 export function sellerLandingState(
   brand: SellerBrand | null | undefined,
   loading: boolean,
 ): SellerLandingState {
   if (loading) return 'loading';
-  return brand?.isSellerBrand ? 'branded' : 'unavailable';
+  return brand?.isSellerBrand || brand?.liveSeller ? 'branded' : 'unavailable';
 }
 
 export interface SellerLandingCopy {

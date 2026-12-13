@@ -71,7 +71,7 @@ export default function SellerBrandMark({
     };
   }, [brand.name]);
 
-  const logoSrc = brand.isSellerBrand && brand.logoUrl && !logoFailed ? brand.logoUrl : '/logo.svg';
+  const logoSrc = (brand.isSellerBrand || brand.liveSeller) && brand.logoUrl && !logoFailed ? brand.logoUrl : '/logo.svg';
   const centered = align === 'center';
   return (
     <div

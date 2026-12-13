@@ -106,6 +106,14 @@ export type GeminiProxyStatus = 'not-configured' | 'configured' | 'verified' | '
 
 let proxyVerified = false;
 let proxyFailedThisSession = false;
+// One transient proxy failure (cold-start timeout, 429, provider 502)
+// must not kill AI for the whole session — live fail 2026-12-13: a
+// single failed attempt after reload left AI Home offline until the
+// next reload because there is no browser key in this build. Failures
+// now only cool the proxy down briefly; the next ask after the
+// cooldown retries. A 404/503 (function missing / not configured)
+// cools down longer, since retrying every message cannot fix it.
+let proxyRetryAfterMs = 0;
 // A real direct answer this session is the only thing that may read as
 // "AI connected" when the proxy has not answered. A key merely present
 // in the build is 'unverified' — the live retest showed a present key
@@ -129,6 +137,7 @@ export function getGeminiProxyStatus(): GeminiProxyStatus {
 export function resetGeminiProxySession(): void {
   proxyVerified = false;
   proxyFailedThisSession = false;
+  proxyRetryAfterMs = 0;
   directVerified = false;
   directFailedThisSession = false;
   cachedGeminiStatus = null;
@@ -145,6 +154,38 @@ interface GeminiProxyPayload {
 }
 
 /**
+ * Keep the proxy body safely under the server's 64 KB cap. AI Home
+ * history is unbounded (persisted chats), and knowledge + brain
+ * prompt can each be large — an oversized body got a 413 and, with
+ * the old session-fail flag, AI stayed offline. The server only uses
+ * the last turns anyway, so trimming here loses nothing it would read.
+ */
+export function capProxyPayload(payload: GeminiProxyPayload): GeminiProxyPayload {
+  return {
+    ...payload,
+    question: payload.question.slice(0, 2000),
+    knowledge: payload.knowledge.slice(0, 12000),
+    brainPrompt: payload.brainPrompt.slice(0, 16000),
+    businessName: payload.businessName.slice(0, 200),
+    history: (payload.history ?? [])
+      .slice(-6)
+      .map((t) => ({ role: t.role, text: (t.text ?? '').slice(0, 1500) })),
+  };
+}
+
+/** Cooldown after a proxy failure, by status (0 = network/timeout). */
+export function proxyCooldownMs(status: number, retryAfterSeconds?: number): number {
+  if (status === 429) {
+    const s = typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds)
+      ? Math.min(60, Math.max(5, retryAfterSeconds))
+      : 30;
+    return s * 1000;
+  }
+  if (status === 404 || status === 503) return 5 * 60_000;
+  return 10_000;
+}
+
+/**
  * Try the server proxy once. Returns the answer, or null when the proxy
  * is not configured, already failed this session, or this attempt failed
  * (which sets the session flag). Never sends any Gemini key — only the
@@ -152,7 +193,7 @@ interface GeminiProxyPayload {
  */
 async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): Promise<GeminiAnswer | null> {
   const config = getGeminiProxyConfig();
-  if (!config || proxyFailedThisSession) return null;
+  if (!config || Date.now() < proxyRetryAfterMs) return null;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -175,11 +216,13 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
         apikey: config.anonKey,
         Authorization: `Bearer ${bearer}`,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(capProxyPayload(payload)),
       signal: controller.signal,
     });
     if (!res.ok) {
       proxyFailedThisSession = true;
+      const retryAfter = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
+      proxyRetryAfterMs = Date.now() + proxyCooldownMs(res.status, retryAfter);
       let reason = '';
       try {
         const errBody = (await res.json()) as { error?: string; code?: string };
@@ -187,7 +230,7 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
       } catch { /* non-JSON error body — status alone is enough */ }
       console.warn(
         '[Gemini] server proxy unavailable (status', res.status,
-        reason ? `, ${reason}` : '', ') — falling back for this session',
+        reason ? `, ${reason}` : '', ') — will retry after a short cooldown',
       );
       return null;
     }
@@ -195,16 +238,20 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
     const text = typeof data?.text === 'string' ? data.text.trim() : '';
     if (!text) {
       proxyFailedThisSession = true;
-      console.warn('[Gemini] server proxy returned no answer — falling back for this session');
+      proxyRetryAfterMs = Date.now() + proxyCooldownMs(502);
+      console.warn('[Gemini] server proxy returned no answer — will retry after a short cooldown');
       return null;
     }
     proxyVerified = true;
+    proxyFailedThisSession = false;
+    proxyRetryAfterMs = 0;
     cachedGeminiStatus = 'ready';
     console.info('[Gemini] AI answer received via server proxy');
     return { text, model: resolveGeminiModel(data?.model ?? payload.model) };
   } catch {
     proxyFailedThisSession = true;
-    console.warn('[Gemini] server proxy request error — falling back for this session');
+    proxyRetryAfterMs = Date.now() + proxyCooldownMs(0);
+    console.warn('[Gemini] server proxy request error — will retry after a short cooldown');
     return null;
   } finally {
     clearTimeout(timeout);
@@ -378,7 +425,9 @@ export async function askGeminiDetailed(
       history: opts.history ?? [],
       brainPrompt: opts.brainPrompt ?? '',
     },
-    6000,
+    // Server allows the provider 20s; a shorter client timeout aborted
+    // slow-but-good answers (cold start) and read as "AI not connected".
+    25000,
   );
   if (proxied) return proxied;
   const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
@@ -422,6 +471,13 @@ export type GeminiConnectionStatus = 'ready' | 'unverified' | 'failed' | 'missin
 export function geminiConnectionStatus(): GeminiConnectionStatus {
   // 'ready' only after a real answer this session (proxy or direct).
   if (proxyVerified || directVerified) return 'ready';
+  // Server proxy configured (Supabase env present) is a real AI path
+  // even with no browser key in the build — the platform key lives in
+  // the Edge Function secret. Reading that as 'missing-key' made the
+  // pill say "AI not connected" on every reload while Gemini was live.
+  if (isGeminiProxyConfigured()) {
+    return proxyFailedThisSession && Date.now() < proxyRetryAfterMs ? 'failed' : 'unverified';
+  }
   const key = getPlatformGeminiKey();
   if (!key) return 'missing-key';
   if (!isGeminiApiKey(key)) return 'invalid-key';
@@ -482,7 +538,7 @@ export async function askSellerAssistant(
       history,
       brainPrompt: system,
     },
-    8000,
+    25000,
   );
   if (proxied) return proxied;
   const key = getPlatformGeminiKey();

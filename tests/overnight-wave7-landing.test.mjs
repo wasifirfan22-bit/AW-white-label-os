@@ -94,11 +94,17 @@ check('branded only when a real seller brand resolved', () => {
   const seller = normalizeSellerBrand({ brand_name: 'Rose AI', accent_color: '#3f3f46' });
   assert.equal(seller.isSellerBrand, true);
   assert.equal(sellerLandingState(seller, false), 'branded');
-  // Unknown / not live / no branding / lookup not deployed all
-  // resolve to the platform fallback — never branded.
+  // Unknown / not live / lookup not deployed resolve to the platform
+  // fallback — never branded.
   assert.equal(sellerLandingState(awFallbackBrand(), false), 'unavailable');
   assert.equal(sellerLandingState(normalizeSellerBrand(null), false), 'unavailable');
-  assert.equal(sellerLandingState(normalizeSellerBrand({ brand_name: 'My AI Agency' }), false), 'unavailable');
+  // Live seller (RPC row) with no branding set yet loads with graceful
+  // fallback branding instead of unavailable (live fail 2026-12-13).
+  const unbranded = normalizeSellerBrand({ brand_name: 'My AI Agency', seller_name: 'Demo Seller' });
+  assert.equal(unbranded.liveSeller, true);
+  assert.equal(unbranded.isSellerBrand, false);
+  assert.equal(unbranded.name, 'Demo Seller');
+  assert.equal(sellerLandingState(unbranded, false), 'branded');
   assert.equal(sellerLandingState(null, false), 'unavailable');
   assert.equal(sellerLandingState(undefined, false), 'unavailable');
 });

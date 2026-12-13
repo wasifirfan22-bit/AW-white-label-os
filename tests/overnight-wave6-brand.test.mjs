@@ -33,6 +33,7 @@ await check('real seller brand passes through (name/logo/accent/seller name)', (
     accent: '#3f3f46',
     sellerName: 'Rose Smith',
     isSellerBrand: true,
+    liveSeller: true,
   });
 });
 
@@ -54,16 +55,20 @@ await check('placeholder brand names are NOT a seller brand', () => {
     assert.equal(isPlaceholderBrandName(name), true, name);
     const b = normalizeSellerBrand({ brand_name: name, logo_url: 'https://x.example/l.png', seller_name: 'Rose' });
     assert.equal(b.isSellerBrand, false, name);
-    assert.equal(b.name, PLATFORM_NAME);
-    assert.equal(b.logoUrl, '', 'placeholder brand must not leak a logo either');
+    // Live seller, branding unset: graceful fallback to seller name,
+    // logo they did set is kept (live fail 2026-12-13).
+    assert.equal(b.liveSeller, true, name);
+    assert.equal(b.name, 'Rose');
+    assert.equal(b.logoUrl, 'https://x.example/l.png');
   }
   assert.equal(isPlaceholderBrandName('Rose AI'), false);
 });
 
-await check('seller display name alone never becomes the brand', () => {
+await check('seller display name is fallback only, not a chosen brand', () => {
   const b = normalizeSellerBrand({ brand_name: null, seller_name: 'Rose Smith' });
   assert.equal(b.isSellerBrand, false);
-  assert.equal(b.name, PLATFORM_NAME);
+  assert.equal(b.liveSeller, true);
+  assert.equal(b.name, 'Rose Smith');
 });
 
 await check('brand name is one clean line, capped', () => {

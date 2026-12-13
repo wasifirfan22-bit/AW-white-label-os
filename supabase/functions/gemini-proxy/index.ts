@@ -90,7 +90,8 @@ const MAX_TRACKED_IPS = 10_000;
 // x-forwarded-for entry is the original client. Anything that does not look
 // like an IP literal falls into one shared 'unknown' bucket.
 function clientIp(headers) {
-  const raw = headers.get('cf-connecting-ip') || headers.get('x-forwarded-for') || '';
+  const raw = headers.get('cf-connecting-ip') || headers.get('x-real-ip')
+    || headers.get('fly-client-ip') || headers.get('x-forwarded-for') || '';
   let ip = String(raw).split(',')[0].trim().toLowerCase();
   const v4WithPort = ip.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
   if (v4WithPort) ip = v4WithPort[1];
