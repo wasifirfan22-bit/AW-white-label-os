@@ -12,17 +12,29 @@
 // user JWT; this function only checks the header is present):
 //   supabase functions deploy create-checkout
 //
-// Contract:
-//   POST { amountCents, label?, successUrl, cancelUrl, customerEmail?,
-//          metadata?: { payment_link_token?, payment_link_id?,
-//                       payment_request_id?, seller_id? } }
+// Contract (non-topup): the caller names ONE unpaid database row and the
+// amount + metadata are derived from that row server-side — a caller
+// amount is never trusted (a mismatched one is rejected):
+//   POST { paymentLinkToken | paymentLinkId | paymentRequestId,
+//          successUrl, cancelUrl, customerEmail? }
+//   (metadata.payment_link_token / payment_link_id / payment_request_id
+//    are accepted as aliases for the row reference only.)
+//   payment_links row must be 'active', payment_requests row 'pending';
+//   amount_pkr on those rows holds whole USD, charged as USD cents.
 //   200  { id, url }                       (redirect the payer to url)
 //   400  { error, code: 'bad_request' }    (amount / URL validation)
 //   401  { error, code: 'unauthorized' }
 //   502  { error, code: 'provider_error' }
 //   503  { error, code: 'not_configured' } (STRIPE_SECRET_KEY unset)
 //
-// Amount is capped ($0.50–$10,000). successUrl/cancelUrl must be https
+// Wallet top-up (DELTA #19): POST { purpose: 'wallet_topup',
+// topupRequestId, successUrl, cancelUrl }. The amount is re-derived
+// server-side from the pending topup_requests row (fixed denominations
+// only, $10/$25/$50/$100) — a caller-supplied amount is never trusted
+// on this path, and the request must belong to the signed-in seller.
+// stripe-webhook credits the wallet on checkout.session.completed.
+//
+// Amount is capped ($0.50–$10,000) after derivation. successUrl/cancelUrl must be https
 // (http only for localhost development), share one origin with each other,
 // and match the request Origin header when the browser sends one — so a
 // checkout can never bounce a payer to an unrelated site. The metadata is
@@ -37,7 +49,8 @@ const CORS_HEADERS: Record<string, string> = {
 const MIN_AMOUNT_CENTS = 50;
 const MAX_AMOUNT_CENTS = 1_000_000; // $10,000
 const MAX_LABEL_CHARS = 120;
-const METADATA_KEYS = ['payment_link_token', 'payment_link_id', 'payment_request_id', 'seller_id'];
+const TOPUP_DENOMINATIONS_CENTS = [1000, 2500, 5000, 10000];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -84,12 +97,144 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Request body must be valid JSON.', code: 'bad_request' }, 400);
   }
 
-  const amountCents =
+  // Wallet top-up: amount comes from the server-side request row only.
+  let topup: { requestId: string; sellerId: string } | null = null;
+  let amountCents =
     typeof body.amountCents === 'number'
       ? body.amountCents
       : typeof body.amount_cents === 'number'
         ? body.amount_cents
         : NaN;
+  if (body.purpose === 'wallet_topup') {
+    const requestId = typeof body.topupRequestId === 'string' ? body.topupRequestId.trim() : '';
+    if (!UUID_RE.test(requestId)) {
+      return json({ error: 'topupRequestId must be the id of a pending top-up request.', code: 'bad_request' }, 400);
+    }
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+    const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+    const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
+    if (!supabaseUrl || !serviceKey || !anonKey) {
+      return json(
+        { error: 'Wallet top-up is not configured on the server yet.', code: 'not_configured' },
+        503,
+      );
+    }
+    // The request must belong to the signed-in seller.
+    let userId = '';
+    try {
+      const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: { apikey: anonKey, Authorization: authorization },
+      });
+      if (!userRes.ok) return json({ error: 'Invalid or expired session.', code: 'unauthorized' }, 401);
+      const user = (await userRes.json()) as { id?: string; role?: string };
+      if (!user.id || user.role === 'anon') {
+        return json({ error: 'A signed-in seller session is required to top up.', code: 'unauthorized' }, 401);
+      }
+      userId = user.id;
+    } catch {
+      return json({ error: 'Could not verify the session. Please try again.', code: 'auth_check_failed' }, 502);
+    }
+    const dbHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+    const sellerRes = await fetch(
+      `${supabaseUrl}/rest/v1/sellers?user_id=eq.${encodeURIComponent(userId)}&status=eq.active&select=id&limit=1`,
+      { headers: dbHeaders },
+    ).catch(() => null);
+    const sellerRows = sellerRes?.ok ? ((await sellerRes.json().catch(() => null)) as Array<{ id?: string }> | null) : null;
+    const sellerId = Array.isArray(sellerRows) ? sellerRows[0]?.id : undefined;
+    if (!sellerId) {
+      return json({ error: 'Only an active seller account can top up a wallet.', code: 'forbidden' }, 403);
+    }
+    const reqRes = await fetch(
+      `${supabaseUrl}/rest/v1/topup_requests?id=eq.${encodeURIComponent(requestId)}&select=id,seller_id,amount_cents,status&limit=1`,
+      { headers: dbHeaders },
+    ).catch(() => null);
+    const reqRows = reqRes?.ok
+      ? ((await reqRes.json().catch(() => null)) as Array<{ seller_id?: string; amount_cents?: number; status?: string }> | null)
+      : null;
+    const row = Array.isArray(reqRows) ? reqRows[0] : undefined;
+    if (!row || row.seller_id !== sellerId) {
+      return json({ error: 'Top-up request not found for this account.', code: 'bad_request' }, 400);
+    }
+    if (row.status !== 'pending') {
+      return json({ error: 'This top-up request is no longer pending.', code: 'bad_request' }, 400);
+    }
+    if (!TOPUP_DENOMINATIONS_CENTS.includes(Number(row.amount_cents))) {
+      return json({ error: 'This top-up amount is not a fixed denomination.', code: 'bad_request' }, 400);
+    }
+    // Server-derived amount wins; a mismatched caller amount is rejected
+    // outright instead of silently charging either value.
+    if (Number.isInteger(amountCents) && amountCents !== Number(row.amount_cents)) {
+      return json({ error: 'Amount does not match the top-up request.', code: 'bad_request' }, 400);
+    }
+    amountCents = Number(row.amount_cents);
+    topup = { requestId, sellerId };
+  }
+  // Non-topup: amount + metadata come from the unpaid DB row only.
+  let derived: { label: string; metadata: Record<string, string>; referenceId: string } | null = null;
+  if (!topup) {
+    const metaIn =
+      body.metadata && typeof body.metadata === 'object'
+        ? (body.metadata as Record<string, unknown>)
+        : {};
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+    const linkToken = str(body.paymentLinkToken) || str(metaIn.payment_link_token);
+    const linkId = str(body.paymentLinkId) || str(metaIn.payment_link_id);
+    const requestId = str(body.paymentRequestId) || str(metaIn.payment_request_id);
+    const targets = [linkToken, linkId, requestId].filter(Boolean).length;
+    if (targets !== 1) {
+      return json(
+        { error: 'Name exactly one unpaid payment link or payment request to pay.', code: 'bad_request' },
+        400,
+      );
+    }
+    if ((linkId && !UUID_RE.test(linkId)) || (requestId && !UUID_RE.test(requestId))) {
+      return json({ error: 'Payment reference is not valid.', code: 'bad_request' }, 400);
+    }
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+    const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+    if (!supabaseUrl || !serviceKey) {
+      return json({ error: 'Card payments are not configured on the server yet.', code: 'not_configured' }, 503);
+    }
+    const dbHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+    const path = requestId
+      ? `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`
+      : linkToken
+        ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=id,token,seller_id,label,amount_pkr,status&limit=1`
+        : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=id,token,seller_id,label,amount_pkr,status&limit=1`;
+    const rowRes = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers: dbHeaders }).catch(() => null);
+    const rows = rowRes?.ok ? ((await rowRes.json().catch(() => null)) as Array<Record<string, unknown>> | null) : null;
+    const row = Array.isArray(rows) ? rows[0] : undefined;
+    if (!row) {
+      return json({ error: 'Payment not found.', code: 'bad_request' }, 400);
+    }
+    const wantStatus = requestId ? 'pending' : 'active';
+    if (row.status !== wantStatus) {
+      return json({ error: 'This payment is no longer awaiting payment.', code: 'bad_request' }, 400);
+    }
+    const rowAmountCents = Math.round(Number(row.amount_pkr)) * 100;
+    if (!Number.isInteger(rowAmountCents) || rowAmountCents <= 0) {
+      return json({ error: 'This payment has no payable amount.', code: 'bad_request' }, 400);
+    }
+    if (Number.isInteger(amountCents) && amountCents !== rowAmountCents) {
+      return json({ error: 'Amount does not match the payment record.', code: 'bad_request' }, 400);
+    }
+    amountCents = rowAmountCents;
+    derived = requestId
+      ? {
+          label: 'AW White Label Hub — yearly seller account',
+          metadata: { payment_request_id: String(row.id) },
+          referenceId: String(row.id),
+        }
+      : {
+          label: String(row.label ?? 'Payment').slice(0, MAX_LABEL_CHARS) || 'Payment',
+          metadata: {
+            payment_link_id: String(row.id),
+            payment_link_token: String(row.token ?? ''),
+            ...(row.seller_id ? { seller_id: String(row.seller_id) } : {}),
+          },
+          referenceId: String(row.id),
+        };
+  }
   if (!Number.isInteger(amountCents) || amountCents < MIN_AMOUNT_CENTS || amountCents > MAX_AMOUNT_CENTS) {
     return json(
       {
@@ -119,8 +264,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Return URLs must match the site origin.', code: 'bad_request' }, 400);
   }
 
-  const label =
-    (typeof body.label === 'string' && body.label.trim().slice(0, MAX_LABEL_CHARS)) || 'Payment';
+  const label = topup ? 'Phone wallet top-up' : derived!.label;
   const customerEmail =
     typeof body.customerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail.trim())
       ? body.customerEmail.trim()
@@ -136,23 +280,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
   form.set('line_items[0][price_data][product_data][name]', label);
   if (customerEmail) form.set('customer_email', customerEmail);
 
-  // Allowlisted metadata only — stripe-webhook uses it to mark the right
-  // payment_links / payment_requests row paid. amount_cents is always set
-  // server-side so the webhook can cross-check the paid total.
-  const metadataIn =
-    body.metadata && typeof body.metadata === 'object'
-      ? (body.metadata as Record<string, unknown>)
-      : {};
-  for (const key of METADATA_KEYS) {
-    const value = metadataIn[key];
-    if (typeof value === 'string' && value.trim()) {
-      form.set(`metadata[${key}]`, value.trim().slice(0, 200));
-    }
-  }
+  // Metadata is server-derived from the DB row (or the top-up request) —
+  // caller metadata beyond the row reference is never echoed to Stripe.
   form.set('metadata[amount_cents]', String(amountCents));
-  const requestId = metadataIn.payment_request_id;
-  if (typeof requestId === 'string' && requestId.trim()) {
-    form.set('client_reference_id', requestId.trim().slice(0, 200));
+  if (topup) {
+    form.set('metadata[purpose]', 'wallet_topup');
+    form.set('metadata[topup_request_id]', topup.requestId);
+    form.set('metadata[seller_id]', topup.sellerId);
+    form.set('client_reference_id', topup.requestId);
+  } else if (derived) {
+    for (const [key, value] of Object.entries(derived.metadata)) {
+      if (value) form.set(`metadata[${key}]`, value.slice(0, 200));
+    }
+    form.set('client_reference_id', derived.referenceId);
   }
 
   try {

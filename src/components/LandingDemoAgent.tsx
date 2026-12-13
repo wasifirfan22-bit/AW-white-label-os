@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { answerQuestionAsync } from '../lib/chatbot';
-import { PLATFORM_NAME, SUPPORT_WHATSAPP } from '../lib/config';
+import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, saneUsdFee } from '../lib/config';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
 
@@ -55,17 +55,18 @@ const NOTE_LABELS: Record<Mode, string> = {
 };
 
 function platformKnowledge(settings: PlatformSettings): string {
-  const fee = (settings.foundingFeePkr ?? settings.yearlyFeePkr).toLocaleString();
+  const fee = effectiveYearlyFee(settings).toLocaleString();
+  const regularFee = saneUsdFee(settings.yearlyFeePkr);
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
     `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: first view a demo, then take a yearly platform account. You receive a branded dashboard, a landing page and a client portal. To arrange your demo, leave your name and number here or message us on WhatsApp.`,
-    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is $${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee $${settings.yearlyFeePkr.toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${settings.phonePriceUsd}/month and a domain at $${settings.domainPriceUsd}/month are billed separately once real calls launch.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is $${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee $${(regularFee ?? effectiveYearlyFee(settings)).toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${Math.max(0, Math.min(500, settings.phonePriceUsd || 0))}/month and a domain at $${Math.max(0, Math.min(500, settings.domainPriceUsd || 0))}/month are billed separately once real calls launch.`,
     `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
-    `Q: Whose API keys are used LLM voice cost charges? A: The LLM and voice API keys belong to the seller — usage is billed directly to the seller's own provider account. AW Tech does not provide free keys, so the seller's costs stay fully under their own control.`,
+    `Q: Whose API keys are used LLM voice cost charges? A: Platform AI is included in the yearly fee. A seller can optionally connect their own Gemini API key in Settings — it is stored encrypted on the server, never in the browser, and then usage is billed to the seller's own provider account.`,
     `Q: Which businesses niches industries services location is this for? A: Any business where calls and bookings drive revenue: salons, dental and healthcare clinics, restaurants, gyms, real estate, home services, e-commerce and professional services. Sellers can offer agents to businesses in any city or location.`,
     `Q: How can I get a demo trial preview? A: To arrange a demo, leave your name and WhatsApp number here and Wasif will contact you personally to walk you through it. You can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
-    `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls arrive in Phase 2, once telephony is connected — we do not make false live-call claims.`,
+    `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls are Setup pending until telephony provider keys are connected — we do not make false live-call claims.`,
     `Q: Can a demo be created from my website URL website demo? A: Yes — in AI Home, when you create an agent, tap 'Read website' and enter the business website address; the builder reads the site and writes the agent's knowledge in about 30 seconds. You can also try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
   ].join('\n');
 }
@@ -88,7 +89,7 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
     knowledge: [
       'Q: What is the consultation fee price cost? A: The consultation fee is $60. (Demo prices)',
       'Q: What are your timings hours opening times? A: The clinic is open Monday to Saturday, from 10 am to 10 pm.',
-      'Q: Root canal price cost charges? A: Root canal treatment starts at $12,000. (Demo prices)',
+      'Q: Root canal price cost charges? A: Root canal treatment starts at $450. (Demo prices)',
       'Q: What services treatments do you offer? A: We offer consultations and root canal treatment, with more services confirmed by the clinic team. (Demo services)',
       'Q: Where are you located location address directions? A: Please call us for directions, or leave your name and number and the team will share the location.',
     ].join('\n'),
@@ -227,6 +228,11 @@ export default function LandingDemoAgent({
   const listeningRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const orbVoiceRef = useRef(false);
+  // Voice conversation: after Ava answers a spoken question, reopen the
+  // mic automatically so the visitor can keep talking hands-free. Set
+  // when a final transcript is sent; cleared on manual stop/close.
+  const resumeMicRef = useRef(false);
+  const startListeningLateRef = useRef<() => void>(() => {});
   const cancelSpeechRef = useRef<() => void>(() => {});
   // Latest onMicError callback (landing hero shows mic errors next to the orb).
   const onMicErrorRef = useRef(onMicError);
@@ -297,6 +303,10 @@ export default function LandingDemoAgent({
       const done = () => {
         setSpeaking(false);
         onSpeakingChange?.(false);
+        if (resumeMicRef.current) {
+          resumeMicRef.current = false;
+          window.setTimeout(() => startListeningLateRef.current(), 250);
+        }
       };
       utter.onend = done;
       utter.onerror = done;
@@ -320,7 +330,7 @@ export default function LandingDemoAgent({
 
   // Speak each new agent reply while sound is on; stay silent (but in sync) while off.
   useEffect(() => {
-    if (!soundOn || listeningRef.current) {
+    if (listeningRef.current) {
       // Never speak while the mic is open: Ava's own voice (e.g. the
       // greeting added on an orb tap) ends the recognition session in
       // Chrome, so the orb silently dropped out of Listening.
@@ -330,6 +340,10 @@ export default function LandingDemoAgent({
     for (let i = spokenCountRef.current; i < messages.length; i += 1) {
       const m = messages[i];
       if (m.role === 'agent') speak(m.text);
+    }
+    if (!soundOn && resumeMicRef.current && messages[messages.length - 1]?.role === 'agent') {
+      resumeMicRef.current = false;
+      window.setTimeout(() => startListeningLateRef.current(), 350);
     }
     spokenCountRef.current = messages.length;
   }, [messages, soundOn, speak]);
@@ -351,6 +365,7 @@ export default function LandingDemoAgent({
   }, [soundOn, open, messages, speak, cancelSpeech, listening]);
 
   const stopListening = useCallback(() => {
+    resumeMicRef.current = false;
     listeningRef.current = false;
     try { recognitionRef.current?.stop(); } catch { /* ignore */ }
     recognitionRef.current = null;
@@ -552,6 +567,7 @@ export default function LandingDemoAgent({
           // would otherwise keep listening while Ava speaks.
           listeningRef.current = false;
           setListening(false);
+          resumeMicRef.current = true;
           try { rec.stop(); } catch { /* already stopped */ }
           void sendRef.current(text);
         } else if (interim) {
@@ -632,6 +648,7 @@ export default function LandingDemoAgent({
   talkToAvaRef.current = talkToAva;
   const startListeningRef = useRef(startListening);
   startListeningRef.current = startListening;
+  startListeningLateRef.current = startListening;
   const soundOnRef = useRef(soundOn);
   soundOnRef.current = soundOn;
   const onToggleSoundRef = useRef(onToggleSound);

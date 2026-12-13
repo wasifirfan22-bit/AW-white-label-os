@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Agent, AppState, Client, DemoCall } from '../lib/types';
-import type { PortalCall, PortalSubscription } from '../lib/realData';
+import type { PortalCall, PortalPhoneUsage, PortalSubscription } from '../lib/realData';
+import { formatCents } from '../lib/phoneBilling';
 import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
 import { formatMinutes } from '../lib/usage';
 import { formatMoney, sellerCurrency } from '../lib/config';
@@ -13,6 +14,8 @@ interface Props {
   agents?: Agent[];
   calls?: PortalCall[];
   subscription?: PortalSubscription | null;
+  /** DELTA #19: real phone usage cost, shown only when rows exist. */
+  phoneUsage?: PortalPhoneUsage | null;
   preview?: boolean;
   state: AppState;
   accent: string;
@@ -27,11 +30,12 @@ interface Props {
   sellerBrand?: SellerBrand;
 }
 
-export default function ClientPortal({ client, agent, agents, calls, subscription, preview, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut, sellerBrand }: Props) {
+export default function ClientPortal({ client, agent, agents, calls, subscription, phoneUsage, preview, state, onBack, onToggleAgent, onSupportSend, toggleError, backLabel, onSignOut, sellerBrand }: Props) {
   const allAgents = agents && agents.length > 0 ? agents : agent ? [agent] : [];
   const chats = state.chats[client.id] ?? [];
   const localCalls = state.calls.filter((c) => c.clientId === client.id);
   const leads = state.leads.filter((l) => l.clientId === client.id);
+  const bookings = (state.bookings ?? []).filter((b) => b.clientId === client.id);
   const support = state.support.filter((s) => s.clientId === client.id);
   const chatCount = chats.filter((m) => m.role === 'user').length;
   const [supportDraft, setSupportDraft] = useState('');
@@ -107,6 +111,14 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chats · <strong>{leads.length}</strong> leads
         </p>
         <p className="muted small">Counted from your real calls and chats only — nothing here is estimated. Call minutes come from the saved call records.</p>
+        {phoneUsage && (
+          <p>
+            Phone usage: <strong>{phoneUsage.minutesBilled} billed minutes</strong>
+            {phoneUsage.smsCount > 0 && <> · <strong>{phoneUsage.smsCount} SMS</strong></>}
+            {' '}· usage cost <strong>{formatCents(phoneUsage.chargeCents)}</strong>
+            <span className="muted small"> (per billed minute, charged by your provider)</span>
+          </p>
+        )}
       </div>
 
       <div className="card wide">
@@ -123,7 +135,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
                     Your browser cannot play this recording.
                   </audio>
                 ) : (
-                  <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Phase 2 telephony).</div>
+                  <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Setup pending — telephony provider keys).</div>
                 )}
               </li>
             ))}
@@ -138,7 +150,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
             ))}
           </ul>
         ) : (
-          <p className="muted">No calls yet. When someone calls your agent, the call will appear here. Real phone calls arrive with telephony in Phase 2; test calls appear here as soon as they happen.</p>
+          <p className="muted">No calls yet. When someone calls your agent, the call will appear here. Real phone calls are Setup pending until telephony provider keys are connected; test calls appear here as soon as they happen.</p>
         )}
       </div>
 
@@ -158,6 +170,25 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
               ))}
             </div>
           </>
+        )}
+      </div>
+
+      <div className="card wide">
+        <h2>Bookings ({bookings.length})</h2>
+        {bookings.length === 0 ? (
+          <p className="muted">No bookings yet. When a visitor books through your agent, the booking will appear here.</p>
+        ) : (
+          <ul className="list">
+            {bookings.map((b) => (
+              <li key={b.id} className="client-row">
+                <div className="client-main">
+                  <strong>{b.name}</strong> · {b.phone} <span className="tag">{b.status}</span>
+                  <div className="muted">{b.service ? `${b.service} · ` : ''}{b.appointment}</div>
+                  <div className="muted small">Received {String(b.at).slice(0, 16).replace('T', ' ')}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
 

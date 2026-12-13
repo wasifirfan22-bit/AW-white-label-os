@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
-import { COUNTRIES, PLATFORM_NAME, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
+import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
+import { contactsToCsv } from '../lib/contactsCsv';
 import CurrencySelect from '../components/CurrencySelect';
-import { isSupabaseConfigured } from '../lib/supabase';
+import { isRealMode, isSupabaseConfigured } from '../lib/supabase';
 import { fireWebhookEvent, isSafeWebhookUrl } from '../lib/webhooks';
 import { getGeminiProxyStatus, initGeminiStatus, isGeminiConfigured } from '../lib/gemini';
 import {
@@ -12,6 +13,7 @@ import {
   createBooking as createBookingRow,
   createClient as createClientRow,
   createInvoice,
+  createLeadRow,
   createPaymentLink as createPaymentLinkRow,
   createPhoneSetup as createPhoneSetupRow,
   deletePhoneSetup as deletePhoneSetupRow,
@@ -60,6 +62,7 @@ import {
   validatePhoneSetup,
 } from '../lib/phoneSetup';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
+import { PhoneBillingPanel } from '../components/PhoneBilling';
 import { getSellerKeyStatus, setSellerKey, deleteSellerKey, type SellerKeyStatus } from '../lib/sellerKeyClient';
 import { normalizeDomain, domainDnsInstructions, checkDomainTxt, domainCheckLabel, serverDomainCheckLabel, type DomainCheckResult } from '../lib/domainVerify';
 import { verifyDomainOnServer } from '../lib/domainVerifyClient';
@@ -87,8 +90,8 @@ interface Props {
   // Public white-label landing page for this seller (#/s/<sellerId>).
   landingLink?: string;
   onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => string;
-  onSaveAgentFull: (a: Agent) => void;
-  onSetAgentStatus: (agentId: string, status: AgentStatus) => void;
+  onSaveAgentFull: (a: Agent) => Promise<boolean> | void;
+  onSetAgentStatus: (agentId: string, status: AgentStatus) => Promise<boolean> | void;
   onDeleteAgent?: (agentId: string) => void;
   onSetPrice: (clientId: string, price: number) => void;
   onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) => void;
@@ -102,6 +105,9 @@ interface Props {
   onDeleteWebhook?: (id: string) => void;
   onCreateProspectDemo: (prospectId: string) => void;
   onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => void;
+  onUpdateSource?: (s: KnowledgeSource) => void;
+  onAddAgentLead?: (agentId: string, clientId: string, name: string, phone: string, note: string) => void;
+  onUpdateLeadStatus?: (leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) => void;
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
   onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => void;
@@ -242,13 +248,15 @@ export default function Dashboard(p: Props) {
     const own = loadDashboardNav(navOwnerKey);
     // Seller email may not be resolved on first paint; the demo-key
     // copy written then still holds the last place.
-    return own.tab !== 'home' || own.studioId ? own : loadDashboardNav('demo');
+    return own.tab !== 'home' || own.studioId || isRealMode ? own : loadDashboardNav('demo');
   });
   const [tab, setTab] = useState<Tab>(initialNav.tab);
   const [studioId, setStudioId] = useState<string | null>(initialNav.studioId);
   useEffect(() => {
     saveDashboardNav(navOwnerKey, { tab, studioId });
-    saveDashboardNav('demo', { tab, studioId });
+    // Demo copy only in demo mode — in real mode it leaked the last
+    // seller's tab/studio to the next account on this browser.
+    if (!isRealMode) saveDashboardNav('demo', { tab, studioId });
   }, [navOwnerKey, tab, studioId]);
   const [dialerClientId, setDialerClientId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -313,12 +321,18 @@ export default function Dashboard(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realMode]);
 
-  function enqueue(label: string, fn: () => Promise<void>) {
-    writeChain.current = writeChain.current.then(fn).catch(async (e) => {
-      const msg = `${label} could not be saved. ${e instanceof Error ? e.message : 'Please try again.'} Your workspace was reloaded from the server.`;
-      await loadReal(false);
-      setRealError(msg);
-    });
+  function enqueue(label: string, fn: () => Promise<void>): Promise<boolean> {
+    const run = writeChain.current.then(fn).then(
+      () => true,
+      async (e) => {
+        const msg = `${label} could not be saved. ${e instanceof Error ? e.message : 'Please try again.'} Your workspace was reloaded from the server.`;
+        await loadReal(false);
+        setRealError(msg);
+        return false;
+      },
+    );
+    writeChain.current = run.then(() => undefined);
+    return run;
   }
 
   // --- Real-mode mutation wrappers: optimistic UI, serialized Supabase writes ---
@@ -342,14 +356,14 @@ export default function Dashboard(p: Props) {
     return agent.id;
   }
 
-  function realSaveAgentFull(a: Agent) {
+  function realSaveAgentFull(a: Agent): Promise<boolean> {
     setRealState((s) => ({ ...s, agents: s.agents.map((x) => (x.id === a.id ? { ...a, active: a.status === 'active' } : x)) }));
-    enqueue('Agent settings', async () => { await updateAgentRow(a); });
+    return enqueue('Agent settings', async () => { await updateAgentRow(a); });
   }
 
-  function realSetAgentStatus(agentId: string, status: AgentStatus) {
+  function realSetAgentStatus(agentId: string, status: AgentStatus): Promise<boolean> {
     setRealState((s) => ({ ...s, agents: s.agents.map((a) => (a.id === agentId ? { ...a, status, active: status === 'active' } : a)) }));
-    enqueue('Agent status', async () => { await updateAgentStatus(agentId, status); });
+    return enqueue('Agent status', async () => { await updateAgentStatus(agentId, status); });
   }
 
   function realDeleteAgent(agentId: string) {
@@ -487,12 +501,12 @@ export default function Dashboard(p: Props) {
       ...s,
       clients: existing ? s.clients : [...s.clients, client],
       agents: [...s.agents, agent],
-      prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id, status: 'Demo Sent' as const } : x)),
+      prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id } : x)),
     }));
     enqueue('Prospect demo', async () => {
       if (!existing) await createClientRow(client);
       await createAgentRow(agent);
-      await updateProspectRow(prospectId, { testAgentId: agent.id, status: 'Demo Sent' });
+      await updateProspectRow(prospectId, { testAgentId: agent.id });
     });
   }
 
@@ -506,6 +520,28 @@ export default function Dashboard(p: Props) {
     const current = realState.knowledgeSources.find((s) => s.id === id);
     setRealState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === id ? { ...x, enabled: !x.enabled } : x)) }));
     if (current) enqueue('Knowledge source', async () => { await upsertSource({ ...current, enabled: !current.enabled }); });
+  }
+
+  function realUpdateSource(source: KnowledgeSource) {
+    setRealState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === source.id ? source : x)) }));
+    enqueue('Knowledge source', async () => { await upsertSource(source); });
+  }
+
+  function realAddAgentLead(agentId: string, clientId: string, name: string, phone: string, note: string) {
+    const lead = {
+      id: newUuid(), clientId, agentId, name, phone, note,
+      status: 'new' as const, at: todayStr(), demo: false,
+    };
+    setRealState((s) => ({ ...s, leads: [...s.leads, lead] }));
+    enqueue('Contact', async () => { await createLeadRow(lead); });
+  }
+
+  function realUpdateLeadStatus(leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) {
+    setRealState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadId ? { ...l, status } : l)) }));
+    enqueue('Lead status', async () => {
+      const { updateLeadStatus } = await import('../lib/data');
+      await updateLeadStatus(leadId, status);
+    });
   }
 
   function realDeleteSource(id: string) {
@@ -619,6 +655,9 @@ export default function Dashboard(p: Props) {
         onUpdateProspect: realUpdateProspect,
         onCreateProspectDemo: realCreateProspectDemo,
         onAddSource: realAddSource,
+        onUpdateSource: realUpdateSource,
+        onAddAgentLead: realAddAgentLead,
+        onUpdateLeadStatus: realUpdateLeadStatus,
         onToggleSource: realToggleSource,
         onDeleteSource: realDeleteSource,
         onAddPayment: realAddPayment,
@@ -728,7 +767,34 @@ export default function Dashboard(p: Props) {
   }, [announcementSellerKey]);
   const bannerAnnouncements = visibleAnnouncements(announcements, dismissedAnnouncements);
   const unreadSupport = eff.state.support.filter((s) => s.from === 'client').length;
-  const notificationCount = eff.state.leads.length + unreadSupport;
+  // Notifications read-state: only leads/messages newer than the last
+  // time the panel was opened count as unread (per seller, this browser).
+  const notifSeenKey = `aw-notifications-seen-v1:${announcementSellerKey}`;
+  const [notifSeenAt, setNotifSeenAt] = useState<string>(() => {
+    try { return window.localStorage.getItem(notifSeenKey) ?? ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    try { setNotifSeenAt(window.localStorage.getItem(notifSeenKey) ?? ''); } catch { setNotifSeenAt(''); }
+  }, [notifSeenKey]);
+  const isNewerThanSeen = (at: string) => {
+    if (!notifSeenAt) return true;
+    const t = Date.parse(at.replace(' ', 'T'));
+    const seen = Date.parse(notifSeenAt);
+    return Number.isNaN(t) || Number.isNaN(seen) ? at > notifSeenAt : t > seen;
+  };
+  const newLeads = eff.state.leads.filter((l) => isNewerThanSeen(l.at)).length;
+  const newSupport = eff.state.support.filter((s) => s.from === 'client' && isNewerThanSeen(s.at)).length;
+  const notificationCount = newLeads + newSupport;
+  function toggleNotifications() {
+    setShowNotifications((v) => {
+      if (v) {
+        const now = new Date().toISOString();
+        try { window.localStorage.setItem(notifSeenKey, now); } catch { /* private mode */ }
+        setNotifSeenAt(now);
+      }
+      return !v;
+    });
+  }
   // AI Home has its own history sidebar — the global sidebar stays hidden
   // there so the chat-first layout has the full width.
   const showGlobalNav = !(tab === 'home' && !studioAgent);
@@ -817,7 +883,7 @@ export default function Dashboard(p: Props) {
               <div className="side-bell-wrap">
                 <button
                   className="side-item side-bell"
-                  onClick={() => setShowNotifications((v) => !v)}
+                  onClick={toggleNotifications}
                   aria-label={`Notifications (${notificationCount})`}
                   aria-expanded={showNotifications}
                 >
@@ -829,12 +895,12 @@ export default function Dashboard(p: Props) {
                     <ul className="list">
                       <li>
                         <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('leads'); }}>
-                          {eff.state.leads.length} lead{eff.state.leads.length === 1 ? '' : 's'} captured
+                          {newLeads} new lead{newLeads === 1 ? '' : 's'} ({eff.state.leads.length} total)
                         </button>
                       </li>
                       <li>
                         <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('support'); }}>
-                          {unreadSupport} client message{unreadSupport === 1 ? '' : 's'} waiting
+                          {newSupport} new client message{newSupport === 1 ? '' : 's'} ({unreadSupport} total)
                         </button>
                       </li>
                       <li>
@@ -877,12 +943,14 @@ export default function Dashboard(p: Props) {
                   agent={studioAgent}
                   client={eff.state.clients.find((c) => c.id === studioAgent.clientId)}
                   sources={eff.state.knowledgeSources}
-                  leads={eff.state.leads.filter((l) => l.clientId === studioAgent.clientId)}
-                  chats={eff.state.chats[studioAgent.clientId] ?? []}
-                  calls={eff.state.calls.filter((c) => c.clientId === studioAgent.clientId)}
+                  leads={eff.state.leads.filter((l) => l.agentId === studioAgent.id)}
+                  chats={eff.state.chatsByAgent?.[studioAgent.id] ?? []}
+                  calls={eff.state.calls.filter((c) => c.agentId === studioAgent.id)}
                   onSave={eff.onSaveAgentFull}
                   onSetStatus={eff.onSetAgentStatus}
                   onAddSource={eff.onAddSource}
+                  onUpdateSource={eff.onUpdateSource}
+                  onAddContact={(name, phone, note) => eff.onAddAgentLead?.(studioAgent.id, studioAgent.clientId, name, phone, note)}
                   onToggleSource={eff.onToggleSource}
                   onDeleteSource={eff.onDeleteSource}
                   onOpenWidget={eff.onOpenWidget}
@@ -905,7 +973,7 @@ export default function Dashboard(p: Props) {
                       clientCount={eff.state.clients.length}
                       usageSummary={usageSummary}
                       sellerName={sellerName}
-                      sellerId={sellerIdForLink || 'demo'}
+                      sellerId={sellerIdForLink || sellerEmail || 'demo'}
                       brandName={eff.state.brand.name}
                       landingLink={landingLink}
                       prospects={eff.state.prospects}
@@ -937,7 +1005,7 @@ export default function Dashboard(p: Props) {
                         </p>
                         <p className="muted">
                           {eff.state.settings.foundingFeePkr !== null && <>{eff.state.settings.foundingLabel} is active (standard fee ${eff.state.settings.yearlyFeePkr.toLocaleString()}). </>}
-                          Unlimited agents and clients for the full year. Usage is billed through your own API keys.
+                          Unlimited agents and clients for the full year. Platform AI is included; you can optionally connect your own Gemini key in Settings.
                         </p>
                       </div>
                       <div className="card wide">
@@ -989,7 +1057,7 @@ export default function Dashboard(p: Props) {
                     </>
                   )}
 
-                  {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
+                  {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} realMode={realMode} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
                   {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} landingLink={landingLink} onDeleteClient={eff.onDeleteClient} />}
@@ -1001,7 +1069,7 @@ export default function Dashboard(p: Props) {
                   {tab === 'referrals' && <ReferralsTab {...eff} sellerId={sellerIdForLink} />}
                   {tab === 'videos' && <VideosTab />}
                   {tab === 'support' && <SupportTab {...eff} />}
-                  {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} sellerId={sellerIdForLink || 'demo'} />}
+                  {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} sellerId={sellerIdForLink || sellerEmail || 'demo'} />}
                 </>
               )}
             </>
@@ -1460,7 +1528,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </div>
       )}
       <h3>Payment details — shown on your payment links</h3>
-      <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout arrive in Phase 2. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
+      <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout are Setup pending. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
       <div className="form-grid">
         <label>Bank name
@@ -1480,7 +1548,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </label>
       </div>
       <h3>Google Calendar — bookings</h3>
-      <p className="muted">The calendar your agents&apos; bookings belong to. Bookings are saved in the app now; writing them to Google Calendar live needs Google sign-in — Phase 2.</p>
+      <p className="muted">The calendar your agents&apos; bookings belong to. Bookings are saved in the app now; writing them to Google Calendar live needs Google sign-in — Setup pending.</p>
       <div className="form-grid">
         <label>Google Calendar email
           <input value={calEmail} onChange={(e) => setCalEmail(e.target.value)} placeholder="you@gmail.com" aria-label="Google Calendar email" />
@@ -1529,7 +1597,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       ) : null}
       <h3>WhatsApp agent channel</h3>
       <p className="muted">
-        The WhatsApp number your agent answers on. Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number alone does not connect WhatsApp. The live WhatsApp Business API connection (Meta verification) is Phase 2.
+        The WhatsApp number your agent answers on. Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number alone does not connect WhatsApp. The live WhatsApp Business API connection (Meta verification) is Setup pending.
       </p>
       <div className="form-grid">
         <label>WhatsApp number
@@ -1595,7 +1663,7 @@ function Phase2ConnectionsCard(p: Props) {
     {
       name: 'Phone calls (Twilio)',
       status:
-        'Setup pending — connect in Phase 2 setup (new number, forwarding or SIP). Browser test calls work now; real inbound and outbound phone calls are not live yet.',
+        'Setup pending — connect once provider keys are added (Setup pending) (new number, forwarding or SIP). Browser test calls work now; real inbound and outbound phone calls are not live yet.',
     },
     {
       name: 'WhatsApp Business',
@@ -1603,31 +1671,31 @@ function Phase2ConnectionsCard(p: Props) {
         brand.whatsappStatus === 'connected'
           ? 'Connected — your agent answers on WhatsApp.'
           : brand.whatsappNumber
-            ? 'Number saved, not connected yet — Setup pending: WhatsApp Business (Meta) verification connects in Phase 2 setup.'
-            : 'Setup pending — connect in Phase 2 setup. Add your WhatsApp number above to get started.',
+            ? 'Number saved, not connected yet — Setup pending: WhatsApp Business (Meta) verification connects once provider keys are added (Setup pending).'
+            : 'Setup pending — connect once provider keys are added (Setup pending). Add your WhatsApp number above to get started.',
     },
     {
       name: 'Card payments (Stripe)',
       status: hasManualPayments
-        ? 'Setup pending — card payments connect in Phase 2 setup. Your payment links currently take bank, JazzCash and Easypaisa transfers.'
-        : 'Setup pending — card payments connect in Phase 2 setup. Add bank details above so payment links can take manual transfers meanwhile.',
+        ? 'Setup pending — card payments connect once provider keys are added (Setup pending). Your payment links currently take bank, JazzCash and Easypaisa transfers.'
+        : 'Setup pending — card payments connect once provider keys are added (Setup pending). Add bank details above so payment links can take manual transfers meanwhile.',
     },
     {
       name: 'Call recordings',
       status: hasRecordings
         ? 'Available — recordings are attached to recorded calls.'
-        : 'Setup pending — connect in Phase 2 setup with live phone calls. Test-call transcripts are saved now; no call audio is recorded yet.',
+        : 'Setup pending — connect once provider keys are added (Setup pending) with live phone calls. Test-call transcripts are saved now; no call audio is recorded yet.',
     },
     {
       name: 'Google Calendar',
       status: brand.googleCalendarEmail
-        ? 'Email saved, live sync not connected — Setup pending: Google sign-in connects in Phase 2 setup. Bookings are saved in the app meanwhile.'
-        : 'Setup pending — connect in Phase 2 setup. Add your Google Calendar email above; bookings are saved in the app meanwhile.',
+        ? 'Email saved, live sync not connected — Setup pending: Google sign-in connects once provider keys are added (Setup pending). Bookings are saved in the app meanwhile.'
+        : 'Setup pending — connect once provider keys are added (Setup pending). Add your Google Calendar email above; bookings are saved in the app meanwhile.',
     },
   ];
   return (
     <div className="card wide">
-      <h2>Phase 2 connections</h2>
+      <h2>Provider connections</h2>
       <p className="muted">
         Live status for each integration. Anything not verified shows as Setup pending —
         nothing here is marked connected until it really is.
@@ -2121,10 +2189,11 @@ function NumbersTab(p: Props & { realMode: boolean }) {
 
   return (
     <>
+      <PhoneBillingPanel realMode={p.realMode} agents={p.state.agents} clients={p.state.clients} />
       <div className="card wide">
         <h2>Phone Numbers — connect a number to your agent</h2>
         <p className="muted">
-          Three ways to request a number for a client. Real telephony connects in Phase 2
+          Three ways to request a number for a client. Real telephony is Setup pending until provider keys are connected
           (number price from platform settings: <strong>${p.state.settings.phonePriceUsd}/number/month</strong>),
           so every request below is recorded as <strong>Setup pending</strong> — nothing is shown as
           connected until telephony is live and a test call passes. Test each agent today with the test call.
@@ -2173,7 +2242,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
         {path === 'new' && (
           <>
             <h3>Get a new number</h3>
-            <p className="muted">Pick a country above and record a request for {agentName}. A fresh local number is assigned only when telephony goes live in Phase 2 — it will look like <strong>{agentNumber}</strong>. No number is bought, held or charged today.</p>
+            <p className="muted">Pick a country above and record a request for {agentName}. A fresh local number is assigned only when telephony provider keys are connected (Setup pending) — it will look like <strong>{agentNumber}</strong>. No number is bought, held or charged today.</p>
             <button type="button" className="btn primary" disabled={!canSave} onClick={() => void saveSetup('new')}>
               Record new-number request — Setup pending
             </button>
@@ -2191,7 +2260,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
             </div>
             <ol className="muted">
               <li>Record this request — status stays <strong>Setup pending</strong> until telephony is live.</li>
-              <li>When your agent number is assigned in Phase 2, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
+              <li>When your agent number is assigned once telephony is connected, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
               <li>Call your existing number from another phone — {agentName} should answer. That test call is what marks it connected.</li>
               <li>To stop forwarding at any time, dial <strong>{cancelCode}</strong>.</li>
             </ol>
@@ -2206,7 +2275,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
         {path === 'sip' && (
           <>
             <h3>SIP / BYON — bring your own number</h3>
-            <p className="muted">For businesses with a PBX or a VoIP provider. Record the SIP host, username and number; the trunk is verified in Phase 2 — recording here does not connect anything yet. Never enter a SIP password: it is not asked for and never stored.</p>
+            <p className="muted">For businesses with a PBX or a VoIP provider. Record the SIP host, username and number; the trunk is verified once provider keys are connected — recording here does not connect anything yet. Never enter a SIP password: it is not asked for and never stored.</p>
             <div className="form-grid">
               <label>SIP host / domain<input value={sipHost} onChange={(e) => setSipHost(e.target.value)} placeholder="sip.yourprovider.com" aria-label="SIP host" /></label>
               <label>SIP username<input value={sipUser} onChange={(e) => setSipUser(e.target.value)} placeholder="username" aria-label="SIP username" /></label>
@@ -2289,6 +2358,8 @@ function NumbersTab(p: Props & { realMode: boolean }) {
 function ProspectsTab(p: Props) {
   const [businessName, setBusinessName] = useState('');
   const [email, setEmail] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [city, setCity] = useState('');
   const [industry, setIndustry] = useState('Fitness & Wellness');
   const [msg, setMsg] = useState('');
 
@@ -2298,8 +2369,8 @@ function ProspectsTab(p: Props) {
       setMsg('Business name and email are required.');
       return;
     }
-    p.onAddProspect({ businessName: businessName.trim(), email: email.trim(), industry, status: 'New' });
-    setBusinessName(''); setEmail('');
+    p.onAddProspect({ businessName: businessName.trim(), email: email.trim(), whatsapp: whatsapp.trim() || undefined, city: city.trim() || undefined, industry, status: 'New' });
+    setBusinessName(''); setEmail(''); setWhatsapp(''); setCity('');
     setMsg('Prospect added. Now click "Create demo agent" — a test link will be generated.');
   }
 
@@ -2311,6 +2382,8 @@ function ProspectsTab(p: Props) {
         <div className="form-grid">
           <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
           <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
+          <label>WhatsApp (optional)<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+44 20 7946 0958" /></label>
+          <label>City (optional)<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. London" /></label>
           <label>Industry
             <select value={industry} onChange={(e) => setIndustry(e.target.value)} aria-label="Prospect industry">
               {INDUSTRIES.map((i) => <option key={i.name}>{i.name}</option>)}
@@ -2331,15 +2404,18 @@ function ProspectsTab(p: Props) {
             <tbody>
               {p.state.prospects.map((pr) => (
                 <tr key={pr.id}>
-                  <td><strong>{pr.businessName}</strong> {pr.demo && <span className="tag">Demo</span>}</td>
-                  <td>{pr.email}</td>
+                  <td><strong>{pr.businessName}</strong> {pr.demo && <span className="tag">Demo</span>}{pr.city ? <div className="muted small">{pr.city}</div> : null}</td>
+                  <td>{pr.email}{pr.whatsapp ? <div className="muted small">{pr.whatsapp}</div> : null}</td>
                   <td>{pr.industry}</td>
                   <td>
                     {pr.testAgentId ? (
                       <span className="row-actions">
                         <a href={testLinkFor(pr.testAgentId)} target="_blank" rel="noreferrer">Test link</a>
                         <button className="btn small" onClick={async () => setMsg((await copyText(testLinkFor(pr.testAgentId))) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
-                        <a className="btn small" href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${testLinkFor(pr.testAgentId)}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
+                        <a className="btn small" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${testLinkFor(pr.testAgentId)}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
+                        {pr.whatsapp && waDigits(pr.whatsapp).length >= 7 && (
+                          <a className="btn small" target="_blank" rel="noreferrer" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`https://wa.me/${waDigits(pr.whatsapp)}?text=${encodeURIComponent(`Hello, I built a demo AI agent for ${pr.businessName}. Test it here: ${testLinkFor(pr.testAgentId)}`)}`}>WhatsApp demo</a>
+                        )}
                       </span>
                     ) : (
                       <span className="muted">Not created yet</span>
@@ -2356,11 +2432,23 @@ function ProspectsTab(p: Props) {
                   </td>
                   <td>
                     {!pr.testAgentId ? (
-                      <button className="btn small primary" onClick={() => { p.onCreateProspectDemo(pr.id); setMsg(`Demo agent created for ${pr.businessName} and status set to "Demo Sent". Copy the test link and email it to the prospect.`); }}>
+                      <button className="btn small primary" onClick={() => { p.onCreateProspectDemo(pr.id); setMsg(`Demo agent created for ${pr.businessName}. Send the test link by email or WhatsApp — status becomes "Demo Sent" when you send it.`); }}>
                         Create demo agent
                       </button>
                     ) : (
-                      <span className="muted small">Demo ready</span>
+                      <span className="row-actions">
+                        <span className="muted small">Demo ready</span>
+                        <button className="btn small" onClick={() => {
+                          if (p.state.clients.some((c) => c.businessName.toLowerCase() === pr.businessName.toLowerCase())) {
+                            setMsg(`${pr.businessName} is already a client.`);
+                            return;
+                          }
+                          const typeMap: Record<string, BusinessType> = { 'Healthcare & Medical': 'clinic', 'Food & Beverage': 'restaurant', 'Fitness & Wellness': 'gym', 'Salon & Beauty': 'salon' };
+                          p.onAddClient({ businessName: pr.businessName, type: typeMap[pr.industry] ?? 'other', phone: pr.whatsapp || '—', city: pr.city || '—', monthlyPrice: 0, contactEmail: pr.email, contactPhone: pr.whatsapp });
+                          p.onUpdateProspect(pr.id, { status: 'Closed' });
+                          setMsg(`${pr.businessName} converted to a client. Set their monthly price in Clients.`);
+                        }}>Convert to client</button>
+                      </span>
                     )}
                   </td>
                 </tr>
@@ -2431,7 +2519,7 @@ function LandingTab(p: Props) {
         <h2>Seller landing page</h2>
         <p className="muted">
           Your landing page displays the platform fee of <strong>${effectiveYearlyFee(p.state.settings).toLocaleString('en-US')} USD/year</strong> (set by the platform owner), and a live demo agent explains the platform to visitors.
-          A custom domain will be connected in Phase 2 (${p.state.settings.domainPriceUsd}/month, from settings).
+          A custom domain connection is Setup pending (${p.state.settings.domainPriceUsd}/month, from settings).
         </p>
         <div className="cta-row">
           {landingUrl ? (
@@ -2504,8 +2592,8 @@ function CalendarTab(p: Props) {
       <p className="muted">
         Bookings the agent made, saved as real slots. Confirm or cancel each one here.
         {calEmail
-          ? ` Google Calendar: ${calEmail} — live calendar sync writes in Phase 2; until then bookings live here, and bookings with an exact date/time can be added to a calendar with the export buttons.`
-          : ' Connect your Google Calendar email in Settings so bookings know which calendar they belong to (live sync writes in Phase 2).'}
+          ? ` Google Calendar: ${calEmail} — live calendar sync is Setup pending; until then bookings live here, and bookings with an exact date/time can be added to a calendar with the export buttons.`
+          : ' Connect your Google Calendar email in Settings so bookings know which calendar they belong to (live sync is Setup pending).'}
       </p>
       {bookings.length === 0 ? (
         <p className="muted">No bookings yet. Make a booking in the widget demo or a test call — the appointment will appear here.</p>
@@ -2617,15 +2705,55 @@ function CalendarTab(p: Props) {
 }
 
 function LeadsTab(p: Props) {
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | NonNullable<import('../lib/types').Lead['status']>>('all');
+  const q = query.trim().toLowerCase();
+  const visible = [...p.state.leads].reverse().filter((l) => {
+    if (statusFilter !== 'all' && (l.status ?? 'new') !== statusFilter) return false;
+    if (!q) return true;
+    const client = p.state.clients.find((c) => c.id === l.clientId);
+    return `${l.name} ${l.phone} ${l.note} ${client?.businessName ?? ''}`.toLowerCase().includes(q);
+  });
+  function exportCsv() {
+    const csv = contactsToCsv(visible.map((l) => ({
+      name: l.name,
+      phone: l.phone,
+      note: `${p.state.clients.find((c) => c.id === l.clientId)?.businessName ?? ''} · ${l.status ?? 'new'} · ${l.at} · ${l.note}`,
+    })));
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'aw-leads.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
   return (
     <div className="card wide">
       <h2>Leads ({p.state.leads.length})</h2>
       <p className="muted">These leads come from clients' chatbot widgets and test calls. The data fields collected by the agent are shown here. Demo leads are tagged "Demo".</p>
-      {p.state.leads.length === 0 ? (
-        <p className="muted">No leads yet. Open a client's widget demo and test a booking.</p>
+      <div className="form-grid">
+        <label>Search leads
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name, phone, business…" aria-label="Search leads" />
+        </label>
+        <label>Status
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} aria-label="Filter leads by status">
+            <option value="all">All statuses</option>
+            <option value="new">New</option>
+            <option value="contacted">Contacted</option>
+            <option value="booked">Booked</option>
+            <option value="closed">Closed</option>
+            <option value="lost">Lost</option>
+          </select>
+        </label>
+      </div>
+      <div className="cta-row">
+        <button type="button" className="btn small" onClick={exportCsv} disabled={visible.length === 0}>Export leads CSV ({visible.length})</button>
+      </div>
+      {visible.length === 0 ? (
+        <p className="muted">{p.state.leads.length === 0 ? "No leads yet. Open a client's widget demo and test a booking." : 'No leads match this search/filter.'}</p>
       ) : (
         <ul className="list">
-          {[...p.state.leads].reverse().map((l) => {
+          {visible.map((l) => {
             const client = p.state.clients.find((c) => c.id === l.clientId);
             const entries = Object.entries(l.collectedData ?? {});
             return (
@@ -2640,9 +2768,22 @@ function LeadsTab(p: Props) {
                     </div>
                   )}
                 </div>
-                {waDigits(l.phone).length >= 7 && (
-                  <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
-                )}
+                <div className="row-actions">
+                  <select
+                    value={l.status ?? 'new'}
+                    onChange={(e) => p.onUpdateLeadStatus?.(l.id, e.target.value as NonNullable<import('../lib/types').Lead['status']>)}
+                    aria-label={`Status for lead ${l.name}`}
+                  >
+                    <option value="new">New</option>
+                    <option value="contacted">Contacted</option>
+                    <option value="booked">Booked</option>
+                    <option value="closed">Closed</option>
+                    <option value="lost">Lost</option>
+                  </select>
+                  {waDigits(l.phone).length >= 7 && (
+                    <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                  )}
+                </div>
               </li>
             );
           })}
@@ -2694,7 +2835,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payments — manual records</h2>
-        <p className="muted">Payments are recorded manually in US dollars (USD) — bank transfer first, card (Stripe) and PayPal arrive in Phase 2. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
+        <p className="muted">Payments are recorded manually in US dollars (USD) — bank transfer first, card (Stripe) and PayPal are Setup pending. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
         <div className="form-grid">
           <label>Client
             <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
@@ -2706,7 +2847,7 @@ function PaymentsTab(p: Props) {
           <CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={method} onChange={(e) => setMethod(e.target.value as PaymentRecord['method'])}>
-              <option value="Card">Card (Stripe) — Phase 2</option><option value="PayPal">PayPal — Phase 2</option><option value="Bank">Bank transfer</option><option>Cash</option><option>JazzCash</option><option>Easypaisa</option><option>Other</option>
+              <option value="Card">Card (Stripe) — Setup pending</option><option value="PayPal">PayPal — Setup pending</option><option value="Bank">Bank transfer</option><option>Cash</option><option>JazzCash</option><option>Easypaisa</option><option>Other</option>
             </select>
           </label>
           <label>Status
@@ -2731,7 +2872,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
-        <p className="muted">The client opens the link and pays in US dollars (USD) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout arrive in Phase 2 — no card payment is taken until then.</p>
+        <p className="muted">The client opens the link and pays in US dollars (USD) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout are Setup pending — no card payment is taken until then.</p>
         {!hasSellerPayDetails && (
           <p className="err">
             You have not added your payment details in Settings yet. Clients who open your link will see
@@ -2750,7 +2891,7 @@ function PaymentsTab(p: Props) {
           <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={linkMethod} onChange={(e) => setLinkMethod(e.target.value as PaymentLink['method'])}>
-              <option value="Card" disabled>Card (Stripe) — Phase 2, not available yet</option><option value="PayPal" disabled>PayPal — Phase 2, not available yet</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
+              <option value="Card" disabled>Card (Stripe) — Setup pending, not available yet</option><option value="PayPal" disabled>PayPal — Setup pending, not available yet</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
             </select>
           </label>
         </div>
@@ -2905,7 +3046,7 @@ function ReferralsTab(p: Props & { sellerId: string }) {
       <div className="card wide">
         <h2>Seller community</h2>
         <p className="muted">
-          Training, the full playbook and seller meetups. The community opens in Phase 2 — join the
+          Training, the full playbook and seller meetups. The community is Setup pending — join the
           waitlist now and the owner will invite you when it opens.
         </p>
         {joined ? (
@@ -2957,7 +3098,7 @@ function VideosTab() {
         'Open the agent in the Studio → Connect tab.',
         'Copy the embed snippet and paste it before </body> on the client\u2019s website.',
         'The chat widget appears on the site and answers from the business knowledge.',
-        'Full embedded chat widget arrives in Phase 2 — for now the embed snippet (Connect tab) opens the working demo in a chat panel, and the test link is the working demo.',
+        'Full embedded chat widget is Setup pending — for now the embed snippet (Connect tab) opens the working demo in a chat panel, and the test link is the working demo.',
       ],
     },
     {
@@ -2977,7 +3118,7 @@ function VideosTab() {
         'Show the demo live on a call: let the owner speak to the agent and book an appointment themselves.',
         'If they hesitate, offer a short trial you run yourself — keep the agent active for an agreed few days, then send the payment link. There is no automatic trial switch in the app yet, so note the end date yourself.',
         'Create the payment link (Payments tab), send it on WhatsApp, and verify it in the Payments tab when they tap “I Have Paid”.',
-        'After the first payment, add their Google Calendar email in Settings so bookings know which calendar they belong to — live Google Calendar sync is Phase 2, so until then bookings are saved in the app Calendar tab.',
+        'After the first payment, add their Google Calendar email in Settings so bookings know which calendar they belong to — live Google Calendar sync is Setup pending, so until then bookings are saved in the app Calendar tab.',
       ],
     },
     {
@@ -2994,7 +3135,7 @@ function VideosTab() {
   return (
     <div className="card wide">
       <h2>Help Videos</h2>
-      <p className="muted">Videos are coming in Phase 2.</p>
+      <p className="muted">Videos are Setup pending.</p>
       <ul className="list">
         {videos.map((v) => (
           <li key={v} className="client-row">
@@ -3026,6 +3167,12 @@ function SupportTab(p: Props) {
     <div className="card wide support-card">
       <h2>Support inbox</h2>
       <p className="muted">Messages from client portals appear here.</p>
+      <div className="cta-row">
+        {p.state.settings.supportEmail?.trim() ? (
+          <a className="btn small primary" href={`mailto:${p.state.settings.supportEmail.trim()}?subject=${encodeURIComponent('Seller support — AW White Label Hub')}`}>Contact platform support (email)</a>
+        ) : null}
+        <a className="btn small" href={`https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent('Hello, I need seller support with AW White Label Hub.')}`} target="_blank" rel="noreferrer">Contact platform support (WhatsApp)</a>
+      </div>
       {byClient.length === 0 && <p className="muted">No support messages yet. Send a message from a client portal to test it.</p>}
       {byClient.map(({ client, msgs }) => (
         <div key={client.id} className="support-thread">

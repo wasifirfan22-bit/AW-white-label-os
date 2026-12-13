@@ -13,12 +13,18 @@
 //   metadata.payment_link_token  -> public.payment_links row (by token)
 //   metadata.payment_link_id     -> public.payment_links row (by id)
 //   metadata.payment_request_id  -> public.payment_requests row (by id)
+//   metadata.purpose=wallet_topup + metadata.topup_request_id
+//     -> credit the seller wallet (DELTA #19) by the request row's
+//        fixed denomination, then mark the request paid. The credit
+//        is idempotent per Stripe session, so replays never double-pay.
 //   client_reference_id          -> same as payment_request_id (fallback)
 // Updates run with the service role and only from the unpaid state
 // (payment_links.status 'active' -> 'paid', payment_requests.status
-// 'pending' -> 'verified'), so a replayed event cannot double-apply. When
-// metadata.amount_cents is present it must equal the session amount_total,
-// otherwise nothing is marked paid. Every verified event is also recorded
+// 'pending' -> 'verified'), so a replayed event cannot double-apply. The
+// session must be payment_status 'paid' in USD, and amount_total must
+// equal the amount on the database row being marked paid (metadata alone
+// is never trusted) — otherwise nothing is marked paid. Every verified
+// event is also recorded
 // in public.webhook_events (best effort).
 //
 // Deploy with --no-verify-jwt (Stripe sends no Supabase JWT; the Stripe
@@ -176,8 +182,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let handled = 'ignored';
 
   if (eventType === 'checkout.session.completed') {
-    if (session.payment_status && session.payment_status !== 'paid') {
+    if (session.payment_status !== 'paid') {
       handled = 'ignored_unpaid_session';
+    } else if ((session.currency ?? '').toLowerCase() !== 'usd') {
+      console.warn('[stripe-webhook] non-USD session — nothing marked paid');
+      handled = 'ignored_currency_mismatch';
+    } else if (typeof session.amount_total !== 'number') {
+      handled = 'ignored_amount_mismatch';
     } else {
       const expectedCents = Number.parseInt(metadata.amount_cents ?? '', 10);
       const amountMismatch =
@@ -189,6 +200,48 @@ Deno.serve(async (req: Request): Promise<Response> => {
         handled = 'ignored_amount_mismatch';
       } else {
         const reference = session.payment_intent || session.id || null;
+        const topupRequestId = (metadata.topup_request_id ?? '').trim();
+        if (metadata.purpose === 'wallet_topup' && UUID_RE.test(topupRequestId)) {
+          // Amount comes from the request row, never from metadata:
+          // it must be a fixed denomination and equal what was paid.
+          const reqRes = await dbFetch(
+            db,
+            `topup_requests?id=eq.${encodeURIComponent(topupRequestId)}&select=id,seller_id,amount_cents,status&limit=1`,
+          );
+          const reqRows = reqRes.data as Array<{ seller_id?: string; amount_cents?: number; status?: string }> | null;
+          const row = reqRes.ok && Array.isArray(reqRows) ? reqRows[0] : undefined;
+          if (!row?.seller_id || ![1000, 2500, 5000, 10000].includes(Number(row.amount_cents))) {
+            handled = 'topup_request_invalid';
+          } else if (typeof session.amount_total === 'number' && session.amount_total !== Number(row.amount_cents)) {
+            console.warn('[stripe-webhook] top-up amount mismatch — wallet not credited');
+            handled = 'ignored_amount_mismatch';
+          } else {
+            const credit = await dbFetch(db, 'rpc/wallet_topup_credit', {
+              method: 'POST',
+              body: {
+                p_seller_id: row.seller_id,
+                p_amount_cents: Number(row.amount_cents),
+                p_ref_type: 'topup_request',
+                p_ref_id: topupRequestId,
+                p_idempotency_key: `stripe_topup:${session.id ?? topupRequestId}`,
+                p_kind: 'topup',
+              },
+            });
+            if (!credit.ok) {
+              // Leave the request pending; the 503 below makes Stripe
+              // retry, and the idempotent credit then applies once.
+              console.warn('[stripe-webhook] wallet credit failed with status', credit.status);
+              handled = 'topup_credit_failed';
+            } else {
+              await dbFetch(db, `topup_requests?id=eq.${encodeURIComponent(topupRequestId)}&status=eq.pending`, {
+                method: 'PATCH',
+                body: { status: 'paid', paid_at: new Date().toISOString() },
+                prefer: 'return=minimal',
+              });
+              handled = 'wallet_topup_credited';
+            }
+          }
+        } else {
         const linkToken = (metadata.payment_link_token ?? '').trim();
         const linkId = (metadata.payment_link_id ?? '').trim();
         const requestId = (metadata.payment_request_id ?? session.client_reference_id ?? '').trim();
@@ -197,33 +250,50 @@ Deno.serve(async (req: Request): Promise<Response> => {
           const filter = linkToken
             ? `token=eq.${encodeURIComponent(linkToken)}`
             : `id=eq.${encodeURIComponent(linkId)}`;
-          const { ok, data } = await dbFetch(db, `payment_links?${filter}&status=eq.active`, {
-            method: 'PATCH',
-            body: {
-              status: 'paid',
-              method: 'card',
-              reference,
-              paid_at: new Date().toISOString(),
-            },
-            prefer: 'return=representation',
-          });
-          handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_link_paid' : 'payment_link_not_active';
+          // Amount is verified against the DB row, never metadata alone.
+          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,amount_pkr,status&limit=1`);
+          const rowRows = rowRes.data as Array<{ id?: string; amount_pkr?: number; status?: string }> | null;
+          const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
+          if (!row?.id || row.status !== 'active') {
+            handled = 'payment_link_not_active';
+          } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
+            console.warn('[stripe-webhook] payment link amount mismatch — nothing marked paid');
+            handled = 'ignored_amount_mismatch';
+          } else {
+            const { ok, data } = await dbFetch(db, `payment_links?id=eq.${encodeURIComponent(row.id)}&status=eq.active`, {
+              method: 'PATCH',
+              body: { status: 'paid', method: 'card', reference, paid_at: new Date().toISOString() },
+              prefer: 'return=representation',
+            });
+            handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_link_paid' : 'payment_link_not_active';
+          }
         } else if (requestId && UUID_RE.test(requestId)) {
-          const { ok, data } = await dbFetch(
-            db,
-            `payment_requests?id=eq.${encodeURIComponent(requestId)}&status=eq.pending`,
-            {
+          const rowRes = await dbFetch(db, `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`);
+          const rowRows = rowRes.data as Array<{ id?: string; amount_pkr?: number; status?: string }> | null;
+          const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
+          if (!row?.id || row.status !== 'pending') {
+            handled = 'payment_request_not_pending';
+          } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
+            console.warn('[stripe-webhook] payment request amount mismatch — nothing marked paid');
+            handled = 'ignored_amount_mismatch';
+          } else {
+            const { ok, data } = await dbFetch(db, `payment_requests?id=eq.${encodeURIComponent(row.id)}&status=eq.pending`, {
               method: 'PATCH',
               body: { status: 'verified' },
               prefer: 'return=representation',
-            },
-          );
-          handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_request_verified' : 'payment_request_not_pending';
+            });
+            handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_request_verified' : 'payment_request_not_pending';
+          }
         } else {
           handled = 'ignored_no_metadata_target';
         }
+        }
       }
     }
+  }
+
+  if (handled === 'topup_credit_failed') {
+    return json({ error: 'Wallet credit failed; please retry.', code: 'credit_failed', handled }, 503);
   }
 
   // Audit trail (best effort — the payment update above is what matters).

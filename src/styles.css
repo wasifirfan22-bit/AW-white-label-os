@@ -1514,3 +1514,14 @@ button.ai-orb:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 6px; b
 .announcement-dismiss {
   flex: none; background: #fff; color: #111; border: 1px solid #fff;
 }
+
+/* Mobile hero head visible (2026-12-13): the <=560px display:none hid
+   Ava's head entirely on phones. Keep it, smaller and behind copy. */
+@media (max-width: 560px) {
+  .cine-head {
+    display: block;
+    left: auto; right: -70px; top: 24%;
+    transform: translateY(-50%);
+    width: 230px; opacity: .5;
+  }
+}

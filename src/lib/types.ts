@@ -174,7 +174,11 @@ export interface Agent {
   botOfflineMessage?: string;
   botLeadCapture?: boolean;
   integrationRequest?: string;
+  /** Per-item Q&A with channel (DELTA #20); knowledge string stays the both-channel view. */
+  knowledgeItems?: KnowledgeItem[];
 }
+
+export type KnowledgeChannel = 'voice' | 'chat' | 'both';
 
 export interface KnowledgeSource {
   id: string;
@@ -184,7 +188,16 @@ export interface KnowledgeSource {
   content: string; // text/file body; '' for URL sources (Phase 2 auto-read)
   url: string;
   enabled: boolean;
+  /** Which agent surface may use this item (DELTA #20). Default both. */
+  channel?: KnowledgeChannel;
   demo: boolean;
+}
+
+export interface KnowledgeItem {
+  id?: string;
+  question: string;
+  answer: string;
+  channel: KnowledgeChannel;
 }
 
 export type ProspectStatus = 'New' | 'Demo Sent' | 'Replied' | 'Closed' | 'Lost';
@@ -193,6 +206,9 @@ export interface Prospect {
   id: string;
   businessName: string;
   email: string;
+  /** Contact WhatsApp number for the demo send (DELTA #20 column). */
+  whatsapp?: string;
+  city?: string;
   industry: string;
   testAgentId: string; // '' until a demo agent is created
   status: ProspectStatus;
@@ -230,6 +246,7 @@ export interface CallDoneResult {
 export interface DemoCall {
   id: string;
   clientId: string;
+  agentId?: string;
   caller: string;
   summary: string;
   durationSec: number;
@@ -296,6 +313,7 @@ export interface Lead {
   id: string;
   clientId: string;
   agentId?: string;
+  status?: 'new' | 'contacted' | 'booked' | 'closed' | 'lost';
   name: string;
   phone: string;
   note: string;
@@ -327,6 +345,12 @@ export interface PlatformSettings {
   jazzcash: string | null;
   easypaisa: string | null;
   supportEmail: string | null;
+  /** Owner-set affiliate commission percent (DELTA #20); 0 = none. */
+  affiliateCommissionPercent?: number;
+  /** Owner-editable landing copy (DELTA #20); empty = built-in copy. */
+  landingHeadline?: string | null;
+  landingFeatures?: string | null;
+  landingFaq?: string | null;
 }
 
 export type CheckoutMethod = 'bank' | 'jazzcash' | 'easypaisa';
@@ -336,6 +360,10 @@ export interface PromoCode {
   code: string;
   percentOff: number; // 1–100
   active: boolean;
+  /** DELTA #20: optional expiry + usage cap, enforced server-side. */
+  expiresAt?: string | null;
+  maxUses?: number | null;
+  usedCount?: number;
   createdAt: string;
   demo: boolean;
 }
@@ -491,6 +519,7 @@ export interface AppState {
   webhooks: Webhook[];
   referrals: Referral[];
   chats: Record<string, ChatMessage[]>; // by clientId
+  chatsByAgent?: Record<string, ChatMessage[]>; // by agentId (Studio filtering)
   calls: DemoCall[];
   leads: Lead[];
   support: SupportMessage[];

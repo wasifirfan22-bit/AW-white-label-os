@@ -200,3 +200,34 @@ export function clearBrandDraft(draftId: string): void {
   if (!st) return;
   try { st.removeItem(brandDraftKey(draftId)); } catch { /* ignore */ }
 }
+
+// ---- Checkout + owner-settings unsaved drafts (2026-12-13) ----
+// Checkout name/email/phone/promo and owner settings edits autosave so
+// leaving and returning does not wipe them. No receipt file, no bank
+// values beyond what the owner typed into their own settings form.
+export interface CheckoutDraft { name: string; email: string; confirmEmail: string; phone: string; promoInput: string }
+export const CHECKOUT_DRAFT_KEY = 'awsp_checkout_draft_v1';
+export function loadCheckoutDraft(): CheckoutDraft | null {
+  const d = readDraft<CheckoutDraft>(CHECKOUT_DRAFT_KEY);
+  if (!d || typeof d.email !== 'string') return null;
+  return { name: d.name ?? '', email: d.email ?? '', confirmEmail: d.confirmEmail ?? '', phone: d.phone ?? '', promoInput: d.promoInput ?? '' };
+}
+export function saveCheckoutDraft(d: CheckoutDraft): void {
+  if (!d.name && !d.email && !d.phone && !d.promoInput) { clearCheckoutDraft(); return; }
+  writeDraft(CHECKOUT_DRAFT_KEY, d);
+}
+export function clearCheckoutDraft(): void {
+  const st = storage(); if (!st) return;
+  try { st.removeItem(CHECKOUT_DRAFT_KEY); } catch { /* ignore */ }
+}
+export const SETTINGS_DRAFT_PREFIX = 'awsp_settings_draft_v1';
+export function loadSettingsDraft<T extends Record<string, unknown>>(ownerKey: string): T | null {
+  return readDraft<T>(`${SETTINGS_DRAFT_PREFIX}:${ownerKey || 'owner'}`);
+}
+export function saveSettingsDraft(ownerKey: string, draft: Record<string, unknown>): void {
+  writeDraft(`${SETTINGS_DRAFT_PREFIX}:${ownerKey || 'owner'}`, draft);
+}
+export function clearSettingsDraft(ownerKey: string): void {
+  const st = storage(); if (!st) return;
+  try { st.removeItem(`${SETTINGS_DRAFT_PREFIX}:${ownerKey || 'owner'}`); } catch { /* ignore */ }
+}

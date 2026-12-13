@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import TestCall from './TestCall';
-import type { Agent, Brand, CallDoneResult, Client, KnowledgeSource } from '../lib/types';
+import type { Agent, Brand, CallDoneResult, ChatMessage, Client, KnowledgeSource } from '../lib/types';
+import ChatWidget from '../components/ChatWidget';
 import { isRealMode } from '../lib/supabase';
 import SellerBrandMark from '../components/SellerBrandMark';
 import { brandFromLocalBrand } from '../lib/sellerBrand';
@@ -26,6 +27,8 @@ interface Props {
 // Demo mode: the agent is resolved from this browser's local store.
 export default function TestLinkPage({ agentId, agent, client, sources, accent, demoBrand, onCallDone, onHome }: Props) {
   const [calling, setCalling] = useState(false);
+  const [chatting, setChatting] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [bundle, setBundle] = useState<PublicAgentBundle | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
   const [saveNotice, setSaveNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -191,6 +194,23 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     );
   }
 
+  // Draft/paused agent in demo mode: warn instead of pretending live.
+  if (!isRealMode && realAgent.status !== 'active') {
+    return (
+      <div className="testlink-wrap">
+        <div className="card testlink-card">
+          <p className="eyebrow">AI AGENT DEMO</p>
+          <h1>This demo is not published yet</h1>
+          <p className="muted">
+            This agent is {realAgent.status} — the test link only opens after the seller publishes it.
+            Ask the seller to publish the agent, then open this link again.
+          </p>
+          <button className="btn" onClick={onHome}>Go to home</button>
+        </div>
+      </div>
+    );
+  }
+
   if (calling) {
     return (
       <>
@@ -219,8 +239,47 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         <p className="lead">Your AI Phone Assistant</p>
         <div className="call-avatar" style={{ background: brandAccent }}>{realAgent.name.slice(0, 1)}</div>
         <div className="cta-row center">
-          <button className="btn big call-btn-green" onClick={() => setCalling(true)}>Call {realAgent.name}</button>
+          {realAgent.agentType !== 'chat' && (
+            <button className="btn big call-btn-green" onClick={() => setCalling(true)}>Call {realAgent.name}</button>
+          )}
+          {realAgent.agentType !== 'voice' && (
+            <button className="btn big" onClick={() => setChatting((v) => !v)}>
+              {chatting ? 'Hide chat test' : `Chat with ${realAgent.name}`}
+            </button>
+          )}
         </div>
+        {chatting && realAgent.agentType !== 'voice' && (
+          <div style={{ position: 'relative', minHeight: 420, marginTop: 12 }}>
+            <ChatWidget
+              agent={realAgent}
+              businessName={realClient.businessName}
+              messages={chatMessages}
+              sources={realSources}
+              onMessages={setChatMessages}
+              onLead={(leadName, leadPhone, note, collectedData) => {
+                if (isRealMode && bundle) {
+                  void insertPublicLead({
+                    sellerId: bundle.sellerId,
+                    clientId: bundle.client.id,
+                    agentId: bundle.agent.id,
+                    name: leadName,
+                    phone: leadPhone,
+                    note: note || 'Lead from test-link chat',
+                    source: 'chat_widget',
+                    collectedData: collectedData ?? {},
+                  }).then(({ error }) => {
+                    setSaveNotice(error
+                      ? { ok: false, text: 'Sorry — we could not save your details. Please contact the business directly.' }
+                      : { ok: true, text: 'Thank you — your details were saved and sent to the business.' });
+                  });
+                } else {
+                  setSaveNotice({ ok: true, text: 'Demo chat lead captured in this browser.' });
+                }
+              }}
+              accent={brandAccent}
+            />
+          </div>
+        )}
         {saveNotice && <p className={saveNotice.ok ? 'ok' : 'err'} role="status">{saveNotice.text}</p>}
         <p className="muted small">
           Test simulation — no real phone number is used. Details shared are saved as a demo lead.

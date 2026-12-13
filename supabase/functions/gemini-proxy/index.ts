@@ -12,11 +12,14 @@
 // (not the public anon key) and that seller saved their own Gemini key
 // through the seller-keys function, the stored ciphertext is decrypted
 // here (AES-GCM, SELLER_SECRETS_ENCRYPTION_KEY secret — same value as on
-// seller-keys) and the call runs on the seller's key. ANY failure in
-// that path (no secret, no stored key, decrypt failure, provider
-// rejecting the seller key) falls back to the platform key silently —
-// the client is never told which key answered or why. Anon widget/demo
-// requests skip the seller lookup entirely and behave exactly as before.
+// seller-keys) and the call runs on the seller's key. A seller who saved
+// their own key is NEVER silently retried on the platform key: if their
+// key cannot be decrypted or the provider rejects it, the answer is an
+// honest 502 seller_key_failed so they can fix their key (their usage
+// must not quietly burn platform quota). Only a seller with NO saved key
+// (and anon widget/demo requests, which skip the seller lookup) use the
+// platform key. A suspended/expired seller session gets 403
+// seller_expired instead of platform-key answers.
 //
 // Deploy (JWT verification ON — the Supabase gateway verifies the anon or
 // user JWT before this code runs; this function only checks presence):
@@ -32,7 +35,8 @@
 //   405  { error, code: 'method_not_allowed' }
 //   413  { error, code: 'payload_too_large' }   (body over 64 KB)
 //   429  { error, code: 'rate_limited' }        (+ Retry-After header)
-//   502  { error, code: 'provider_error' | 'empty_answer' }
+//   502  { error, code: 'provider_error' | 'empty_answer' | 'seller_key_failed' }
+//   403  { error, code: 'seller_expired' }     (signed-in seller not live)
 //   503  { error, code: 'not_configured' }      (no usable key at all:
 //                                                GEMINI_API_KEY unset and
 //                                                no seller key resolved)
@@ -189,7 +193,7 @@ const IV_BYTES = 12; // AES-GCM standard nonce size
 
 // Same loose shape check as seller-keys: current keys start with "AQ.",
 // older keys with "AIza"; both accepted. A decrypted value that does not
-// pass is treated as no seller key (platform fallback), never sent out.
+// pass is treated as an unusable seller key (honest error), never sent out.
 function cleanSellerKey(raw) {
   if (typeof raw !== 'string') return null;
   const v = raw.trim().replace(/^["']|["']$/g, '').trim();
@@ -212,7 +216,7 @@ function base64ToBytes(raw) {
 }
 
 // The encryption secret must be base64 of exactly 32 bytes; anything else
-// is treated as not configured (seller path skipped, platform key used).
+// is treated as not configured (a saved seller key then fails honestly).
 async function importEncryptionKey(rawBase64) {
   const bytes = base64ToBytes(typeof rawBase64 === 'string' ? rawBase64.trim() : '');
   if (!bytes || bytes.length !== ENCRYPTION_KEY_BYTES) return null;
@@ -254,92 +258,116 @@ async function decryptSellerKey(cryptoKey, sellerId, ciphertextB64, ivB64) {
 // Per-isolate counters (see header comment): best-effort, not distributed.
 const rateLimitStore = new Map();
 
-// Resolve the caller's own saved Gemini key, or null. Null means "use the
-// platform key" for every reason alike: anon/demo request, encryption
-// secret unset, no stored key, lookup/decrypt failure. The decrypted key
-// exists only in this function's memory for the provider call — it is
-// never returned, logged, or put in an error. Lookups are time-boxed so
-// a slow database can never hang the answer path.
-async function resolveSellerGeminiKey(authorization: string): Promise<string | null> {
-  try {
-    const encryptionKey = await importEncryptionKey(
-      Deno.env.get('SELLER_SECRETS_ENCRYPTION_KEY') ?? '',
-    );
-    if (!encryptionKey) return null;
+// Resolve the caller's own saved Gemini key. Discriminated result:
+//   { kind: 'none' }    — anon/demo, not a seller, or seller saved no key:
+//                         the platform key path applies.
+//   { kind: 'key' }     — decrypted seller key; the call MUST run on it.
+//   { kind: 'failed' }  — seller saved a key but it cannot be used
+//                         (encryption secret unset, lookup/decrypt
+//                         failure): honest error, never platform retry.
+//   { kind: 'expired' } — signed-in seller is suspended/expired.
+// The decrypted key exists only in this function's memory for the
+// provider call — never returned, logged, or put in an error. Lookups
+// are time-boxed so a slow database can never hang the answer path.
+type SellerKeyResolution =
+  | { kind: 'none' }
+  | { kind: 'key'; key: string }
+  | { kind: 'failed' }
+  | { kind: 'expired' };
 
-    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
-    const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
-    const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
-    if (!supabaseUrl || !serviceKey) return null;
+async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyResolution> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+  const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+  const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
+  if (!supabaseUrl || !serviceKey) return { kind: 'none' };
 
-    // Anon widget/demo flow: the public anon key (or, defensively, the
-    // service key) is not a seller session — skip every lookup so those
-    // requests behave exactly as before this feature existed.
-    const bearer = authorization.replace(/^bearer\s+/i, '').trim();
-    if (!bearer || bearer === anonKey || bearer === serviceKey) return null;
+  // Anon widget/demo flow: the public anon key (or, defensively, the
+  // service key) is not a seller session — skip every lookup.
+  const bearer = authorization.replace(/^bearer\s+/i, '').trim();
+  if (!bearer || bearer === anonKey || bearer === serviceKey) return { kind: 'none' };
 
-    const fetchJson = async (
-      url: string,
-      headers: Record<string, string>,
-    ): Promise<{ ok: boolean; status: number; data: unknown }> => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      try {
-        const res = await fetch(url, { headers, signal: controller.signal });
-        const data = await res.json().catch(() => null);
-        return { ok: res.ok, status: res.status, data };
-      } catch {
-        return { ok: false, status: 0, data: null };
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-    const serviceHeaders = {
-      apikey: serviceKey,
-      Authorization: `Bearer ${serviceKey}`,
-    };
+  const fetchJson = async (
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<{ ok: boolean; status: number; data: unknown }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      const data = await res.json().catch(() => null);
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      return { ok: false, status: 0, data: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const serviceHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+  };
 
-    // JWT -> signed-in user (the anon key resolves to no user / role anon).
-    const userRes = await fetchJson(`${supabaseUrl}/auth/v1/user`, {
-      apikey: anonKey || serviceKey,
-      Authorization: authorization,
-    });
-    const user = (userRes.data ?? {}) as { id?: string; role?: string };
-    if (!userRes.ok || !user.id || user.role === 'anon') return null;
+  // JWT -> signed-in user (the anon key resolves to no user / role anon).
+  const userRes = await fetchJson(`${supabaseUrl}/auth/v1/user`, {
+    apikey: anonKey || serviceKey,
+    Authorization: authorization,
+  });
+  const user = (userRes.data ?? {}) as { id?: string; role?: string };
+  if (!userRes.ok || !user.id || user.role === 'anon') return { kind: 'none' };
 
-    // User -> own active seller row (mirrors public.my_seller_id()).
-    const sellerRes = await fetchJson(
-      `${supabaseUrl}/rest/v1/sellers?select=id&user_id=eq.${encodeURIComponent(user.id)}&status=eq.active&limit=1`,
-      serviceHeaders,
-    );
-    const seller = Array.isArray(sellerRes.data)
-      ? (sellerRes.data[0] as { id?: string } | undefined)
-      : undefined;
-    if (!sellerRes.ok || !seller?.id) return null;
-
-    const secretRes = await fetchJson(
-      `${supabaseUrl}/rest/v1/seller_secrets?select=llm_key_ciphertext,llm_key_iv&seller_id=eq.${encodeURIComponent(seller.id)}&limit=1`,
-      serviceHeaders,
-    );
-    const secret = Array.isArray(secretRes.data)
-      ? (secretRes.data[0] as
-          | { llm_key_ciphertext?: string | null; llm_key_iv?: string | null }
-          | undefined)
-      : undefined;
-    if (!secretRes.ok || !secret?.llm_key_ciphertext || !secret?.llm_key_iv) return null;
-
-    const decrypted = await decryptSellerKey(
-      encryptionKey,
-      seller.id,
-      secret.llm_key_ciphertext,
-      secret.llm_key_iv,
-    );
-    return cleanSellerKey(decrypted ?? '');
-  } catch {
-    // Status-free, detail-free: the platform key path takes over.
-    console.warn('[gemini-proxy] seller key lookup failed; using platform key');
-    return null;
+  // User -> own seller row (any status, so expiry can be told honestly
+  // apart from "not a seller at all" — clients/owner keep platform path).
+  const sellerRes = await fetchJson(
+    `${supabaseUrl}/rest/v1/sellers?select=id,status,expires_at&user_id=eq.${encodeURIComponent(user.id)}&limit=1`,
+    serviceHeaders,
+  );
+  const seller = Array.isArray(sellerRes.data)
+    ? (sellerRes.data[0] as { id?: string; status?: string; expires_at?: string | null } | undefined)
+    : undefined;
+  if (!sellerRes.ok || !seller?.id) return { kind: 'none' };
+  if (
+    seller.status !== 'active' ||
+    (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now())
+  ) {
+    return { kind: 'expired' };
   }
+
+  const secretRes = await fetchJson(
+    `${supabaseUrl}/rest/v1/seller_secrets?select=llm_key_ciphertext,llm_key_iv&seller_id=eq.${encodeURIComponent(seller.id)}&limit=1`,
+    serviceHeaders,
+  );
+  if (!secretRes.ok) {
+    console.warn('[gemini-proxy] seller key lookup failed');
+    return { kind: 'failed' };
+  }
+  const secret = Array.isArray(secretRes.data)
+    ? (secretRes.data[0] as
+        | { llm_key_ciphertext?: string | null; llm_key_iv?: string | null }
+        | undefined)
+    : undefined;
+  if (!secret?.llm_key_ciphertext || !secret?.llm_key_iv) return { kind: 'none' };
+
+  // A key IS saved from here on: any failure is honest, never a silent
+  // platform-key retry.
+  const encryptionKey = await importEncryptionKey(
+    Deno.env.get('SELLER_SECRETS_ENCRYPTION_KEY') ?? '',
+  );
+  if (!encryptionKey) {
+    console.warn('[gemini-proxy] seller key saved but encryption secret unset');
+    return { kind: 'failed' };
+  }
+  const decrypted = await decryptSellerKey(
+    encryptionKey,
+    seller.id,
+    secret.llm_key_ciphertext,
+    secret.llm_key_iv,
+  );
+  const key = cleanSellerKey(decrypted ?? '');
+  if (!key) {
+    console.warn('[gemini-proxy] seller key could not be decrypted');
+    return { kind: 'failed' };
+  }
+  return { kind: 'key', key };
 }
 
 function resolveModel(raw: unknown): string {
@@ -463,10 +491,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (lastTurn && lastTurn.role === 'user') lastTurn.parts[0].text += '\n' + question;
   else contents.push({ role: 'user', parts: [{ text: question }] });
 
-  // Seller's own key first when this is a signed-in seller session with
-  // one saved; platform key otherwise and as the silent fallback. The
-  // response never says which key answered.
-  const sellerKey = await resolveSellerGeminiKey(authorization);
+  // Seller's own key when this is a signed-in seller session with one
+  // saved — and then ONLY that key. Platform key for anon/demo and for
+  // sellers who never saved a key. Expired/suspended seller: honest 403.
+  const sellerResolution = await resolveSellerGeminiKey(authorization);
+  if (sellerResolution.kind === 'expired') {
+    return json(
+      { error: 'Your seller account is not active. Please renew or contact support to continue.', code: 'seller_expired' },
+      403,
+    );
+  }
+  if (sellerResolution.kind === 'failed') {
+    return json(
+      {
+        error: 'Your saved AI key could not be used. Please check it in Settings (Your own AI key) and try again.',
+        code: 'seller_key_failed',
+      },
+      502,
+    );
+  }
+  const sellerKey = sellerResolution.kind === 'key' ? sellerResolution.key : null;
   if (!sellerKey && !platformKey) {
     return json(
       { error: 'AI is not configured on the server yet (GEMINI_API_KEY secret is not set).', code: 'not_configured' },
@@ -539,20 +583,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   };
 
-  let result = await callProvider(sellerKey ?? platformKey);
-  const sellerAttemptFailed = 'status' in result || 'unreachable' in result;
-  if (sellerKey && platformKey && sellerKey !== platformKey && sellerAttemptFailed) {
-    // The seller key was rejected/unreachable (bad or revoked key, quota):
-    // one silent retry on the platform key so the agent keeps answering.
-    // Status only in the log — never the key, never the reason to client.
+  const result = await callProvider(sellerKey ?? platformKey);
+  if (sellerKey && ('status' in result || 'unreachable' in result)) {
+    // The seller's own key was rejected/unreachable (bad or revoked key,
+    // quota). Honest error — never a silent platform-key retry.
     console.warn(
       '[gemini-proxy] seller key attempt failed',
       'status' in result
         ? `with status ${result.status}${result.providerMessage ? ` (${result.providerMessage})` : ''}`
         : '(unreachable)',
-      '; retrying with platform key',
     );
-    result = await callProvider(platformKey);
+    return json(
+      {
+        error: 'Your saved AI key was rejected by the provider. Please check it in Settings (Your own AI key) and try again.',
+        code: 'seller_key_failed',
+        ...('status' in result ? { status: result.status } : {}),
+      },
+      502,
+    );
   }
 
   if ('status' in result) {

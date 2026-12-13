@@ -9,6 +9,7 @@ import {
   hasWordPhrase, unknownReply,
   type BrainChannel, type BrainIntent,
 } from './brain.ts';
+import { knowledgeForChannel } from './knowledge.ts';
 
 const STOP = new Set([
   'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
@@ -204,12 +205,24 @@ export function parseKnowledge(knowledge: string): KnowledgeEntry[] {
 // Base knowledge + enabled text/file sources, plus URL sources that have
 // actually been read (their fetched facts live in `content`). A URL source
 // with empty content was never read, so it still contributes nothing.
-export function buildKnowledge(agent: Agent, sources: KnowledgeSource[]): string {
+export function buildKnowledge(
+  agent: Agent,
+  sources: KnowledgeSource[],
+  channel: 'voice' | 'chat' = 'chat',
+): string {
+  const base = knowledgeForChannel(agent.knowledge, channel);
   const extra = sources
-    .filter((s) => s.agentId === agent.id && s.enabled && s.content.trim())
-    .map((s) => s.content.trim())
+    .filter(
+      (s) =>
+        s.agentId === agent.id &&
+        s.enabled &&
+        s.content.trim() &&
+        (!s.channel || s.channel === 'both' || s.channel === channel),
+    )
+    .map((s) => knowledgeForChannel(s.content.trim(), channel))
+    .filter(Boolean)
     .join('\n');
-  return extra ? `${agent.knowledge}\n${extra}` : agent.knowledge;
+  return extra ? `${base}\n${extra}` : base;
 }
 
 export function answerQuestion(

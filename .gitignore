@@ -1,4 +1,5 @@
 node_modules
 dist
+dist-real/
 .env.local
 *.log

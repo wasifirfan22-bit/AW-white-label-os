@@ -422,17 +422,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // The caller's own active seller row (mirrors public.my_seller_id()).
   const sellerRes = await dbFetch(
     db,
-    `sellers?select=id&user_id=eq.${encodeURIComponent(userId)}&status=eq.active&limit=1`,
+    `sellers?select=id,expires_at&user_id=eq.${encodeURIComponent(userId)}&status=eq.active&limit=1`,
   );
   if (!sellerRes.ok) {
     console.warn('[domain-verify] seller lookup failed with status', sellerRes.status);
     return json({ error: 'Could not load your seller account. Please try again.', code: 'db_error' }, 502);
   }
   const seller = Array.isArray(sellerRes.data)
-    ? (sellerRes.data[0] as { id?: string } | undefined)
+    ? (sellerRes.data[0] as { id?: string; expires_at?: string | null } | undefined)
     : undefined;
   if (!seller?.id) {
     return json({ error: 'No active seller account for this session.', code: 'no_seller' }, 403);
+  }
+  // Expiry is enforced server-side too (mirrors public.seller_is_live):
+  // an expired seller gets an honest 403, not working features.
+  if (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now()) {
+    return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
   }
   const sellerId = seller.id;
 

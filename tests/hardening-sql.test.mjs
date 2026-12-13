@@ -122,9 +122,10 @@ check('referrals guard: insert coerced signed_up/0, update of money fields raise
   assert.ok(delta.includes('new.commission_pkr := 0'));
   assert.ok(delta.includes('new.referred_seller_id := null'));
   assert.ok(delta.includes('referral status and commission are set by the platform owner'));
-  // Legit write: owner verify-payment insert is admin + already signed_up/0.
-  assert.ok(real.includes("status: 'signed_up'"));
-  assert.ok(real.includes('commission_pkr: 0'));
+  // Legit write: owner verify-payment insert is admin; DELTA #20 sets
+  // the referral paid with the owner-rate commission at verify time.
+  assert.ok(real.includes("status: 'paid'"));
+  assert.ok(real.includes('commission_pkr: commission'));
 });
 
 check('subscriptions guard: seller_platform owner-only incl. delete', () => {
@@ -152,7 +153,7 @@ check('delta is idempotent-shaped (drop-if-exists before every create)', () => {
   assert.ok(!/\bdelete from\b|\bdrop table\b|\btruncate\b/i.test(delta));
 });
 
-check('schema.sql mirrors delta14 verbatim, delta15/16/17 mirrored, delta18 at the end', () => {
+check('schema.sql mirrors delta14 verbatim, delta15-19 mirrored, delta20 at the end', () => {
   assert.ok(schema.includes('DELTA #14 (hardening 2026-12-12)'));
   assert.ok(schema.includes(delta.trimEnd()));
   const delta15 = read('supabase/delta15_checkout.sql');
@@ -167,7 +168,11 @@ check('schema.sql mirrors delta14 verbatim, delta15/16/17 mirrored, delta18 at t
   const delta17c = read('supabase/delta17c_domain.sql');
   assert.ok(schema.includes(delta17c.trimEnd()));
   const delta18 = read('supabase/delta18_announcements.sql');
-  assert.ok(schema.trimEnd().endsWith(delta18.trimEnd()));
+  assert.ok(schema.includes(delta18.trimEnd()));
+  const delta19 = read('supabase/delta19_phone_billing.sql');
+  assert.ok(schema.includes(delta19.trimEnd()));
+  const delta20 = read('supabase/delta20_security.sql');
+  assert.ok(schema.trimEnd().endsWith(delta20.trimEnd()));
 });
 
 check('no reference name in the delta', () => {

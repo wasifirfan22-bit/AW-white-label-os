@@ -13,6 +13,7 @@ import {
   type SupportMessageRow,
 } from './supabase';
 import { resolveGeminiModel } from './gemini';
+import { bookingFromRow, type BookingRow } from './data';
 import { addYear, expiryStatus } from './expiry';
 import { type AuditAction, type AuditEntry, newAuditEntry } from './audit';
 import {
@@ -20,6 +21,7 @@ import {
   DEFAULT_WIDGET,
   WIDGET_THEMES,
   type Agent,
+  type Booking,
   type BusinessType,
   type CheckoutMethod,
   type Client,
@@ -236,11 +238,21 @@ export function mapSupportRow(row: SupportMessageRow): SupportMessage {
   };
 }
 
-function mapSettingsRow(row: PlatformSettingsRow): PlatformSettings {
+type SettingsJson = Partial<PlatformSettingsRow> & {
+  affiliate_commission_percent?: number | null;
+  landing_headline?: string | null;
+  landing_features?: string | null;
+  landing_faq?: string | null;
+};
+
+function mapSettingsRow(row: SettingsJson): PlatformSettings {
   return {
     yearlyFeePkr: Number(row.yearly_fee_pkr) || 249,
-    foundingFeePkr: row.founding_fee_pkr === null ? null : Number(row.founding_fee_pkr),
-    foundingLabel: row.founding_label,
+    foundingFeePkr:
+      row.founding_fee_pkr === null || row.founding_fee_pkr === undefined
+        ? null
+        : Number(row.founding_fee_pkr),
+    foundingLabel: row.founding_label || 'Founding seller offer',
     phonePriceUsd: Number(row.phone_price_usd) || 0,
     domainPriceUsd: Number(row.domain_price_usd) || 0,
     bankName: row.bank_name ?? null,
@@ -249,42 +261,138 @@ function mapSettingsRow(row: PlatformSettingsRow): PlatformSettings {
     jazzcash: row.jazzcash ?? null,
     easypaisa: row.easypaisa ?? null,
     supportEmail: row.support_email ?? null,
+    affiliateCommissionPercent: Number(row.affiliate_commission_percent) || 0,
+    landingHeadline: row.landing_headline ?? null,
+    landingFeatures: row.landing_features ?? null,
+    landingFaq: row.landing_faq ?? null,
   };
+}
+
+function isMissingFunctionError(message: string): boolean {
+  return /function .* does not exist|could not find the function|schema cache/i.test(message);
 }
 
 // ---- Platform settings (public read, admin write) ----
 
+/** Public settings (landing/pricing): fee + landing copy + support
+ *  email only, via the narrow DELTA #20 RPC — bank details never load
+ *  on public pages. Falls back to the old table read only while
+ *  delta20 has not run yet. */
 export async function loadPlatformSettings(): Promise<PlatformSettings | null> {
+  if (!supabase) return null;
+  const rpc = await supabase.rpc('get_public_platform_settings');
+  if (!rpc.error && rpc.data) return mapSettingsRow(rpc.data as SettingsJson);
+  if (rpc.error && !isMissingFunctionError(rpc.error.message)) return null;
+  const { data, error } = await supabase
+    .from('platform_settings')
+    .select('yearly_fee_pkr, founding_fee_pkr, founding_label, phone_price_usd, domain_price_usd, support_email')
+    .eq('id', 1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return mapSettingsRow(data as SettingsJson);
+}
+
+/** Checkout payment instructions, fetched only by the checkout page
+ *  through the narrow DELTA #20 RPC. */
+export async function loadCheckoutPaymentDetails(): Promise<Partial<PlatformSettings> | null> {
+  if (!supabase) return null;
+  const rpc = await supabase.rpc('get_checkout_payment_details');
+  if (!rpc.error && rpc.data) {
+    const r = rpc.data as SettingsJson;
+    return {
+      bankName: r.bank_name ?? null,
+      accountTitle: r.account_title ?? null,
+      iban: r.iban ?? null,
+      jazzcash: r.jazzcash ?? null,
+      easypaisa: r.easypaisa ?? null,
+      supportEmail: r.support_email ?? null,
+    };
+  }
+  if (rpc.error && !isMissingFunctionError(rpc.error.message)) return null;
+  const { data, error } = await supabase
+    .from('platform_settings')
+    .select('bank_name, account_title, iban, jazzcash, easypaisa, support_email')
+    .eq('id', 1)
+    .maybeSingle();
+  if (error || !data) return null;
+  const r = data as SettingsJson;
+  return {
+    bankName: r.bank_name ?? null,
+    accountTitle: r.account_title ?? null,
+    iban: r.iban ?? null,
+    jazzcash: r.jazzcash ?? null,
+    easypaisa: r.easypaisa ?? null,
+    supportEmail: r.support_email ?? null,
+  };
+}
+
+/** Owner settings: the full row (admin RLS). Pre-delta20 the same read
+ *  works; the public/checkout RPCs are the fallback if it ever fails. */
+export async function loadOwnerPlatformSettings(): Promise<PlatformSettings | null> {
   if (!supabase) return null;
   const { data, error } = await supabase
     .from('platform_settings')
     .select('*')
     .eq('id', 1)
     .maybeSingle();
-  if (error || !data) return null;
-  return mapSettingsRow(data as PlatformSettingsRow);
+  if (!error && data) return mapSettingsRow(data as SettingsJson);
+  const [pub, checkout] = await Promise.all([loadPlatformSettings(), loadCheckoutPaymentDetails()]);
+  if (!pub) return null;
+  return { ...pub, ...(checkout ?? {}) };
 }
 
-export async function savePlatformSettings(s: PlatformSettings): Promise<{ error: string | null }> {
+export async function savePlatformSettings(
+  s: PlatformSettings,
+  changedFields?: string[],
+): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase
+  const patch: Record<string, unknown> = {
+    yearly_fee_pkr: s.yearlyFeePkr,
+    founding_fee_pkr: s.foundingFeePkr,
+    founding_label: s.foundingLabel,
+    phone_price_usd: s.phonePriceUsd,
+    domain_price_usd: s.domainPriceUsd,
+    bank_name: s.bankName,
+    account_title: s.accountTitle,
+    iban: s.iban,
+    jazzcash: s.jazzcash,
+    easypaisa: s.easypaisa,
+    support_email: s.supportEmail,
+    updated_at: new Date().toISOString(),
+  };
+  // DELTA #20 columns: sent only when the owner UI provides them, and a
+  // missing-column database retries without them with an honest note.
+  const extra: Record<string, unknown> = {};
+  if (s.affiliateCommissionPercent !== undefined) {
+    extra.affiliate_commission_percent = s.affiliateCommissionPercent;
+  }
+  if (s.landingHeadline !== undefined) extra.landing_headline = s.landingHeadline;
+  if (s.landingFeatures !== undefined) extra.landing_features = s.landingFeatures;
+  if (s.landingFaq !== undefined) extra.landing_faq = s.landingFaq;
+  let { data, error } = await supabase
     .from('platform_settings')
-    .update({
-      yearly_fee_pkr: s.yearlyFeePkr,
-      founding_fee_pkr: s.foundingFeePkr,
-      founding_label: s.foundingLabel,
-      phone_price_usd: s.phonePriceUsd,
-      domain_price_usd: s.domainPriceUsd,
-      bank_name: s.bankName,
-      account_title: s.accountTitle,
-      iban: s.iban,
-      jazzcash: s.jazzcash,
-      easypaisa: s.easypaisa,
-      support_email: s.supportEmail,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', 1);
-  return { error: error ? error.message : null };
+    .update({ ...patch, ...extra })
+    .eq('id', 1)
+    .select('id');
+  let extraNote = '';
+  if (error && Object.keys(extra).length > 0 && /column|schema cache|could not find/i.test(error.message)) {
+    ({ data, error } = await supabase.from('platform_settings').update(patch).eq('id', 1).select('id'));
+    if (!error) {
+      extraNote =
+        ' The affiliate rate / landing editor fields were not saved: run delta20_security.sql first.';
+    }
+  }
+  if (error) return { error: error.message };
+  // Row-check: a zero-row update (RLS denied / row missing) is a
+  // failure, never a silent "saved".
+  if (!data || data.length === 0) {
+    return { error: 'Settings were not saved — no settings row was updated. Sign in as the platform owner and try again.' };
+  }
+  // Full audit: every settings save is logged with the changed field
+  // names (never bank values). Fee changes keep their own action too.
+  const fields = changedFields && changedFields.length ? changedFields.join(', ') : 'platform settings';
+  await logOwnerAction('settings_change', 'settings', '1', `Settings saved: ${fields}`);
+  return { error: extraNote ? extraNote.trim() : null };
 }
 
 // ---- Owner: sellers + platform leads ----
@@ -310,19 +418,37 @@ export async function loadSellersWithCounts(): Promise<{ sellers: SellerWithCoun
   };
 }
 
-export async function addSeller(name: string, email: string): Promise<{ error: string | null }> {
+export async function addSeller(name: string, email: string, amountUsd?: number): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
+  const cleanEmail = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { error: 'Please enter a valid seller email.' };
+  }
+  // Duplicate check first: one seller row per email, or the claim flow
+  // becomes ambiguous (DELTA #20 unique index is the backstop).
+  const { data: existing, error: dupError } = await supabase
+    .from('sellers')
+    .select('id, status')
+    .ilike('email', cleanEmail)
+    .limit(1)
+    .maybeSingle();
+  if (dupError) return { error: dupError.message };
+  if (existing) {
+    return {
+      error: `A seller with ${cleanEmail} already exists (${(existing as { status: string }).status}). Renew or reactivate that account instead of adding a duplicate.`,
+    };
+  }
   const now = new Date();
   // Batch 9: a new seller's yearly access starts today.
   const { data, error } = await supabase.from('sellers').insert({
     name: name.trim(),
-    email: email.trim(),
+    email: cleanEmail,
     status: 'active',
     paid_at: now.toISOString(),
     expires_at: addYear(now).toISOString(),
   }).select('id').single();
   if (error) return { error: error.message };
-  await logOwnerAction('seller_added', 'seller', (data as { id: string } | null)?.id ?? null, `${name.trim()} (${email.trim()}), access 1 year`);
+  await logOwnerAction('seller_added', 'seller', (data as { id: string } | null)?.id ?? null, `${name.trim()} (${cleanEmail}), access 1 year${amountUsd ? `, amount $${amountUsd}` : ''}`);
   return { error: null };
 }
 
@@ -343,10 +469,13 @@ export async function setSellerStatus(id: string, status: 'active' | 'suspended'
 }
 
 /** Renew one seller's yearly access by 1 year (owner only, DELTA #9 RPC). */
-export async function renewSellerPayment(id: string): Promise<{ expiresAt: string | null; error: string | null }> {
+export async function renewSellerPayment(id: string, amountUsd?: number): Promise<{ expiresAt: string | null; error: string | null }> {
   if (!supabase) return { expiresAt: null, error: 'Real mode is not configured.' };
   const { data, error: rpcError } = await supabase.rpc('owner_renew_seller', { p_seller_id: id });
-  if (!rpcError) return { expiresAt: typeof data === 'string' ? data : null, error: null };
+  if (!rpcError) {
+    if (amountUsd) await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year, amount $${amountUsd}`);
+    return { expiresAt: typeof data === 'string' ? data : null, error: null };
+  }
   if (!/function .* does not exist|relation .* does not exist/i.test(rpcError.message)) {
     return { expiresAt: null, error: rpcError.message };
   }
@@ -357,7 +486,7 @@ export async function renewSellerPayment(id: string): Promise<{ expiresAt: strin
   const next = addYear(base).toISOString();
   const { error } = await supabase.from('sellers').update({ paid_at: new Date().toISOString(), expires_at: next }).eq('id', id);
   if (error) return { expiresAt: null, error: error.message };
-  await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
+  await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year${amountUsd ? `, amount $${amountUsd}` : ''}, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
   return { expiresAt: next, error: null };
 }
 
@@ -490,33 +619,132 @@ function deriveBusinessName(row: AgentRow): string {
 
 export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundle | null> {
   if (!supabase) return null;
-  // Explicit column list (exactly what mapAgentRow/deriveBusinessName read)
-  // so a future sensitive column on agents is never shipped to anon visitors.
+  // DELTA #20: narrow RPC — only this agent's public fields, never
+  // system_prompt or widget extras, and only when active + seller live.
+  const rpc = await supabase.rpc('get_public_agent', { p_agent_id: agentId });
+  if (!rpc.error && rpc.data) {
+    const bundle = rpc.data as {
+      paused?: boolean;
+      seller_id?: string;
+      agent?: Record<string, unknown>;
+      knowledge?: Array<{ id?: string; question?: string; answer?: string; channel?: string }>;
+      sources?: Array<Record<string, unknown>>;
+    };
+    if (bundle.paused || !bundle.agent) {
+      // Paused link: no agent fields were returned. The page shows the
+      // paused card from sellerPaused; a placeholder agent keeps the
+      // bundle shape without inventing business details.
+      const sellerId = bundle.seller_id ?? '';
+      const placeholder = mapAgentRow(
+        {
+          id: agentId, seller_id: sellerId, client_id: '', name: 'Agent',
+          greeting: '', voice: '', active: false, industry: 'Other',
+          agent_type: 'both', status: 'paused', voice_goal: '',
+          chatbot_goal: '', first_message: '', system_prompt: '',
+          personality_default: true, timezone: 'Asia/Karachi',
+          language: 'English', llm_model: '', responsiveness: 50,
+          voice_provider: 'OpenAI', voice_name: '', data_fields: [],
+          widget_settings: {}, calls_count: 0, chats_count: 0,
+          created_at: new Date().toISOString(),
+        } as AgentRow,
+        '',
+      );
+      return {
+        agent: placeholder,
+        client: {
+          id: '', businessName: 'This business', type: 'other', phone: '—',
+          city: '—', monthlyPrice: 0, demo: false,
+          createdAt: new Date().toISOString().slice(0, 10),
+        },
+        sources: [],
+        sellerId,
+        sellerPaused: true,
+        sellerBrand: await loadSellerBrand({ sellerId }),
+      };
+    }
+    const row = {
+      ...(bundle.agent as Record<string, unknown>),
+      system_prompt: '',
+      calls_count: 0,
+      chats_count: 0,
+    } as unknown as AgentRow;
+    const items = (bundle.knowledge ?? [])
+      .filter((k) => k.question && k.answer)
+      .map((k) => ({
+        id: k.id,
+        question: String(k.question),
+        answer: String(k.answer),
+        channel: (k.channel === 'voice' || k.channel === 'chat' ? k.channel : 'both') as
+          | 'voice' | 'chat' | 'both',
+      }));
+    const knowledge = items
+      .filter((k) => k.channel !== 'voice')
+      .map((k) => `Q: ${k.question} A: ${k.answer}`)
+      .join('\n');
+    const sources: KnowledgeSource[] = (bundle.sources ?? []).map((src) => ({
+      id: String(src.id ?? ''),
+      agentId,
+      kind: (src.kind === 'url' || src.kind === 'file' ? src.kind : 'text') as KnowledgeSource['kind'],
+      title: String(src.title ?? ''),
+      content: String(src.content ?? ''),
+      url: typeof src.url === 'string' ? src.url : '',
+      enabled: src.enabled !== false,
+      channel: (src.channel === 'voice' || src.channel === 'chat' ? src.channel : 'both') as
+        | 'voice' | 'chat' | 'both',
+      demo: false,
+    }));
+    const agent = mapAgentRow(row, knowledge);
+    agent.knowledgeItems = items;
+    const client: Client = {
+      id: row.client_id,
+      businessName: deriveBusinessName(row),
+      type: 'other',
+      phone: '—',
+      city: '—',
+      monthlyPrice: 0,
+      demo: false,
+      createdAt: row.created_at ? row.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
+    };
+    return {
+      agent,
+      client,
+      sources,
+      sellerId: row.seller_id,
+      sellerPaused: false,
+      sellerBrand: await loadSellerBrand({ sellerId: row.seller_id }),
+    };
+  }
+  if (rpc.error && !isMissingFunctionError(rpc.error.message)) return null;
+  // Pre-delta20 fallback: old anon reads (explicit columns, extras and
+  // system prompt stripped client-side) until the SQL has run.
   const { data, error } = await supabase
     .from('agents')
-    .select('id, seller_id, client_id, name, greeting, voice, active, industry, agent_type, status, voice_goal, chatbot_goal, first_message, system_prompt, personality_default, timezone, language, llm_model, responsiveness, voice_provider, voice_name, data_fields, widget_settings, calls_count, chats_count, created_at')
+    .select('id, seller_id, client_id, name, greeting, voice, active, industry, agent_type, status, voice_goal, chatbot_goal, first_message, personality_default, timezone, language, llm_model, responsiveness, voice_provider, voice_name, data_fields, widget_settings, created_at')
     .eq('id', agentId)
     .maybeSingle();
-  const row = data as AgentRow | null;
-  if (error || !row) return null;
-
-  // Batch 9: a suspended/expired seller's public test links are paused.
-  // The RPC returns one boolean and leaks no seller data; when DELTA #9
-  // is not run yet, fall back to the agent's own status (paused agent =
-  // paused link) so the link never opens for a paused agent either way.
-  // Draft and paused agents are explicitly blocked on public links, and a
-  // suspended/expired seller pauses the link too — either one blocks (OR),
-  // so a live seller RPC can never un-pause a draft/paused agent.
+  const rawRow = data as (AgentRow & Record<string, unknown>) | null;
+  if (error || !rawRow) return null;
+  const row = {
+    ...rawRow,
+    system_prompt: '',
+    calls_count: 0,
+    chats_count: 0,
+    widget_settings:
+      rawRow.widget_settings && typeof rawRow.widget_settings === 'object'
+        ? Object.fromEntries(
+            Object.entries(rawRow.widget_settings as Record<string, unknown>).filter(
+              ([k]) => k !== 'extras',
+            ),
+          )
+        : rawRow.widget_settings,
+  } as AgentRow;
   const agentPaused = row.status !== 'active';
   let rpcPaused = false;
   try {
     const { data: paused } = await supabase.rpc('seller_pause_status', { p_seller_id: row.seller_id });
     if (typeof paused === 'boolean') rpcPaused = paused;
-  } catch { /* DELTA #9 not run — agent-status check above still applies */ }
+  } catch { /* agent-status check above still applies */ }
   const sellerPaused = agentPaused || rpcPaused;
-
-  // Brand for the test-link / embed header, fetched alongside the
-  // knowledge reads (loadSellerBrand never throws; fallback = platform).
   const [knowledgeRes, sourceRes, sellerBrand] = await Promise.all([
     supabase
       .from('agent_knowledge')
@@ -531,20 +759,21 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
       .returns<KnowledgeSourceRow[]>(),
     loadSellerBrand({ sellerId: row.seller_id }),
   ]);
-  const knowledgeRows = knowledgeRes.data;
-  const knowledge = (knowledgeRows ?? []).map((k) => `Q: ${k.question} A: ${k.answer}`).join('\n');
-  const sourceRows = sourceRes.data;
-  const sources: KnowledgeSource[] = (sourceRows ?? []).map((s) => ({
-    id: s.id,
-    agentId: s.agent_id,
-    kind: s.kind,
-    title: s.title,
-    content: s.content,
-    url: s.url ?? '',
-    enabled: s.enabled,
+  const items = (knowledgeRes.data ?? []).map((k) => ({
+    id: k.id, question: k.question, answer: k.answer, channel: 'both' as const,
+  }));
+  const knowledge = items.map((k) => `Q: ${k.question} A: ${k.answer}`).join('\n');
+  const sources: KnowledgeSource[] = (sourceRes.data ?? []).map((src) => ({
+    id: src.id,
+    agentId: src.agent_id,
+    kind: src.kind,
+    title: src.title,
+    content: src.content,
+    url: src.url ?? '',
+    enabled: src.enabled,
+    channel: 'both',
     demo: false,
   }));
-
   const client: Client = {
     id: row.client_id,
     businessName: deriveBusinessName(row),
@@ -555,8 +784,9 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     demo: false,
     createdAt: row.created_at.slice(0, 10),
   };
-
-  return { agent: mapAgentRow(row, knowledge), client, sources, sellerId: row.seller_id, sellerPaused, sellerBrand };
+  const agent = mapAgentRow(row, knowledge);
+  agent.knowledgeItems = items;
+  return { agent, client, sources, sellerId: row.seller_id, sellerPaused, sellerBrand };
 }
 
 export async function insertPublicLead(args: {
@@ -805,12 +1035,20 @@ export interface PortalSubscription {
   periodEnd: string;
 }
 
+export interface PortalPhoneUsage {
+  minutesBilled: number;
+  smsCount: number;
+  /** What the client is charged for phone usage (seller pricing), USD cents. */
+  chargeCents: number;
+}
+
 export interface PortalBundle {
   client: Client;
   clientRow: ClientRow;
   agent: Agent | undefined;
   agents: Agent[];
   leads: Lead[];
+  bookings: Booking[];
   support: SupportMessage[];
   calls: PortalCall[];
   subscription: PortalSubscription | null;
@@ -820,6 +1058,9 @@ export interface PortalBundle {
   /** Wave 6: the seller's white-label brand for the portal header
    *  (platform fallback until DELTA #17b / no branding set). */
   sellerBrand: SellerBrand;
+  /** DELTA #19 phone usage cost; null when no usage rows exist or the
+   *  delta has not run yet — the portal then shows no cost section. */
+  phoneUsage: PortalPhoneUsage | null;
 }
 
 interface CallRow {
@@ -845,16 +1086,21 @@ function mapCallRow(row: CallRow): PortalCall {
 async function loadPortalData(clientRow: ClientRow): Promise<{
   agents: Agent[];
   leads: Lead[];
+  bookings: Booking[];
   support: SupportMessage[];
   calls: PortalCall[];
   subscription: PortalSubscription | null;
   sellerBrand: SellerBrand;
+  phoneUsage: PortalPhoneUsage | null;
 }> {
-  const empty = { agents: [] as Agent[], leads: [] as Lead[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null, sellerBrand: awFallbackBrand() };
+  const empty = { agents: [] as Agent[], leads: [] as Lead[], bookings: [] as Booking[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null, sellerBrand: awFallbackBrand(), phoneUsage: null as PortalPhoneUsage | null };
   if (!supabase) return empty;
-  const [agentRes, leadRes, supportRes, callRes, subRes, sellerBrand] = await Promise.all([
+  const [agentRes, leadRes, bookingRes, supportRes, callRes, subRes, sellerBrand] = await Promise.all([
     supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>(),
     supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>(),
+    // Bookings: client read policy added in delta20; before it runs this
+    // returns no rows for clients (seller preview still reads own).
+    supabase.from('bookings').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<BookingRow[]>(),
     supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>(),
     supabase.from('calls').select('id, caller_number, summary, duration_sec, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
     supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
@@ -881,9 +1127,30 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
       calls.forEach((c) => { c.recordingUrl = byId.get(c.id) ?? null; });
     }
   } catch { /* column missing — recordings stay unavailable, calls unaffected */ }
+  // Phone usage cost (DELTA #19): real usage_events rows only. Any
+  // read failure (delta not run yet) leaves phoneUsage null and the
+  // portal simply shows no cost section — never an estimated charge.
+  let phoneUsage: PortalPhoneUsage | null = null;
+  try {
+    const usageRes = await supabase
+      .from('usage_events')
+      .select('kind, minutes_billed, charge_cents')
+      .eq('client_id', clientRow.id)
+      .limit(1000);
+    if (!usageRes.error && usageRes.data && usageRes.data.length > 0) {
+      const rows = usageRes.data as Array<{ kind: string; minutes_billed: number | null; charge_cents: number | null }>;
+      phoneUsage = {
+        minutesBilled: rows.reduce((n, r) => n + (Number(r.minutes_billed) || 0), 0),
+        smsCount: rows.filter((r) => r.kind === 'sms').length,
+        chargeCents: rows.reduce((n, r) => n + (Number(r.charge_cents) || 0), 0),
+      };
+    }
+  } catch { /* usage cost unavailable — portal unaffected */ }
   return {
     agents,
+    phoneUsage,
     leads: (leadRes.data ?? []).map(mapLeadRow),
+    bookings: (bookingRes.data ?? []).map(bookingFromRow),
     support: (supportRes.data ?? []).map(mapSupportRow),
     calls,
     subscription: sub ? { status: sub.status, amountPkr: Number(sub.amount_pkr) || 0, periodEnd: sub.period_end } : null,
@@ -1016,7 +1283,7 @@ export async function submitPaymentRequest(args: {
   discountPercent: number | null;
   amountPkr: number;
   method: CheckoutMethod;
-  file: File;
+  file: File | null;
   referrerSellerId?: string | null;
 }): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
@@ -1028,12 +1295,18 @@ export async function submitPaymentRequest(args: {
   }
   // Random segment: receipt paths must not be guessable from the
   // timestamp + file name (DELTA #15 also rejects reusing a path).
-  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const path = `receipts/${Date.now()}-${args.method}-${random}-${sanitizeFileName(args.file.name)}`;
-  const { error: uploadError } = await supabase.storage.from('payment-proofs').upload(path, args.file);
-  if (uploadError) return { error: `Receipt upload failed: ${uploadError.message}` };
+  // 100% promo ($0): no receipt exists to upload (delta20 allows it).
+  let path: string | null = null;
+  if (args.file) {
+    const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    path = `receipts/${Date.now()}-${args.method}-${random}-${sanitizeFileName(args.file.name)}`;
+    const { error: uploadError } = await supabase.storage.from('payment-proofs').upload(path, args.file);
+    if (uploadError) return { error: `Receipt upload failed: ${uploadError.message}` };
+  } else if (args.amountPkr > 0) {
+    return { error: 'Please upload your payment receipt.' };
+  }
   const { error } = await supabase.from('payment_requests').insert({
     name: args.name.trim(),
     email,
@@ -1333,31 +1606,53 @@ export async function verifyPaymentRequest(
     if (insertError) { await releaseClaim(); return { error: insertError.message }; }
     sellerId = (inserted as { id: string } | null)?.id ?? null;
   } else {
+    // A verified payment also reactivates a suspended seller — paying
+    // and staying suspended with no message would be dishonest. The
+    // owner suspend action remains available afterwards if needed.
     const patch = !(existing as { phone: string | null }).phone && req.phone.trim()
-      ? { phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry }
-      : { paid_at: now.toISOString(), expires_at: newExpiry };
+      ? { phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry, status: 'active' as const }
+      : { paid_at: now.toISOString(), expires_at: newExpiry, status: 'active' as const };
     const { error: extendError } = await supabase.from('sellers').update(patch).eq('id', (existing as { id: string }).id);
     if (extendError) { await releaseClaim(); return { error: extendError.message }; }
   }
-  // Affiliate (Step 7): the new seller came through a referral link — record
-  // it so the referrer sees the signup. Commission stays 0 until the owner
-  // sets a rate; this never creates money, only the record.
+  // Affiliate: the payment is verified, so the referral is 'paid' and
+  // the commission is the owner-set rate (DELTA #20) applied to the
+  // verified amount. Rate 0 = record only, no invented money.
   if (req.referrerSellerId && sellerId && req.referrerSellerId !== sellerId) {
     const { data: dup } = await supabase
       .from('referrals')
-      .select('id')
+      .select('id, status')
       .eq('referrer_seller_id', req.referrerSellerId)
       .eq('referred_seller_id', sellerId)
       .maybeSingle();
+    let ratePercent = 0;
+    const settingsRes = await supabase
+      .from('platform_settings')
+      .select('affiliate_commission_percent')
+      .eq('id', 1)
+      .maybeSingle();
+    if (!settingsRes.error && settingsRes.data) {
+      ratePercent = Math.min(
+        100,
+        Math.max(0, Number((settingsRes.data as { affiliate_commission_percent?: number }).affiliate_commission_percent) || 0),
+      );
+    }
+    const commission = Math.round((req.amountPkr * ratePercent) / 100);
     if (!dup) {
       const { error: refError } = await supabase.from('referrals').insert({
         referrer_seller_id: req.referrerSellerId,
         referred_email: req.email.trim().toLowerCase(),
         referred_seller_id: sellerId,
-        status: 'signed_up',
-        commission_pkr: 0,
+        status: 'paid',
+        commission_pkr: commission,
       });
       if (refError) console.error('Referral record failed:', refError.message);
+    } else if ((dup as { status?: string }).status !== 'paid') {
+      const { error: refError } = await supabase
+        .from('referrals')
+        .update({ status: 'paid', commission_pkr: commission })
+        .eq('id', (dup as { id: string }).id);
+      if (refError) console.error('Referral update failed:', refError.message);
     }
   }
   // Subscription record for the paid year (amount_pkr holds USD — see the
@@ -1406,11 +1701,19 @@ export async function rejectPaymentRequest(id: string, note: string): Promise<{ 
 // ---- Owner: promo codes manager (real mode) ----
 
 export function mapPromoRow(row: PromoCodeRow): PromoCode {
+  const r = row as PromoCodeRow & {
+    expires_at?: string | null;
+    max_uses?: number | null;
+    used_count?: number | null;
+  };
   return {
     id: row.id,
     code: row.code,
     percentOff: Number(row.percent_off) || 0,
     active: row.active,
+    expiresAt: r.expires_at ?? null,
+    maxUses: r.max_uses ?? null,
+    usedCount: Number(r.used_count) || 0,
     createdAt: row.created_at.slice(0, 10),
     demo: false,
   };
@@ -1427,15 +1730,32 @@ export async function loadPromoCodes(): Promise<{ codes: PromoCode[]; error: str
   return { codes: (data ?? []).map(mapPromoRow), error: null };
 }
 
-export async function addPromoCode(code: string, percentOff: number): Promise<{ error: string | null }> {
+export async function addPromoCode(
+  code: string,
+  percentOff: number,
+  opts?: { expiresAt?: string | null; maxUses?: number | null },
+): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { data, error } = await supabase
-    .from('promo_codes')
-    .insert({ code: code.trim().toUpperCase(), percent_off: percentOff, active: true })
-    .select('id')
-    .single();
+  const row: Record<string, unknown> = {
+    code: code.trim().toUpperCase(),
+    percent_off: percentOff,
+    active: true,
+  };
+  if (opts?.expiresAt) row.expires_at = opts.expiresAt;
+  if (opts?.maxUses) row.max_uses = opts.maxUses;
+  let { data, error } = await supabase.from('promo_codes').insert(row).select('id').single();
+  if (error && (opts?.expiresAt || opts?.maxUses) && /column|schema cache|could not find/i.test(error.message)) {
+    return {
+      error: 'Promo expiry / usage limit needs delta20_security.sql run first — the code was not created.',
+    };
+  }
   if (error) return { error: error.message };
-  await logOwnerAction('promo_create', 'promo', (data as { id: string } | null)?.id ?? null, `${code.trim().toUpperCase()} — ${percentOff}% off`);
+  await logOwnerAction(
+    'promo_create',
+    'promo',
+    (data as { id: string } | null)?.id ?? null,
+    `${code.trim().toUpperCase()} — ${percentOff}% off${opts?.maxUses ? `, max ${opts.maxUses} uses` : ''}${opts?.expiresAt ? `, expires ${opts.expiresAt.slice(0, 10)}` : ''}`,
+  );
   return { error: null };
 }
 

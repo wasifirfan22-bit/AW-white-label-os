@@ -148,6 +148,19 @@ SMS: `POST .../telephony-webhook?action=sms` with a signed-in user's JWT
 (verified inside the function, since JWT verification is off for Twilio)
 and JSON `{ to, body, from? }`. Sends through the Twilio REST API.
 
+Phone billing (DELTA #19 — run `supabase/delta19_phone_billing.sql`
+before redeploying this function): before a call is answered the
+seller's wallet balance is checked; $0 or unreadable rejects the call
+with an honest hangup. On the final status callback,
+`charge_call_usage` debits ceil-minutes × the owner base rate from the
+seller wallet (idempotent per call) and records the client charge.
+SMS is seller-only, balance-gated, debited per message before sending
+and refunded idempotently if the provider rejects it. Numbers are
+recorded only via `buy_number_record` after a confirmed provider
+purchase (first month's rent debited in the same transaction) — the
+dashboard Buy button stays "Setup pending" until a provider purchase
+endpoint exists server-side.
+
 - Secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`,
   `TWILIO_FROM_NUMBER` (default SMS sender), `GEMINI_API_KEY` (answers).
 - Status: **setup pending** — no live calls until a Twilio account,
@@ -202,6 +215,7 @@ the session metadata decides what was paid:
 | --- | --- |
 | `payment_link_token` or `payment_link_id` | `payment_links`: `active` → `paid`, `method = 'card'`, reference + `paid_at` set |
 | `payment_request_id` (or `client_reference_id`) | `payment_requests`: `pending` → `verified` |
+| `purpose=wallet_topup` + `topup_request_id` | seller wallet credited by the request row's fixed denomination (idempotent per session), request → `paid` |
 
 Updates only apply from the unpaid state, so replayed events cannot
 double-apply. If `metadata.amount_cents` is present it must equal the
@@ -228,6 +242,12 @@ entered on Stripe's hosted page and never touch this platform.
 - `metadata` allowlist: `payment_link_token`, `payment_link_id`,
   `payment_request_id`, `seller_id`. `amount_cents` is added server-side
   for the webhook cross-check.
+- Wallet top-up: `POST { purpose: 'wallet_topup', topupRequestId,
+  successUrl, cancelUrl }` — the amount is re-derived server-side from
+  the signed-in seller's pending `topup_requests` row (fixed
+  denominations $10/$25/$50/$100 only); a caller-supplied amount that
+  disagrees is rejected. Needs `SUPABASE_URL`,
+  `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` secrets.
 - Secrets: `STRIPE_SECRET_KEY`.
 - Status: **setup pending** — needs a Stripe account. Manual payment
   links (bank / JazzCash / Easypaisa) keep working without it.

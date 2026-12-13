@@ -376,11 +376,15 @@ export interface FinderResult {
 export function parseFinderQuery(text: string): { count: number; niche: string; city: string } | null {
   const m = text.trim().match(/find\s+me\s+(\d+)?\s*emails?\s+of\s+(.+)/i);
   if (!m) return null;
-  let rest = m[2].trim().replace(/\s+in\s+/i, ' ').replace(/\s+$/, '');
-  const words = rest.split(/\s+/).filter(Boolean);
-  if (words.length < 1) return null;
-  const city = words.length > 1 ? words[words.length - 1] : '';
-  const niche = words.length > 1 ? words.slice(0, -1).join(' ') : words[0];
+  const rest = m[2].trim().replace(/\s+$/, '');
+  if (!rest) return null;
+  // Multiword niche and city: "dental clinics in New York" ->
+  // niche "dental clinics", city "New York". Without " in ", the whole
+  // phrase is the niche and no city filter applies.
+  const inMatch = rest.match(/^(.+?)\s+in\s+(.+)$/i);
+  const niche = (inMatch ? inMatch[1] : rest).trim();
+  const city = inMatch ? inMatch[2].trim() : '';
+  if (!niche) return null;
   return { count: m[1] ? Math.max(1, Math.min(50, Number(m[1]))) : 10, niche, city };
 }
 
@@ -388,9 +392,20 @@ function stem(w: string): string {
   return w.toLowerCase().replace(/s$/, '');
 }
 
-export function findProspects(prospects: Prospect[], niche: string, count: number): FinderResult[] {
+export function findProspects(
+  prospects: Prospect[],
+  niche: string,
+  count: number,
+  city = '',
+): FinderResult[] {
   const terms = niche.toLowerCase().split(/\s+/).filter(Boolean).map(stem);
+  const cityNorm = city.trim().toLowerCase();
   const scored = prospects
+    .filter((pr) => {
+      if (!cityNorm) return true;
+      const prospectCity = (pr.city ?? '').trim().toLowerCase();
+      return prospectCity === cityNorm || pr.businessName.toLowerCase().includes(cityNorm);
+    })
     .map((pr) => {
       const hay = `${pr.businessName} ${pr.industry}`.toLowerCase();
       const hits = terms.filter((t) => hay.includes(t) || hay.split(/[^a-z]+/).some((w) => stem(w) === t)).length;
@@ -486,7 +501,7 @@ export function FinderResults(p: FinderBlockProps) {
       {p.results.length === 0 ? (
         <p className="muted">
           No matching businesses in your prospects list yet. Add prospects in the Prospects tab, or
-          wait for live web search — finding businesses on the web needs a search backend (Phase 2).
+          wait for live web search — finding businesses on the web needs a search backend (Setup pending).
         </p>
       ) : (
         <ul className="list">
@@ -674,10 +689,10 @@ export default function AIHome(p: AIHomeProps) {
   function startFinder(text: string) {
     const parsed = parseFinderQuery(text);
     if (!parsed) return;
-    const results = findProspects(p.prospects, parsed.niche, parsed.count);
+    const results = findProspects(p.prospects, parsed.niche, parsed.count, parsed.city);
     const note =
       results.length < parsed.count
-        ? `Showing ${results.length} matching prospect${results.length === 1 ? '' : 's'} from your list. Live web search will find more once a search backend is connected (Phase 2).`
+        ? `Showing ${results.length} matching prospect${results.length === 1 ? '' : 's'} from your list${parsed.city ? ` in ${parsed.city} (city filter uses the city saved on each prospect)` : ''}. Live web search will find more once a search backend is connected (Setup pending).`
         : 'Matched from your Prospects list.';
     const id = uid();
     setChats((cs) => [{

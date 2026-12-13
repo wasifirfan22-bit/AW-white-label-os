@@ -6,9 +6,10 @@
 // calls these functions when dataMode === 'supabase'.
 
 import { supabase } from './supabase';
-import { chatRowsToRecord, MAX_CHAT_SESSIONS_LOADED, type ChatSessionRow } from './chatPersist';
+import { chatRowsToAgentRecord, chatRowsToRecord, MAX_CHAT_SESSIONS_LOADED, type ChatSessionRow } from './chatPersist';
 import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME } from './config';
+import { formatKnowledgeItems, normalizeChannel, parseKnowledgeItems } from './knowledge';
 import {
   DEFAULT_DATA_FIELDS,
   DEFAULT_WIDGET,
@@ -50,6 +51,7 @@ export interface KnowledgeEntryRecord {
   agentId: string;
   question: string;
   answer: string;
+  channel: 'voice' | 'chat' | 'both';
 }
 
 export interface SubscriptionRecord {
@@ -197,6 +199,7 @@ interface KnowledgeRow {
   agent_id: string;
   question: string;
   answer: string;
+  channel?: string | null;
 }
 
 interface SourceRow {
@@ -207,12 +210,15 @@ interface SourceRow {
   content: string;
   url: string | null;
   enabled: boolean;
+  channel?: string | null;
 }
 
 interface ProspectRow {
   id: string;
   business_name: string;
   email: string;
+  whatsapp?: string | null;
+  city?: string | null;
   industry: string;
   test_agent_id: string | null;
   status: string;
@@ -479,20 +485,24 @@ function agentEditableFields(a: Agent) {
   };
 }
 
-export function parseKnowledgeText(text: string): { question: string; answer: string }[] {
-  const entries: { question: string; answer: string }[] = [];
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line) continue;
-    const qa = line.match(/^Q:\s*(.+?)\s*A:\s*(.+)$/i);
-    if (qa) entries.push({ question: qa[1], answer: qa[2] });
-    else entries.push({ question: '', answer: line });
-  }
-  return entries;
+export function parseKnowledgeText(
+  text: string,
+): { question: string; answer: string; channel: 'voice' | 'chat' | 'both' }[] {
+  return parseKnowledgeItems(text).map((i) => ({
+    question: i.question,
+    answer: i.answer,
+    channel: i.channel,
+  }));
 }
 
 function knowledgeTextFromRows(rows: KnowledgeRow[]): string {
-  return rows.map((r) => (r.question ? `Q: ${r.question} A: ${r.answer}` : r.answer)).join('\n');
+  return formatKnowledgeItems(
+    rows.map((r) => ({
+      question: r.question,
+      answer: r.answer,
+      channel: normalizeChannel(r.channel),
+    })),
+  );
 }
 
 // ---------- Clients ----------
@@ -643,7 +653,7 @@ export async function listKnowledge(agentId: string): Promise<KnowledgeEntryReco
   const sb = requireSupabase();
   const { data, error } = await sb.from('agent_knowledge').select('*').eq('agent_id', agentId).order('created_at', { ascending: true });
   fail(error);
-  return (data as KnowledgeRow[]).map((r) => ({ id: r.id, agentId: r.agent_id, question: r.question, answer: r.answer }));
+  return (data as KnowledgeRow[]).map((r) => ({ id: r.id, agentId: r.agent_id, question: r.question, answer: r.answer, channel: normalizeChannel(r.channel) }));
 }
 
 // Replaces the agent's knowledge rows with the parsed Q/A lines from the
@@ -658,9 +668,18 @@ export async function upsertKnowledge(agentId: string, clientId: string, knowled
   const oldIds = (existing.data as { id: string }[]).map((r) => r.id);
   const entries = parseKnowledgeText(knowledgeText);
   if (entries.length > 0) {
-    const ins = await sb.from('agent_knowledge').insert(
-      entries.map((e) => ({ agent_id: agentId, seller_id: sellerId, client_id: clientId, question: e.question, answer: e.answer })),
-    );
+    const rows = entries.map((e) => ({
+      agent_id: agentId, seller_id: sellerId, client_id: clientId,
+      question: e.question, answer: e.answer, channel: e.channel,
+    }));
+    let ins = await sb.from('agent_knowledge').insert(rows);
+    if (ins.error && isMissingColumnError(ins.error, ['channel'])) {
+      // Pre-delta20 database: save without channel rather than losing
+      // the knowledge; channels persist once delta20 has run.
+      ins = await sb.from('agent_knowledge').insert(
+        rows.map(({ channel: _channel, ...rest }) => rest),
+      );
+    }
     fail(ins.error);
   }
   if (oldIds.length > 0) {
@@ -682,7 +701,15 @@ export async function listAgents(): Promise<Agent[]> {
     list.push(row);
     byAgent.set(row.agent_id, list);
   }
-  return (agentsRes.data as AgentRow[]).map((r) => agentFromRow(r, knowledgeTextFromRows(byAgent.get(r.id) ?? [])));
+  return (agentsRes.data as AgentRow[]).map((r) => {
+    const rows = byAgent.get(r.id) ?? [];
+    const agent = agentFromRow(r, knowledgeTextFromRows(rows));
+    agent.knowledgeItems = rows.map((k) => ({
+      id: k.id, question: k.question, answer: k.answer,
+      channel: normalizeChannel(k.channel),
+    }));
+    return agent;
+  });
 }
 
 export async function createAgent(agent: Agent): Promise<Agent> {
@@ -753,6 +780,7 @@ export async function listSources(): Promise<KnowledgeSource[]> {
     content: r.content ?? '',
     url: r.url ?? '',
     enabled: r.enabled !== false,
+    channel: normalizeChannel(r.channel),
     demo: false,
   }));
 }
@@ -760,7 +788,7 @@ export async function listSources(): Promise<KnowledgeSource[]> {
 export async function upsertSource(source: KnowledgeSource): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('knowledge_sources').upsert({
+  const row = {
     id: source.id,
     agent_id: source.agentId,
     seller_id: sellerId,
@@ -769,7 +797,13 @@ export async function upsertSource(source: KnowledgeSource): Promise<void> {
     content: source.content,
     url: source.url || null,
     enabled: source.enabled,
-  });
+    channel: source.channel ?? 'both',
+  };
+  let { error } = await sb.from('knowledge_sources').upsert(row);
+  if (error && isMissingColumnError(error, ['channel'])) {
+    const { channel: _channel, ...rest } = row;
+    ({ error } = await sb.from('knowledge_sources').upsert(rest));
+  }
   fail(error);
 }
 
@@ -786,6 +820,8 @@ function prospectFromRow(r: ProspectRow): Prospect {
     id: r.id,
     businessName: r.business_name,
     email: r.email,
+    whatsapp: r.whatsapp ?? undefined,
+    city: r.city ?? undefined,
     industry: r.industry || 'Other',
     testAgentId: r.test_agent_id ?? '',
     status: (['New', 'Demo Sent', 'Replied', 'Closed', 'Lost'].includes(r.status) ? r.status : 'New') as ProspectStatus,
@@ -805,19 +841,22 @@ export async function listProspects(): Promise<Prospect[]> {
 export async function createProspect(prospect: Prospect): Promise<Prospect> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { data, error } = await sb
-    .from('prospects')
-    .upsert({
-      id: prospect.id,
-      seller_id: sellerId,
-      business_name: prospect.businessName,
-      email: prospect.email,
-      industry: prospect.industry,
-      test_agent_id: prospect.testAgentId || null,
-      status: prospect.status,
-    })
-    .select()
-    .single();
+  const row: Record<string, unknown> = {
+    id: prospect.id,
+    seller_id: sellerId,
+    business_name: prospect.businessName,
+    email: prospect.email,
+    whatsapp: prospect.whatsapp?.trim() || null,
+    city: prospect.city?.trim() || null,
+    industry: prospect.industry,
+    test_agent_id: prospect.testAgentId || null,
+    status: prospect.status,
+  };
+  let { data, error } = await sb.from('prospects').upsert(row).select().single();
+  if (error && isMissingColumnError(error, ['whatsapp', 'city'])) {
+    const { whatsapp: _whatsapp, city: _city, ...rest } = row;
+    ({ data, error } = await sb.from('prospects').upsert(rest).select().single());
+  }
   fail(error);
   return prospectFromRow(data as ProspectRow);
 }
@@ -827,15 +866,54 @@ export async function updateProspect(prospectId: string, patch: Partial<Prospect
   const row: Record<string, unknown> = {};
   if (patch.businessName !== undefined) row.business_name = patch.businessName;
   if (patch.email !== undefined) row.email = patch.email;
+  if (patch.whatsapp !== undefined) row.whatsapp = patch.whatsapp?.trim() || null;
+  if (patch.city !== undefined) row.city = patch.city?.trim() || null;
   if (patch.industry !== undefined) row.industry = patch.industry;
   if (patch.testAgentId !== undefined) row.test_agent_id = patch.testAgentId || null;
   if (patch.status !== undefined) row.status = patch.status;
   if (Object.keys(row).length === 0) return;
-  const { error } = await sb.from('prospects').update(row).eq('id', prospectId);
+  let { error } = await sb.from('prospects').update(row).eq('id', prospectId);
+  if (error && ('whatsapp' in row || 'city' in row) && isMissingColumnError(error, ['whatsapp', 'city'])) {
+    const { whatsapp: _whatsapp, city: _city, ...rest } = row;
+    if (Object.keys(rest).length > 0) {
+      ({ error } = await sb.from('prospects').update(rest).eq('id', prospectId));
+    } else {
+      error = null;
+    }
+  }
   fail(error);
 }
 
 // ---------- Leads ----------
+
+export async function updateLeadStatus(
+  leadId: string,
+  status: NonNullable<Lead['status']>,
+): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('leads').update({ status }).eq('id', leadId);
+  if (error && isMissingColumnError(error, ['status'])) {
+    throw new Error('Lead status needs delta20_security.sql run first — the status was not saved.');
+  }
+  fail(error);
+}
+
+export async function createLeadRow(lead: Lead): Promise<void> {
+  const sb = requireSupabase();
+  const sellerId = await getSellerId();
+  const { error } = await sb.from('leads').insert({
+    id: lead.id,
+    seller_id: sellerId,
+    client_id: lead.clientId,
+    agent_id: lead.agentId ?? null,
+    name: lead.name,
+    phone: lead.phone,
+    note: lead.note || null,
+    source: 'manual',
+    collected_data: lead.collectedData ?? {},
+  });
+  fail(error);
+}
 
 export async function listLeads(): Promise<Lead[]> {
   const sb = requireSupabase();
@@ -853,6 +931,11 @@ export async function listLeads(): Promise<Lead[]> {
       id: r.id,
       clientId: r.client_id,
       agentId: r.agent_id ?? undefined,
+      status: (['new', 'contacted', 'booked', 'closed', 'lost'].includes(
+        (r as LeadRow & { status?: string }).status ?? '',
+      )
+        ? (r as LeadRow & { status?: string }).status
+        : 'new') as Lead['status'],
       name: r.name,
       phone: r.phone,
       note: r.note ?? '',
@@ -892,6 +975,7 @@ function callFromRow(r: CallRow): DemoCall {
   return {
     id: r.id,
     clientId: r.client_id,
+    agentId: r.agent_id ?? undefined,
     caller: r.caller_number ?? '—',
     summary: r.summary ?? '',
     durationSec: r.duration_sec ?? 0,
@@ -920,20 +1004,24 @@ export async function listCalls(): Promise<DemoCall[]> {
 // DELTA #16, so before that delta runs this simply finds no rows —
 // and any read failure returns {} instead of crashing the whole
 // workspace load (the error is logged, never hidden as saved data).
-export async function listChatsSafe(): Promise<Record<string, ChatMessage[]>> {
+export async function listChatsSafe(): Promise<{
+  byClient: Record<string, ChatMessage[]>;
+  byAgent: Record<string, ChatMessage[]>;
+}> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
   const { data, error } = await sb
     .from('chats')
-    .select('client_id, messages, created_at')
+    .select('client_id, agent_id, messages, created_at')
     .eq('seller_id', sellerId)
     .order('created_at', { ascending: false })
     .limit(MAX_CHAT_SESSIONS_LOADED);
   if (error) {
     console.error('Chat transcripts could not be loaded:', error.message);
-    return {};
+    return { byClient: {}, byAgent: {} };
   }
-  return chatRowsToRecord((data ?? []) as ChatSessionRow[]);
+  const rows = (data ?? []) as ChatSessionRow[];
+  return { byClient: chatRowsToRecord(rows), byAgent: chatRowsToAgentRecord(rows) };
 }
 
 // Persist a finished test call (seller-signed-in path). The transcript and
@@ -1035,33 +1123,49 @@ export async function saveBranding(brand: Brand): Promise<void> {
 
 export async function getPlatformSettings(): Promise<PlatformSettings> {
   const sb = requireSupabase();
-  const { data, error } = await sb.from('platform_settings').select('*').eq('id', 1).single();
-  fail(error);
-  const r = data as {
+  // DELTA #20 narrow public RPC (fee/landing/support only — a seller
+  // session never needs the platform bank details). Pre-delta20
+  // fallback reads the same safe columns from the table.
+  type Row = {
     yearly_fee_pkr: number;
     founding_fee_pkr: number | null;
     founding_label: string;
     phone_price_usd: number | string;
     domain_price_usd: number | string;
-    bank_name: string | null;
-    account_title: string | null;
-    iban: string | null;
-    jazzcash: string | null;
-    easypaisa: string | null;
     support_email: string | null;
+    landing_headline?: string | null;
+    landing_features?: string | null;
+    landing_faq?: string | null;
   };
+  const rpc = await sb.rpc('get_public_platform_settings');
+  let r: Row | null = !rpc.error && rpc.data ? (rpc.data as Row) : null;
+  if (!r) {
+    if (rpc.error && !/function .* does not exist|could not find the function|schema cache/i.test(rpc.error.message)) {
+      fail(rpc.error);
+    }
+    const { data, error } = await sb
+      .from('platform_settings')
+      .select('yearly_fee_pkr, founding_fee_pkr, founding_label, phone_price_usd, domain_price_usd, support_email')
+      .eq('id', 1)
+      .single();
+    fail(error);
+    r = data as Row;
+  }
   return {
     yearlyFeePkr: Number(r.yearly_fee_pkr) || 249,
     foundingFeePkr: r.founding_fee_pkr,
     foundingLabel: r.founding_label || 'Founding seller offer',
     phonePriceUsd: Number.isFinite(Number(r.phone_price_usd)) ? Number(r.phone_price_usd) : 5,
     domainPriceUsd: Number.isFinite(Number(r.domain_price_usd)) ? Number(r.domain_price_usd) : 1,
-    bankName: r.bank_name ?? null,
-    accountTitle: r.account_title ?? null,
-    iban: r.iban ?? null,
-    jazzcash: r.jazzcash ?? null,
-    easypaisa: r.easypaisa ?? null,
+    bankName: null,
+    accountTitle: null,
+    iban: null,
+    jazzcash: null,
+    easypaisa: null,
     supportEmail: r.support_email ?? null,
+    landingHeadline: r.landing_headline ?? null,
+    landingFeatures: r.landing_features ?? null,
+    landingFaq: r.landing_faq ?? null,
   };
 }
 
@@ -1386,7 +1490,7 @@ export async function listClientPaymentLinks(clientId: string): Promise<PaymentL
 // (chat widget or test call). Google Calendar write is Phase 2 — until
 // then the booking lives here and the Calendar tab shows it.
 
-interface BookingRow {
+export interface BookingRow {
   id: string;
   seller_id: string;
   client_id: string;
@@ -1405,7 +1509,7 @@ interface BookingRow {
   created_at: string;
 }
 
-function bookingFromRow(r: BookingRow): Booking {
+export function bookingFromRow(r: BookingRow): Booking {
   const appointmentAt = r.appointment_at && !Number.isNaN(Date.parse(r.appointment_at))
     ? new Date(r.appointment_at).toISOString()
     : null;
@@ -1617,7 +1721,8 @@ export async function loadSellerData(): Promise<{ state: AppState; subscriptions
       prospects,
       payments,
       paymentLinks,
-      chats,
+      chats: chats.byClient,
+      chatsByAgent: chats.byAgent,
       calls,
       leads,
       support,

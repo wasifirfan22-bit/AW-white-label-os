@@ -102,7 +102,7 @@ check('playbook and app-picker copy is honest', () => {
   assert.ok(!d.includes('Offer a 14-day trial'), 'automatic 14-day trial still claimed');
   assert.ok(d.includes('no automatic trial switch in the app yet'));
   assert.ok(!d.includes('bookings land on their calendar'), 'calendar sync still claimed');
-  assert.ok(d.includes('live Google Calendar sync is Phase 2'));
+  assert.ok(d.includes('live Google Calendar sync is Setup pending'));
   const s = read('src/components/AgentStudio.tsx');
   assert.ok(!s.includes('2,000+ apps'), 'app count still claimed');
   assert.ok(s.includes('placeholder="Search planned apps (Calendly, HubSpot, Shopify...)"'));

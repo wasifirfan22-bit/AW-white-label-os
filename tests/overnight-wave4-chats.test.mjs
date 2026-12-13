@@ -186,7 +186,7 @@ check('builder preview never persists: local state handler, no persist import in
 
 check('loadSellerData loads stored chats (no more chats: {})', () => {
   assert.match(data, /listChatsSafe\(\),/);
-  assert.match(data, /paymentLinks,\s+chats,\s+calls,/);
+  assert.match(data, /chats: chats\.byClient,/); assert.match(data, /chatsByAgent: chats\.byAgent,/);
   assert.doesNotMatch(data, /chats: \{\},/);
   assert.match(data, /\.from\('chats'\)/);
   assert.match(data, /\.limit\(MAX_CHAT_SESSIONS_LOADED\)/);

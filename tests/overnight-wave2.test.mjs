@@ -103,7 +103,7 @@ check('Checkout no longer collects a country it cannot save', () => {
 
 check('Checkout submit has a synchronous duplicate-submit latch', () => {
   assert.match(checkout, /const submittingRef = useRef\(false\);/);
-  assert.match(checkout, /if \(!selectedMethod \|\| !receipt \|\| submittingRef\.current\) return;/);
+  assert.match(checkout, /if \(\(!totalZero && \(!selectedMethod \|\| !receipt\)\) \|\| submittingRef\.current\) return;/);
   assert.match(checkout, /submittingRef\.current = true;/);
   // Latch flips before any await, so a second click in the same tick
   // (before the disabled state re-renders) cannot re-enter.
@@ -123,7 +123,7 @@ check('Checkout latch releases only on retryable paths, stays on success', () =>
 });
 
 check('Checkout submit button disabled while submitting', () => {
-  assert.match(checkout, /const step2Valid = Boolean\(selectedMethod\) && Boolean\(receipt\) && !submitting;/);
+  assert.match(checkout, /const step2Valid = \(totalZero \|\| \(Boolean\(selectedMethod\) && Boolean\(receipt\)\)\) && !submitting;/);
   assert.match(checkout, /disabled=\{!step2Valid\} onClick=\{submit\}/);
   assert.match(checkout, /submitting \? 'Submitting…' : 'Submit payment request'/);
 });

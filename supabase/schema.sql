@@ -35,7 +35,7 @@ create table if not exists public.platform_admins (
 -- Single-row settings: landing price yahin se aati hai (owner dashboard edit karta hai).
 create table if not exists public.platform_settings (
   id int primary key default 1 check (id = 1),
-  yearly_fee_pkr int not null default 69900,
+  yearly_fee_pkr int not null default 249,
   founding_fee_pkr int,
   founding_label text not null default 'Founding seller offer',
   phone_price_usd numeric(6,2) not null default 5,
@@ -3072,3 +3072,1433 @@ begin
       ));
   end if;
 end $$;
+
+
+
+-- ===== mirrored from supabase/delta19_phone_billing.sql =====
+-- ============ DELTA #19 — Phone billing: wallet + per-minute usage (2026-12-13) ============
+-- WHERE TO RUN: Supabase dashboard -> project "AW white label hub"
+-- -> SQL Editor -> paste this whole file -> Run. That project only,
+-- after DELTA #10/#12. Do NOT run from the app, and do not run it in
+-- the Barerah or SehatPoint projects. Run this BEFORE redeploying the
+-- telephony-webhook / create-checkout / stripe-webhook functions.
+--
+-- MODEL (reference-style): a seller tops up a USD wallet, buys a phone
+-- number once (monthly rent debited from the wallet), then pays per
+-- billed minute for calls and per SMS. The owner sets base rates
+-- (phone_rates); each seller sets what they charge their own clients
+-- (seller_phone_pricing: explicit client rate or a markup percent).
+--
+-- HONESTY / SECURITY:
+-- * Money moves ONLY through the SECURITY DEFINER RPCs below, called
+--   by the service role (Edge Functions) or the platform admin.
+--   Sellers can READ their own wallet/transactions; they have no
+--   insert/update/delete grant on wallets, wallet_transactions,
+--   phone_numbers or usage_events, so a seller cannot self-credit,
+--   fake a balance, or self-activate a number from the app/API.
+-- * buy_number_record is called server-side ONLY after the provider
+--   confirms a real purchase; it debits the first month's rent in the
+--   same transaction. No provider keys = no purchase = no number row.
+-- * Every money movement carries a unique idempotency_key, so a
+--   replayed webhook can never double-credit or double-charge.
+-- * Balances are USD cents, never negative (CHECK balance_cents >= 0).
+--
+-- IDEMPOTENT: yes — safe to re-run. Create-if-not-exists,
+-- add-column-if-not-exists, drop-policy-if-exists before create,
+-- repeatable grant/revoke, seed rows on-conflict-do-nothing.
+
+-- ---------- 1) Wallets + transactions ----------
+create table if not exists public.wallets (
+  seller_id uuid primary key references public.sellers (id) on delete cascade,
+  balance_cents int not null default 0 check (balance_cents >= 0),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.wallet_transactions (
+  id uuid primary key default gen_random_uuid(),
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  kind text not null check (kind in
+    ('topup', 'number_rent', 'call_charge', 'sms_charge', 'refund', 'adjustment')),
+  amount_cents int not null check (amount_cents <> 0),
+  balance_after_cents int not null check (balance_after_cents >= 0),
+  ref_type text,
+  ref_id text,
+  idempotency_key text not null unique,
+  created_at timestamptz not null default now()
+);
+create index if not exists wallet_transactions_seller_idx
+  on public.wallet_transactions (seller_id, created_at desc);
+
+alter table public.wallets enable row level security;
+alter table public.wallet_transactions enable row level security;
+
+revoke all on public.wallets from anon, authenticated;
+revoke all on public.wallet_transactions from anon, authenticated;
+grant select on public.wallets to authenticated;
+grant select on public.wallet_transactions to authenticated;
+
+drop policy if exists wallets_read_own on public.wallets;
+create policy wallets_read_own on public.wallets
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+drop policy if exists wallet_transactions_read_own on public.wallet_transactions;
+create policy wallet_transactions_read_own on public.wallet_transactions
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+-- ---------- 2) Owner base rates ----------
+-- country_code is the dial code ('+44', '+1', ...); '*' is the default
+-- rate used when no country row matches. per_minute_cents is per billed
+-- minute (per SMS when direction = 'sms'). number_rent_cents is the
+-- monthly rent debited when a number is bought / renewed.
+create table if not exists public.phone_rates (
+  id uuid primary key default gen_random_uuid(),
+  country_code text not null check (country_code = '*' or country_code ~ '^\+[1-9][0-9]{0,4}$'),
+  direction text not null check (direction in ('inbound', 'outbound', 'sms')),
+  per_minute_cents int not null check (per_minute_cents >= 0),
+  number_rent_cents int not null default 500 check (number_rent_cents >= 0),
+  active boolean not null default true,
+  updated_at timestamptz not null default now(),
+  unique (country_code, direction)
+);
+
+alter table public.phone_rates enable row level security;
+revoke all on public.phone_rates from anon, authenticated;
+grant select on public.phone_rates to anon, authenticated;
+grant insert, update, delete on public.phone_rates to authenticated;
+
+-- Active rates are public (landing/dashboard price display); only the
+-- platform admin may write them.
+drop policy if exists phone_rates_read_active on public.phone_rates;
+create policy phone_rates_read_active on public.phone_rates
+  for select to authenticated
+  using (active or public.is_platform_admin());
+-- Separate anon policy: anon has no execute grant on
+-- is_platform_admin(), so it must not appear in the anon policy.
+drop policy if exists phone_rates_read_active_anon on public.phone_rates;
+create policy phone_rates_read_active_anon on public.phone_rates
+  for select to anon
+  using (active);
+
+drop policy if exists phone_rates_admin_insert on public.phone_rates;
+create policy phone_rates_admin_insert on public.phone_rates
+  for insert to authenticated
+  with check (public.is_platform_admin());
+
+drop policy if exists phone_rates_admin_update on public.phone_rates;
+create policy phone_rates_admin_update on public.phone_rates
+  for update to authenticated
+  using (public.is_platform_admin())
+  with check (public.is_platform_admin());
+
+drop policy if exists phone_rates_admin_delete on public.phone_rates;
+create policy phone_rates_admin_delete on public.phone_rates
+  for delete to authenticated
+  using (public.is_platform_admin());
+
+-- Seed defaults (owner edits these in Owner Dashboard -> Settings).
+-- Rent $5.00/month matches platform_settings.phone_price_usd seed.
+insert into public.phone_rates (country_code, direction, per_minute_cents, number_rent_cents)
+values
+  ('*', 'inbound', 3, 500),
+  ('*', 'outbound', 5, 500),
+  ('*', 'sms', 2, 500)
+on conflict (country_code, direction) do nothing;
+
+-- ---------- 3) Seller client pricing (markup) ----------
+create table if not exists public.seller_phone_pricing (
+  seller_id uuid primary key references public.sellers (id) on delete cascade,
+  client_per_minute_cents int check (client_per_minute_cents is null or client_per_minute_cents >= 0),
+  client_number_rent_cents int check (client_number_rent_cents is null or client_number_rent_cents >= 0),
+  markup_percent int check (markup_percent is null or markup_percent between 0 and 1000),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.seller_phone_pricing enable row level security;
+revoke all on public.seller_phone_pricing from anon, authenticated;
+grant select, insert, update on public.seller_phone_pricing to authenticated;
+
+drop policy if exists seller_phone_pricing_own on public.seller_phone_pricing;
+create policy seller_phone_pricing_own on public.seller_phone_pricing
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+drop policy if exists seller_phone_pricing_insert_own on public.seller_phone_pricing;
+create policy seller_phone_pricing_insert_own on public.seller_phone_pricing
+  for insert to authenticated
+  with check (seller_id = public.my_seller_id());
+
+drop policy if exists seller_phone_pricing_update_own on public.seller_phone_pricing;
+create policy seller_phone_pricing_update_own on public.seller_phone_pricing
+  for update to authenticated
+  using (seller_id = public.my_seller_id())
+  with check (seller_id = public.my_seller_id());
+
+-- ---------- 4) Top-up requests (fixed denominations, server-validated) ----------
+-- A seller creates a pending request for one fixed denomination; the
+-- amount is never caller-trusted beyond this CHECK. Card payment goes
+-- through create-checkout (amount re-derived from this row server-side)
+-- and stripe-webhook credits the wallet; manual payment is credited by
+-- the owner after verification. Sellers cannot update a request.
+create table if not exists public.topup_requests (
+  id uuid primary key default gen_random_uuid(),
+  seller_id uuid not null references public.sellers (id) on delete cascade,
+  amount_cents int not null check (amount_cents in (1000, 2500, 5000, 10000)),
+  method text not null default 'card' check (method in ('card', 'manual')),
+  status text not null default 'pending' check (status in ('pending', 'paid', 'cancelled')),
+  created_at timestamptz not null default now(),
+  paid_at timestamptz
+);
+create index if not exists topup_requests_seller_idx
+  on public.topup_requests (seller_id, created_at desc);
+
+alter table public.topup_requests enable row level security;
+revoke all on public.topup_requests from anon, authenticated;
+grant select, insert on public.topup_requests to authenticated;
+
+drop policy if exists topup_requests_read_own on public.topup_requests;
+create policy topup_requests_read_own on public.topup_requests
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+drop policy if exists topup_requests_insert_own on public.topup_requests;
+create policy topup_requests_insert_own on public.topup_requests
+  for insert to authenticated
+  with check (seller_id = public.my_seller_id() and status = 'pending' and paid_at is null);
+
+-- ---------- 5) phone_numbers + usage_events extensions ----------
+alter table public.phone_numbers add column if not exists provider_sid text;
+alter table public.phone_numbers add column if not exists country_code text;
+alter table public.phone_numbers add column if not exists monthly_rent_cents int
+  check (monthly_rent_cents is null or monthly_rent_cents >= 0);
+alter table public.phone_numbers add column if not exists client_rent_cents int
+  check (client_rent_cents is null or client_rent_cents >= 0);
+alter table public.phone_numbers add column if not exists next_renewal_at timestamptz;
+alter table public.phone_numbers add column if not exists billing_status text
+  not null default 'setup_pending'
+  check (billing_status in ('setup_pending', 'active', 'past_due', 'released'));
+
+alter table public.usage_events add column if not exists call_id uuid
+  references public.calls (id) on delete set null;
+alter table public.usage_events add column if not exists minutes_billed int
+  check (minutes_billed is null or minutes_billed >= 0);
+alter table public.usage_events add column if not exists rate_cents int
+  check (rate_cents is null or rate_cents >= 0);
+alter table public.usage_events add column if not exists cost_cents int
+  check (cost_cents is null or cost_cents >= 0);
+alter table public.usage_events add column if not exists charge_cents int
+  check (charge_cents is null or charge_cents >= 0);
+-- One usage row per call: charge_call_usage is idempotent per call.
+create unique index if not exists usage_events_call_id_uidx
+  on public.usage_events (call_id) where call_id is not null;
+
+-- Sellers/clients may READ numbers and usage, never write them: a
+-- number becomes active only via buy_number_record (service role,
+-- after a confirmed provider purchase) and usage only via the charge
+-- RPCs. This replaces the old FOR ALL seller policies.
+revoke all on public.phone_numbers from anon, authenticated;
+grant select on public.phone_numbers to authenticated;
+drop policy if exists numbers_seller on public.phone_numbers;
+drop policy if exists numbers_read_own on public.phone_numbers;
+create policy numbers_read_own on public.phone_numbers
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+
+revoke all on public.usage_events from anon, authenticated;
+grant select on public.usage_events to authenticated;
+drop policy if exists usage_seller on public.usage_events;
+drop policy if exists usage_read_own on public.usage_events;
+create policy usage_read_own on public.usage_events
+  for select to authenticated
+  using (seller_id = public.my_seller_id() or public.is_platform_admin());
+-- usage_client_read (client reads own usage) is kept from earlier deltas;
+-- recreate it here so this file is self-contained.
+drop policy if exists usage_client_read on public.usage_events;
+create policy usage_client_read on public.usage_events
+  for select to authenticated
+  using (client_id = public.my_client_id());
+
+-- ---------- 6) Money RPCs (service role / platform admin only) ----------
+-- True only for the service role (Edge Functions), the platform admin,
+-- or the SQL editor (session_user postgres). A signed-in seller calling
+-- these RPCs directly gets 'not_authorized' — no self-credit, ever.
+create or replace function public._phone_billing_authorized()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(auth.role() = 'service_role', false)
+      or public.is_platform_admin()
+      or session_user in ('postgres', 'service_role', 'supabase_admin');
+$$;
+revoke execute on function public._phone_billing_authorized() from public, anon, authenticated;
+
+-- Internal atomic wallet movement: row-locks the wallet, applies the
+-- signed amount, writes the ledger row. Idempotency: an existing key
+-- returns the original transaction unchanged. Raises
+-- 'insufficient_balance' when a debit exceeds the balance.
+create or replace function public._wallet_apply(
+  p_seller_id uuid,
+  p_amount_cents int,
+  p_kind text,
+  p_ref_type text,
+  p_ref_id text,
+  p_idempotency_key text
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_existing public.wallet_transactions%rowtype;
+  v_balance int;
+  v_txn_id uuid;
+begin
+  if p_amount_cents = 0 then
+    raise exception 'amount_must_not_be_zero';
+  end if;
+  if p_idempotency_key is null or btrim(p_idempotency_key) = '' then
+    raise exception 'idempotency_key_required';
+  end if;
+
+  select * into v_existing from public.wallet_transactions
+   where idempotency_key = p_idempotency_key;
+  if found then
+    return jsonb_build_object(
+      'status', 'already_applied',
+      'transaction_id', v_existing.id,
+      'balance_cents', v_existing.balance_after_cents);
+  end if;
+
+  insert into public.wallets (seller_id) values (p_seller_id)
+  on conflict (seller_id) do nothing;
+
+  select balance_cents into v_balance from public.wallets
+   where seller_id = p_seller_id for update;
+
+  if v_balance + p_amount_cents < 0 then
+    raise exception 'insufficient_balance';
+  end if;
+
+  update public.wallets
+     set balance_cents = v_balance + p_amount_cents, updated_at = now()
+   where seller_id = p_seller_id;
+
+  insert into public.wallet_transactions
+    (seller_id, kind, amount_cents, balance_after_cents, ref_type, ref_id, idempotency_key)
+  values
+    (p_seller_id, p_kind, p_amount_cents, v_balance + p_amount_cents,
+     p_ref_type, p_ref_id, p_idempotency_key)
+  returning id into v_txn_id;
+
+  return jsonb_build_object(
+    'status', 'applied',
+    'transaction_id', v_txn_id,
+    'balance_cents', v_balance + p_amount_cents);
+end;
+$$;
+revoke execute on function public._wallet_apply(uuid, int, text, text, text, text)
+  from public, anon, authenticated;
+
+-- Credit a wallet (paid top-up / refund / owner adjustment).
+create or replace function public.wallet_topup_credit(
+  p_seller_id uuid,
+  p_amount_cents int,
+  p_ref_type text default 'topup_request',
+  p_ref_id text default null,
+  p_idempotency_key text default null,
+  p_kind text default 'topup'
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public._phone_billing_authorized() then
+    raise exception 'not_authorized';
+  end if;
+  if p_amount_cents is null or p_amount_cents <= 0 then
+    raise exception 'amount_must_be_positive';
+  end if;
+  if p_kind not in ('topup', 'refund', 'adjustment') then
+    raise exception 'invalid_credit_kind';
+  end if;
+  return public._wallet_apply(
+    p_seller_id, p_amount_cents, p_kind, p_ref_type, p_ref_id,
+    coalesce(nullif(btrim(p_idempotency_key), ''),
+             'credit:' || p_seller_id::text || ':' || coalesce(p_ref_id, gen_random_uuid()::text)));
+end;
+$$;
+revoke execute on function public.wallet_topup_credit(uuid, int, text, text, text, text)
+  from public, anon;
+grant execute on function public.wallet_topup_credit(uuid, int, text, text, text, text)
+  to authenticated;
+
+-- Debit a wallet (number rent / call / SMS). Raises
+-- 'insufficient_balance' instead of ever going negative.
+create or replace function public.wallet_debit(
+  p_seller_id uuid,
+  p_amount_cents int,
+  p_kind text,
+  p_ref_type text default null,
+  p_ref_id text default null,
+  p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public._phone_billing_authorized() then
+    raise exception 'not_authorized';
+  end if;
+  if p_amount_cents is null or p_amount_cents <= 0 then
+    raise exception 'amount_must_be_positive';
+  end if;
+  if p_kind not in ('number_rent', 'call_charge', 'sms_charge', 'adjustment') then
+    raise exception 'invalid_debit_kind';
+  end if;
+  return public._wallet_apply(
+    p_seller_id, -p_amount_cents, p_kind, p_ref_type, p_ref_id,
+    coalesce(nullif(btrim(p_idempotency_key), ''),
+             'debit:' || p_seller_id::text || ':' || coalesce(p_ref_id, gen_random_uuid()::text)));
+end;
+$$;
+revoke execute on function public.wallet_debit(uuid, int, text, text, text, text)
+  from public, anon;
+grant execute on function public.wallet_debit(uuid, int, text, text, text, text)
+  to authenticated;
+
+-- Rate lookup: longest matching dial-code prefix wins, then '*'.
+create or replace function public._phone_rate_for(p_number text, p_direction text)
+returns public.phone_rates
+language sql stable security definer set search_path = public
+as $$
+  select r.* from public.phone_rates r
+   where r.active and r.direction = p_direction
+     and (r.country_code = '*' or p_number like r.country_code || '%')
+   order by (r.country_code = '*') asc, length(r.country_code) desc
+   limit 1;
+$$;
+revoke execute on function public._phone_rate_for(text, text) from public, anon, authenticated;
+
+-- Charge one finished call: ceil minutes x owner base rate debited
+-- from the seller wallet; the client charge (seller pricing/markup)
+-- is recorded on the usage row. Idempotent per call_id — a replayed
+-- status callback returns the original charge. If the wallet cannot
+-- cover the full cost (balance hit $0 mid-call), whatever balance
+-- remains is debited and the shortfall is reported honestly in the
+-- return value; the usage row always records the full cost.
+create or replace function public.charge_call_usage(
+  p_call_id uuid,
+  p_direction text default 'inbound'
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_call public.calls%rowtype;
+  v_existing public.usage_events%rowtype;
+  v_rate public.phone_rates%rowtype;
+  v_pricing public.seller_phone_pricing%rowtype;
+  v_number text;
+  v_minutes int;
+  v_cost int;
+  v_client_rate int;
+  v_charge int;
+  v_balance int;
+  v_debited int := 0;
+  v_status text := 'charged';
+begin
+  if not public._phone_billing_authorized() then
+    raise exception 'not_authorized';
+  end if;
+  if p_direction not in ('inbound', 'outbound') then
+    raise exception 'invalid_direction';
+  end if;
+
+  select * into v_existing from public.usage_events where call_id = p_call_id;
+  if found then
+    return jsonb_build_object(
+      'status', 'already_charged', 'usage_id', v_existing.id,
+      'minutes_billed', v_existing.minutes_billed,
+      'cost_cents', v_existing.cost_cents,
+      'charge_cents', v_existing.charge_cents);
+  end if;
+
+  select * into v_call from public.calls where id = p_call_id;
+  if not found then
+    raise exception 'call_not_found';
+  end if;
+
+  v_minutes := ceil(greatest(coalesce(v_call.duration_sec, 0), 0) / 60.0)::int;
+
+  -- The dialled number decides the country rate; fall back to the
+  -- agent's assigned number, then the '*' default rate.
+  select e164 into v_number from public.phone_numbers
+   where agent_id = v_call.agent_id and status = 'active'
+   order by created_at limit 1;
+  v_rate := public._phone_rate_for(coalesce(v_number, ''), p_direction);
+  if v_rate.id is null then
+    raise exception 'no_active_rate';
+  end if;
+
+  select * into v_pricing from public.seller_phone_pricing
+   where seller_id = v_call.seller_id;
+  v_client_rate := coalesce(
+    v_pricing.client_per_minute_cents,
+    case when v_pricing.markup_percent is not null and v_pricing.markup_percent > 0
+         then round(v_rate.per_minute_cents * (1 + v_pricing.markup_percent / 100.0))::int
+         else v_rate.per_minute_cents end);
+
+  v_cost := v_minutes * v_rate.per_minute_cents;
+  v_charge := v_minutes * v_client_rate;
+
+  insert into public.usage_events
+    (seller_id, client_id, agent_id, kind, quantity, call_id,
+     minutes_billed, rate_cents, cost_cents, charge_cents)
+  values
+    (v_call.seller_id, v_call.client_id, v_call.agent_id, 'call_minute',
+     v_minutes, p_call_id, v_minutes, v_rate.per_minute_cents, v_cost, v_charge)
+  on conflict (call_id) where call_id is not null do nothing
+  returning * into v_existing;
+  if v_existing.id is null then
+    select * into v_existing from public.usage_events where call_id = p_call_id;
+    return jsonb_build_object(
+      'status', 'already_charged', 'usage_id', v_existing.id,
+      'minutes_billed', v_existing.minutes_billed,
+      'cost_cents', v_existing.cost_cents,
+      'charge_cents', v_existing.charge_cents);
+  end if;
+
+  if v_cost > 0 then
+    insert into public.wallets (seller_id) values (v_call.seller_id)
+    on conflict (seller_id) do nothing;
+    select balance_cents into v_balance from public.wallets
+     where seller_id = v_call.seller_id for update;
+    v_debited := least(v_balance, v_cost);
+    if v_debited > 0 then
+      perform public._wallet_apply(
+        v_call.seller_id, -v_debited, 'call_charge', 'call', p_call_id::text,
+        'call_charge:' || p_call_id::text);
+    end if;
+    if v_debited < v_cost then
+      v_status := 'partial_insufficient_balance';
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'status', v_status, 'usage_id', v_existing.id,
+    'minutes_billed', v_minutes, 'rate_cents', v_rate.per_minute_cents,
+    'cost_cents', v_cost, 'charge_cents', v_charge,
+    'debited_cents', v_debited,
+    'shortfall_cents', v_cost - v_debited);
+end;
+$$;
+revoke execute on function public.charge_call_usage(uuid, text) from public, anon;
+grant execute on function public.charge_call_usage(uuid, text) to authenticated;
+
+-- Record a number the provider has CONFIRMED purchased (server-side
+-- only — the Edge Function buys from the provider first, then calls
+-- this). Debits the first month's rent atomically; raises
+-- 'insufficient_balance' and records nothing when the wallet cannot
+-- cover the rent, so an active number always means rent was paid.
+-- Idempotent per e164: replaying returns the existing number.
+create or replace function public.buy_number_record(
+  p_seller_id uuid,
+  p_client_id uuid,
+  p_agent_id uuid,
+  p_e164 text,
+  p_provider text,
+  p_provider_sid text,
+  p_country_code text default null
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_existing public.phone_numbers%rowtype;
+  v_rate public.phone_rates%rowtype;
+  v_pricing public.seller_phone_pricing%rowtype;
+  v_client_rent int;
+  v_id uuid;
+begin
+  if not public._phone_billing_authorized() then
+    raise exception 'not_authorized';
+  end if;
+  if p_e164 is null or p_e164 !~ '^\+[1-9][0-9]{6,14}$' then
+    raise exception 'invalid_e164';
+  end if;
+  if p_provider_sid is null or btrim(p_provider_sid) = '' then
+    -- No provider confirmation, no number. Never invent one.
+    raise exception 'provider_confirmation_required';
+  end if;
+
+  select * into v_existing from public.phone_numbers where e164 = p_e164;
+  if found then
+    if v_existing.seller_id <> p_seller_id then
+      raise exception 'number_owned_by_another_seller';
+    end if;
+    return jsonb_build_object(
+      'status', 'already_recorded', 'phone_number_id', v_existing.id,
+      'e164', v_existing.e164, 'billing_status', v_existing.billing_status);
+  end if;
+
+  v_rate := public._phone_rate_for(p_e164, 'inbound');
+  if v_rate.id is null then
+    raise exception 'no_active_rate';
+  end if;
+
+  select * into v_pricing from public.seller_phone_pricing
+   where seller_id = p_seller_id;
+  v_client_rent := coalesce(
+    v_pricing.client_number_rent_cents,
+    case when v_pricing.markup_percent is not null and v_pricing.markup_percent > 0
+         then round(v_rate.number_rent_cents * (1 + v_pricing.markup_percent / 100.0))::int
+         else v_rate.number_rent_cents end);
+
+  -- Rent first: insufficient balance aborts the whole transaction.
+  if v_rate.number_rent_cents > 0 then
+    perform public._wallet_apply(
+      p_seller_id, -v_rate.number_rent_cents, 'number_rent',
+      'phone_number', p_e164, 'number_rent:' || p_e164 || ':' ||
+        to_char(now(), 'YYYY-MM'));
+  end if;
+
+  insert into public.phone_numbers
+    (seller_id, client_id, agent_id, e164, provider, provider_sid,
+     country_code, monthly_rent_cents, client_rent_cents,
+     next_renewal_at, status, billing_status)
+  values
+    (p_seller_id, p_client_id, p_agent_id, p_e164, p_provider,
+     p_provider_sid, coalesce(p_country_code, v_rate.country_code),
+     v_rate.number_rent_cents, v_client_rent,
+     now() + interval '1 month', 'active', 'active')
+  returning id into v_id;
+
+  return jsonb_build_object(
+    'status', 'purchased', 'phone_number_id', v_id, 'e164', p_e164,
+    'monthly_rent_cents', v_rate.number_rent_cents,
+    'client_rent_cents', v_client_rent,
+    'next_renewal_at', (now() + interval '1 month'));
+end;
+$$;
+revoke execute on function public.buy_number_record(uuid, uuid, uuid, text, text, text, text)
+  from public, anon;
+grant execute on function public.buy_number_record(uuid, uuid, uuid, text, text, text, text)
+  to authenticated;
+
+-- Service role executes the RPCs from Edge Functions.
+grant execute on function
+  public.wallet_topup_credit(uuid, int, text, text, text, text),
+  public.wallet_debit(uuid, int, text, text, text, text),
+  public.charge_call_usage(uuid, text),
+  public.buy_number_record(uuid, uuid, uuid, text, text, text, text)
+to service_role;
+
+-- ===== mirrored from supabase/delta20_security.sql =====
+-- ============ DELTA #20 — security wave (2026-12-13) ============
+-- WHERE TO RUN: Supabase dashboard -> project "AW white label hub"
+-- -> SQL Editor -> paste this whole file -> Run. Run it in that project
+-- only, AFTER delta19_phone_billing.sql. Do NOT run from the app, and
+-- do not run it in any other project.
+--
+-- WHAT IT DOES:
+--   1. register_client: the contact email must match the signed-in
+--      user's JWT email (anon can no longer register a client row for
+--      someone else's email). Grant narrowed to authenticated.
+--   2. claim_seller_profile / claim_client_profile claim exactly ONE
+--      row (oldest match), backed by unique partial indexes on the
+--      claimable email sets (index creation is skipped with a NOTICE
+--      if legacy duplicates exist — the single-row claim still holds).
+--   3. Anon enumeration closed: the anon SELECT policies/grants on
+--      agents / agent_knowledge / knowledge_sources are replaced by
+--      get_public_agent(agent_id), which returns only the fields the
+--      public test/embed/chat surfaces need for THAT agent (never
+--      system_prompt, never widget extras with transfer/SMS/integration
+--      data), and only when the agent is active and the seller live.
+--      A draft/paused/expired agent returns just {paused:true}.
+--   4. platform_settings is no longer anon-readable as a table (bank
+--      details + legacy promo columns were enumerable). Public pages
+--      use get_public_platform_settings() (fee/landing/support only);
+--      checkout uses get_checkout_payment_details() (the payment
+--      instructions a buyer is meant to see). Admin keeps full read.
+--   5. Money-table self-promote guards (non-admin seller tokens):
+--      invoices (amount/client/link immutable, paid is terminal),
+--      usage_events (server-written only), phone_numbers (no direct
+--      active/billing/rent writes), payment_links (insert active only,
+--      seller can cancel but never mark paid, amount/token immutable),
+--      subscriptions (client_agent insert needs a paid monthly link as
+--      evidence; no seller update/delete), clients (user_id immutable
+--      and null on seller insert; status never back to pending),
+--      agents.has_llm_key/has_voice_key (derived from seller_secrets,
+--      never seller-asserted). Seller read-own is preserved everywhere.
+--   6. Promo codes gain expires_at / max_uses / used_count, enforced
+--      in validate_promo and atomically at checkout insert; a 100%
+--      promo (amount $0) no longer needs a receipt upload.
+--   7. Knowledge items gain a channel (voice/chat/both); platform
+--      settings gain affiliate_commission_percent + landing editor
+--      fields; yearly fee column default becomes 249 (USD).
+--   8. Owner audit log accepts settings_change.
+--
+-- IDEMPOTENT: safe to re-run. No data is deleted or rewritten.
+-- Deploy order: push the app code first (it falls back to the old
+-- reads while this delta is unrun), then run this file, then redeploy
+-- the Edge Functions (create-checkout, stripe-webhook,
+-- whatsapp-webhook, gemini-proxy, seller-keys, domain-verify,
+-- webhook-deliver, telephony-webhook).
+
+-- ---------- 0) Columns ----------
+alter table public.agent_knowledge
+  add column if not exists channel text not null default 'both'
+  check (channel in ('voice', 'chat', 'both'));
+alter table public.knowledge_sources
+  add column if not exists channel text not null default 'both'
+  check (channel in ('voice', 'chat', 'both'));
+alter table public.promo_codes add column if not exists expires_at timestamptz;
+alter table public.promo_codes add column if not exists max_uses int
+  check (max_uses is null or max_uses > 0);
+alter table public.promo_codes
+  add column if not exists used_count int not null default 0;
+alter table public.platform_settings
+  add column if not exists affiliate_commission_percent int not null default 0
+  check (affiliate_commission_percent between 0 and 100);
+alter table public.platform_settings add column if not exists landing_headline text;
+alter table public.platform_settings add column if not exists landing_features text;
+alter table public.platform_settings add column if not exists landing_faq text;
+alter table public.platform_settings
+  alter column yearly_fee_pkr set default 249;
+alter table public.prospects add column if not exists whatsapp text;
+alter table public.prospects add column if not exists city text;
+alter table public.leads
+  add column if not exists status text not null default 'new'
+  check (status in ('new', 'contacted', 'booked', 'closed', 'lost'));
+
+-- ---------- 1) register_client: email must match the JWT ----------
+create or replace function public.register_client(
+  p_seller_id uuid,
+  p_business_name text,
+  p_business_type text,
+  p_contact_name text,
+  p_contact_email text,
+  p_contact_phone text,
+  p_city text,
+  p_website text
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+  v_jwt_email text;
+begin
+  if auth.uid() is null then
+    raise exception 'Please create your login first, then finish registration.';
+  end if;
+  v_jwt_email := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if v_jwt_email = '' or v_jwt_email <> lower(btrim(coalesce(p_contact_email, ''))) then
+    raise exception 'The contact email must match the email you signed in with.';
+  end if;
+  if not exists (select 1 from public.sellers where id = p_seller_id) then
+    raise exception 'Seller not found.';
+  end if;
+  if not public.seller_is_live(p_seller_id) then
+    raise exception 'This seller is not accepting signups right now.';
+  end if;
+  if p_business_name is null or btrim(p_business_name) = '' then
+    raise exception 'Business name is required.';
+  end if;
+  if exists (
+    select 1 from public.clients
+    where seller_id = p_seller_id and lower(contact_email) = v_jwt_email
+  ) then
+    raise exception 'This business email is already registered with this seller.';
+  end if;
+  insert into public.clients (
+    seller_id, user_id, business_name, business_type, phone, city,
+    monthly_price_pkr, status, contact_name, contact_email, contact_phone,
+    website
+  ) values (
+    p_seller_id,
+    auth.uid(),
+    btrim(p_business_name),
+    case when p_business_type in ('salon', 'clinic', 'restaurant', 'gym', 'other')
+      then p_business_type else 'other' end,
+    coalesce(nullif(btrim(coalesce(p_contact_phone, '')), ''), '—'),
+    nullif(btrim(coalesce(p_city, '')), ''),
+    0,
+    'pending',
+    nullif(btrim(coalesce(p_contact_name, '')), ''),
+    v_jwt_email,
+    nullif(btrim(coalesce(p_contact_phone, '')), ''),
+    nullif(btrim(coalesce(p_website, '')), '')
+  ) returning id into v_id;
+  return v_id;
+end;
+$$;
+revoke execute on function public.register_client(uuid, text, text, text, text, text, text, text)
+  from public, anon;
+grant execute on function public.register_client(uuid, text, text, text, text, text, text, text)
+  to authenticated;
+
+-- ---------- 2) Claim RPCs: exactly one row + unique partial indexes ----------
+create or replace function public.claim_seller_profile()
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_seller_id uuid;
+  v_email text;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select id into v_seller_id from public.sellers
+   where user_id = auth.uid() order by created_at asc limit 1;
+  if v_seller_id is not null then
+    return v_seller_id;
+  end if;
+  v_email := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if v_email = '' then
+    return null;
+  end if;
+  -- Single-row claim: even if legacy duplicates exist, one login can
+  -- never claim two seller rows in one call.
+  update public.sellers
+     set user_id = auth.uid()
+   where id = (
+     select id from public.sellers
+      where lower(email) = v_email and user_id is null
+      order by created_at asc limit 1
+   )
+   returning id into v_seller_id;
+  return v_seller_id;
+end;
+$$;
+revoke execute on function public.claim_seller_profile() from public, anon;
+grant execute on function public.claim_seller_profile() to authenticated;
+
+create or replace function public.claim_client_profile()
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_client_id uuid;
+  v_email text;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select id into v_client_id from public.clients
+   where user_id = auth.uid() order by created_at asc limit 1;
+  if v_client_id is not null then
+    return v_client_id;
+  end if;
+  v_email := lower(coalesce(auth.jwt() ->> 'email', ''));
+  if v_email = '' then
+    return null;
+  end if;
+  update public.clients
+     set user_id = auth.uid()
+   where id = (
+     select id from public.clients
+      where lower(contact_email) = v_email and user_id is null and status = 'active'
+      order by created_at asc limit 1
+   )
+   returning id into v_client_id;
+  return v_client_id;
+end;
+$$;
+revoke execute on function public.claim_client_profile() from public, anon;
+grant execute on function public.claim_client_profile() to authenticated;
+
+-- One claimable row per email. Skipped with a NOTICE (not a failure) if
+-- legacy duplicates already exist; clean them up and re-run.
+do $$
+begin
+  create unique index if not exists sellers_claimable_email_unique
+    on public.sellers (lower(email)) where user_id is null;
+exception when unique_violation then
+  raise notice 'sellers_claimable_email_unique not created: duplicate unclaimed seller emails exist. Remove the extras, then re-run delta20.';
+end;
+$$;
+do $$
+begin
+  create unique index if not exists clients_claimable_email_unique
+    on public.clients (lower(contact_email))
+    where user_id is null and status = 'active' and contact_email is not null;
+exception when unique_violation then
+  raise notice 'clients_claimable_email_unique not created: duplicate claimable client emails exist. Remove the extras, then re-run delta20.';
+end;
+$$;
+
+-- ---------- 3) get_public_agent: narrow public agent bundle ----------
+create or replace function public.get_public_agent(p_agent_id uuid)
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_agent public.agents%rowtype;
+  v_knowledge jsonb;
+  v_sources jsonb;
+begin
+  select * into v_agent from public.agents where id = p_agent_id;
+  if not found then
+    return null;
+  end if;
+  -- Draft/paused agent or suspended/expired seller: existence of a
+  -- paused link only — no agent fields leak.
+  if v_agent.status <> 'active' or not public.seller_is_live(v_agent.seller_id) then
+    return jsonb_build_object('paused', true, 'seller_id', v_agent.seller_id);
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', k.id, 'question', k.question, 'answer', k.answer,
+           'channel', k.channel) order by k.created_at), '[]'::jsonb)
+    into v_knowledge
+    from public.agent_knowledge k where k.agent_id = p_agent_id;
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', s.id, 'kind', s.kind, 'title', s.title,
+           'content', s.content, 'url', s.url, 'enabled', s.enabled,
+           'channel', s.channel) order by s.created_at), '[]'::jsonb)
+    into v_sources
+    from public.knowledge_sources s
+   where s.agent_id = p_agent_id and s.enabled = true;
+  return jsonb_build_object(
+    'paused', false,
+    'seller_id', v_agent.seller_id,
+    'agent', jsonb_build_object(
+      'id', v_agent.id,
+      'seller_id', v_agent.seller_id,
+      'client_id', v_agent.client_id,
+      'name', v_agent.name,
+      'greeting', v_agent.greeting,
+      'voice', v_agent.voice,
+      'active', v_agent.active,
+      'industry', v_agent.industry,
+      'agent_type', v_agent.agent_type,
+      'status', v_agent.status,
+      'voice_goal', v_agent.voice_goal,
+      'chatbot_goal', v_agent.chatbot_goal,
+      'first_message', v_agent.first_message,
+      'personality_default', v_agent.personality_default,
+      'timezone', v_agent.timezone,
+      'language', v_agent.language,
+      'llm_model', v_agent.llm_model,
+      'responsiveness', v_agent.responsiveness,
+      'voice_provider', v_agent.voice_provider,
+      'voice_name', v_agent.voice_name,
+      'data_fields', v_agent.data_fields,
+      -- Widget appearance + bot settings, WITHOUT extras (transfer
+      -- numbers, SMS actions, integration requests stay private).
+      'widget_settings', coalesce(v_agent.widget_settings, '{}'::jsonb) - 'extras',
+      'created_at', v_agent.created_at
+    ),
+    'knowledge', v_knowledge,
+    'sources', v_sources
+  );
+end;
+$$;
+revoke execute on function public.get_public_agent(uuid) from public;
+grant execute on function public.get_public_agent(uuid) to anon, authenticated;
+
+drop policy if exists agents_public_test on public.agents;
+drop policy if exists knowledge_public_test on public.agent_knowledge;
+drop policy if exists sources_public_test on public.knowledge_sources;
+revoke select on public.agents from anon;
+revoke select on public.agent_knowledge from anon;
+revoke select on public.knowledge_sources from anon;
+
+-- ---------- 4) platform_settings: narrow public RPCs ----------
+create or replace function public.get_public_platform_settings()
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'yearly_fee_pkr', yearly_fee_pkr,
+    'founding_fee_pkr', founding_fee_pkr,
+    'founding_label', founding_label,
+    'phone_price_usd', phone_price_usd,
+    'domain_price_usd', domain_price_usd,
+    'support_email', support_email,
+    'landing_headline', landing_headline,
+    'landing_features', landing_features,
+    'landing_faq', landing_faq
+  ) from public.platform_settings where id = 1;
+$$;
+revoke execute on function public.get_public_platform_settings() from public;
+grant execute on function public.get_public_platform_settings() to anon, authenticated;
+
+-- Checkout-only payment instructions (what a buyer is shown at
+-- checkout). Still no legacy promo columns.
+create or replace function public.get_checkout_payment_details()
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'bank_name', bank_name,
+    'account_title', account_title,
+    'iban', iban,
+    'jazzcash', jazzcash,
+    'easypaisa', easypaisa,
+    'support_email', support_email
+  ) from public.platform_settings where id = 1;
+$$;
+revoke execute on function public.get_checkout_payment_details() from public;
+grant execute on function public.get_checkout_payment_details() to anon, authenticated;
+
+drop policy if exists settings_read on public.platform_settings;
+drop policy if exists settings_admin_read on public.platform_settings;
+create policy settings_admin_read on public.platform_settings
+  for select to authenticated
+  using (public.is_platform_admin());
+revoke select on public.platform_settings from anon;
+
+-- ---------- 5) Money-table self-promote guards ----------
+-- Shared bypass (same as delta14): service role / SQL editor /
+-- SECURITY DEFINER RPCs (current_user not anon/authenticated) and the
+-- platform admin are owner paths. Everyone else is guarded.
+
+-- 5a) invoices: seller records their own client payments, but the
+-- amount/client/link can never be rewritten and Paid is terminal.
+create or replace function public.guard_invoice_money()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.amount_pkr is null or new.amount_pkr <= 0 then
+      raise exception 'invoice amount must be positive';
+    end if;
+    -- A Paid invoice tied to a payment link must match that link.
+    if new.link_id is not null and not exists (
+      select 1 from public.payment_links l
+       where l.id = new.link_id and l.seller_id = new.seller_id
+         and l.amount_pkr = new.amount_pkr
+    ) then
+      raise exception 'invoice does not match its payment link';
+    end if;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.status = 'paid' then
+      raise exception 'a paid invoice cannot be deleted';
+    end if;
+    return old;
+  end if;
+  -- UPDATE (includes upsert conflict path)
+  if new.seller_id is distinct from old.seller_id
+     or new.client_id is distinct from old.client_id
+     or new.amount_pkr is distinct from old.amount_pkr
+     or new.link_id is distinct from old.link_id then
+    raise exception 'invoice amount, client and link cannot be changed';
+  end if;
+  if old.status = 'paid' and new.status is distinct from old.status then
+    raise exception 'a paid invoice cannot change status';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists invoices_money_guard on public.invoices;
+create trigger invoices_money_guard
+  before insert or update or delete on public.invoices
+  for each row execute function public.guard_invoice_money();
+
+-- 5b) usage_events: written by the platform only (read-own preserved).
+create or replace function public.guard_usage_events_write()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  raise exception 'usage events are recorded by the platform, not directly';
+end;
+$$;
+drop trigger if exists usage_events_write_guard on public.usage_events;
+create trigger usage_events_write_guard
+  before insert or update or delete on public.usage_events
+  for each row execute function public.guard_usage_events_write();
+
+-- 5c) phone_numbers: a seller cannot directly create/activate a
+-- number or set rent/billing; buy_number_record (definer) and the
+-- service role are the only activation paths. Assigning a pending
+-- number to a client/agent stays allowed.
+create or replace function public.guard_phone_number_money()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'pending';
+    new.billing_status := 'inactive';
+    new.monthly_rent_cents := 0;
+    new.client_rent_cents := 0;
+    new.provider_sid := null;
+    new.next_renewal_at := null;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.status = 'active' then
+      raise exception 'an active phone number cannot be deleted directly';
+    end if;
+    return old;
+  end if;
+  if new.seller_id is distinct from old.seller_id
+     or new.e164 is distinct from old.e164
+     or new.status is distinct from old.status
+     or new.billing_status is distinct from old.billing_status
+     or new.monthly_rent_cents is distinct from old.monthly_rent_cents
+     or new.client_rent_cents is distinct from old.client_rent_cents
+     or new.provider_sid is distinct from old.provider_sid
+     or new.next_renewal_at is distinct from old.next_renewal_at then
+    raise exception 'phone number status and billing are managed by the platform';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists phone_numbers_money_guard on public.phone_numbers;
+create trigger phone_numbers_money_guard
+  before insert or update or delete on public.phone_numbers
+  for each row execute function public.guard_phone_number_money();
+
+-- 5d) payment_links: insert active only; seller may cancel, never
+-- mark paid (confirm RPC / Stripe webhook / admin do that); amount,
+-- token, client immutable; paid/cancelled are terminal for sellers.
+create or replace function public.guard_payment_link_money()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'active';
+    new.reference := null;
+    new.paid_at := null;
+    if new.amount_pkr is null or new.amount_pkr <= 0 then
+      raise exception 'payment link amount must be positive';
+    end if;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.status = 'paid' then
+      raise exception 'a paid payment link cannot be deleted';
+    end if;
+    return old;
+  end if;
+  if new.seller_id is distinct from old.seller_id
+     or new.client_id is distinct from old.client_id
+     or new.amount_pkr is distinct from old.amount_pkr
+     or new.token is distinct from old.token then
+    raise exception 'payment link amount, token and client cannot be changed';
+  end if;
+  if new.status is distinct from old.status then
+    if not (old.status = 'active' and new.status = 'cancelled') then
+      raise exception 'only an active payment link can be cancelled; paid is set by the payment itself';
+    end if;
+    new.paid_at := old.paid_at;
+    new.reference := old.reference;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists payment_links_money_guard on public.payment_links;
+create trigger payment_links_money_guard
+  before insert or update or delete on public.payment_links
+  for each row execute function public.guard_payment_link_money();
+
+-- 5e) subscriptions: seller_platform stays owner-only (delta14);
+-- client_agent insert now needs evidence — a paid payment link for
+-- this seller+client at this amount that reads as the monthly fee
+-- (label says month/monthly, or amount = client monthly price).
+-- Seller update/delete of subscription rows is blocked.
+create or replace function public.guard_subscription_money()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_op <> 'INSERT' then
+    raise exception 'subscription records cannot be changed directly';
+  end if;
+  if new.kind <> 'client_agent' then
+    raise exception 'platform subscriptions are managed by the platform owner';
+  end if;
+  if new.client_id is null or not exists (
+    select 1 from public.clients c
+     where c.id = new.client_id and c.seller_id = new.seller_id
+  ) then
+    raise exception 'subscription client does not belong to this seller';
+  end if;
+  if not exists (
+    select 1
+      from public.payment_links l
+      join public.clients c on c.id = l.client_id
+     where l.seller_id = new.seller_id
+       and l.client_id = new.client_id
+       and l.status = 'paid'
+       and l.amount_pkr = new.amount_pkr
+       and (l.label ~* '\mmonth(ly)?\M'
+            or (c.monthly_price_pkr > 0 and l.amount_pkr = c.monthly_price_pkr))
+  ) then
+    raise exception 'a client subscription needs a paid monthly payment link as evidence';
+  end if;
+  new.status := 'active';
+  return new;
+end;
+$$;
+drop trigger if exists subscriptions_money_guard on public.subscriptions;
+create trigger subscriptions_money_guard
+  before insert or update or delete on public.subscriptions
+  for each row execute function public.guard_subscription_money();
+
+-- 5f) clients: user_id is claim/RPC-set only; seller inserts start
+-- unclaimed; status can be approved/suspended but never sent back to
+-- pending; seller_id immutable.
+create or replace function public.guard_client_identity()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    -- Upsert conflict path: an existing row keeps its user_id/status
+    -- judgement for the UPDATE guard (same pattern as branding).
+    if exists (select 1 from public.clients where id = new.id) then
+      return new;
+    end if;
+    new.user_id := null;
+    if new.status = 'pending' then
+      new.status := 'active';
+    end if;
+    return new;
+  end if;
+  if new.user_id is distinct from old.user_id then
+    raise exception 'client login link is set by the claim flow, not directly';
+  end if;
+  if new.seller_id is distinct from old.seller_id then
+    raise exception 'a client cannot be moved to another seller';
+  end if;
+  if new.status = 'pending' and old.status is distinct from 'pending' then
+    raise exception 'client status cannot go back to pending';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists clients_identity_guard on public.clients;
+create trigger clients_identity_guard
+  before insert or update on public.clients
+  for each row execute function public.guard_client_identity();
+
+-- 5g) agents.has_llm_key / has_voice_key: derived from the encrypted
+-- server-side secret store, never seller-asserted.
+create or replace function public.guard_agent_key_flags()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if public.is_platform_admin() then
+    return new;
+  end if;
+  new.has_llm_key := exists (
+    select 1 from public.seller_secrets s
+     where s.seller_id = new.seller_id and s.llm_key_ciphertext is not null
+  );
+  new.has_voice_key := exists (
+    select 1 from public.seller_secrets s
+     where s.seller_id = new.seller_id and s.voice_key_ciphertext is not null
+  );
+  return new;
+end;
+$$;
+drop trigger if exists agents_key_flags_guard on public.agents;
+create trigger agents_key_flags_guard
+  before insert or update on public.agents
+  for each row execute function public.guard_agent_key_flags();
+
+-- ---------- 6) Promo expiry / max-use + 100% receipt skip ----------
+create or replace function public.validate_promo(p_code text)
+returns int
+language sql stable security definer set search_path = public
+as $$
+  select percent_off from public.promo_codes
+   where upper(code) = upper(trim(p_code)) and active = true
+     and (expires_at is null or expires_at > now())
+     and (max_uses is null or used_count < max_uses)
+   limit 1;
+$$;
+revoke execute on function public.validate_promo(text) from public;
+grant execute on function public.validate_promo(text) to anon, authenticated;
+
+-- Delta15 insert guard, plus: promo expiry/max-use enforced and
+-- used_count incremented atomically; a 100% promo (amount $0) needs
+-- no receipt. Everything else is identical to delta15.
+create or replace function public.guard_payment_request_insert()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_fee int;
+  v_pct int;
+  v_email text;
+  v_promo_id uuid;
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+
+  new.status := 'pending';
+  new.note := null;
+  new.whatsapp_notified_at := null;
+  new.name := trim(coalesce(new.name, ''));
+  v_email := lower(trim(coalesce(new.email, '')));
+  new.email := v_email;
+  new.phone := trim(coalesce(new.phone, ''));
+  if length(new.name) = 0
+     or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+     or length(regexp_replace(new.phone, '\D', '', 'g')) < 10 then
+    raise exception 'Please enter a valid name, email and phone number.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('payment_request:' || v_email));
+  if exists (
+    select 1 from public.payment_requests
+     where lower(email) = v_email and status = 'pending'
+  ) then
+    raise exception 'A payment request for this email is already pending verification. Please wait for approval, or message us on WhatsApp if you need to change it.'
+      using errcode = 'unique_violation';
+  end if;
+
+  if new.referrer_seller_id is not null and not exists (
+    select 1 from public.sellers s
+     where s.id = new.referrer_seller_id
+       and s.status = 'active'
+       and lower(s.email) <> v_email
+  ) then
+    new.referrer_seller_id := null;
+  end if;
+
+  select case
+           when founding_fee_pkr between 1 and 5000 then founding_fee_pkr
+           when yearly_fee_pkr between 1 and 5000 then yearly_fee_pkr
+           else 249
+         end
+    into v_fee
+    from public.platform_settings where id = 1;
+  v_fee := coalesce(v_fee, 249);
+
+  if new.promo_code is not null and trim(new.promo_code) <> '' then
+    select id, percent_off into v_promo_id, v_pct
+      from public.promo_codes
+     where upper(code) = upper(trim(new.promo_code)) and active = true
+       and (expires_at is null or expires_at > now());
+    if v_pct is null then
+      raise exception 'This promo code is not valid.';
+    end if;
+    -- Atomic use-count: the update only lands while a use remains.
+    update public.promo_codes
+       set used_count = used_count + 1
+     where id = v_promo_id
+       and (max_uses is null or used_count < max_uses);
+    if not found then
+      raise exception 'This promo code has reached its usage limit.';
+    end if;
+    new.promo_code := upper(trim(new.promo_code));
+    new.discount_percent := v_pct;
+  else
+    new.promo_code := null;
+    new.discount_percent := null;
+    v_pct := 0;
+  end if;
+  new.amount_pkr := round(v_fee * (100 - coalesce(v_pct, 0)) / 100.0)::int;
+
+  -- Receipt required only when money is actually due. A 100% promo
+  -- ($0) submits with no receipt; any receipt that IS sent must still
+  -- be a real, unused upload.
+  if new.amount_pkr > 0 or nullif(btrim(coalesce(new.receipt_path, '')), '') is not null then
+    if new.receipt_path is null or new.receipt_path not like 'receipts/%' then
+      raise exception 'A payment receipt upload is required.';
+    end if;
+    perform pg_advisory_xact_lock(hashtext('payment_receipt:' || new.receipt_path));
+    if not exists (
+      select 1 from storage.objects o
+       where o.bucket_id = 'payment-proofs' and o.name = new.receipt_path
+    ) then
+      raise exception 'A payment receipt upload is required.';
+    end if;
+    if exists (
+      select 1 from public.payment_requests where receipt_path = new.receipt_path
+    ) then
+      raise exception 'This receipt has already been submitted. Please upload the receipt for this payment.';
+    end if;
+  else
+    new.receipt_path := null;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists payment_requests_insert_guard on public.payment_requests;
+create trigger payment_requests_insert_guard
+  before insert on public.payment_requests
+  for each row execute function public.guard_payment_request_insert();
+
+-- ---------- 7) Owner audit: settings_change ----------
+do $$
+begin
+  if to_regclass('public.owner_audit_log') is not null then
+    alter table public.owner_audit_log
+      drop constraint if exists owner_audit_log_action_check;
+    alter table public.owner_audit_log
+      add constraint owner_audit_log_action_check check (action in (
+        'verify_payment', 'reject_payment', 'seller_added', 'suspend_seller', 'activate_seller',
+        'renew_seller', 'fee_change', 'promo_change', 'promo_create', 'promo_delete',
+        'announcement_create', 'announcement_change', 'settings_change'
+      ));
+  end if;
+end $$;
+
+-- Portal bookings: the client can read their own bookings (read-only).
+drop policy if exists bookings_client_read on public.bookings;
+create policy bookings_client_read on public.bookings
+  for select to authenticated
+  using (client_id = public.my_client_id());

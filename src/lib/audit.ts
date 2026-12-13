@@ -16,7 +16,8 @@ export type AuditAction =
   | 'promo_change'
   | 'promo_delete'
   | 'announcement_create'
-  | 'announcement_change';
+  | 'announcement_change'
+  | 'settings_change';
 
 // Action names match the owner_audit_log CHECK constraint (DELTA #9,
 // extended by DELTA #18 for announcements)
@@ -35,6 +36,7 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   promo_delete: 'Promo code deleted',
   announcement_create: 'Announcement sent to sellers',
   announcement_change: 'Announcement updated',
+  settings_change: 'Platform settings saved',
 };
 
 export interface AuditEntry {

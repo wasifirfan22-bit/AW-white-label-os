@@ -18,7 +18,12 @@
 //        WHATSAPP_PHONE_NUMBER_ID secrets are set — otherwise the message
 //        is recorded and the webhook still answers 200, so Meta does not
 //        retry and nothing pretends a reply was sent.
-//        If WHATSAPP_APP_SECRET is set, X-Hub-Signature-256 is verified.
+//        X-Hub-Signature-256 is ALWAYS verified: without
+//        WHATSAPP_APP_SECRET the answer is 503 not_configured
+//        (fail-closed — an unsigned payload is never processed).
+//        Routing also requires whatsapp_status='connected' and a live
+//        (active, unexpired) seller; anything else is recorded only as
+//        an unrouted event, never answered or attached to a client.
 //
 // Deploy with --no-verify-jwt (Meta sends no Supabase JWT):
 //   supabase functions deploy whatsapp-webhook --no-verify-jwt
@@ -126,16 +131,30 @@ interface BrandingRow {
   seller_id: string;
   brand_name: string;
   whatsapp_number: string | null;
+  whatsapp_status: string | null;
 }
 
 async function findSellerByWhatsAppNumber(db: DbConfig, displayNumber: string): Promise<BrandingRow | null> {
   const { ok, data } = await dbFetch(
     db,
-    'seller_branding?whatsapp_number=not.is.null&select=seller_id,brand_name,whatsapp_number&limit=1000',
+    'seller_branding?whatsapp_number=not.is.null&whatsapp_status=eq.connected&select=seller_id,brand_name,whatsapp_number,whatsapp_status&limit=1000',
   );
   if (!ok || !Array.isArray(data)) return null;
   for (const row of data as BrandingRow[]) {
-    if (row.whatsapp_number && numbersMatch(row.whatsapp_number, displayNumber)) return row;
+    if (row.whatsapp_number && numbersMatch(row.whatsapp_number, displayNumber)) {
+      // Seller must be live: active and not past expiry (mirrors
+      // public.seller_is_live). A suspended/expired seller's number
+      // routes nowhere.
+      const sellerRes = await dbFetch(
+        db,
+        `sellers?id=eq.${encodeURIComponent(row.seller_id)}&select=id,status,expires_at&limit=1`,
+      );
+      const sellerRows = sellerRes.data as Array<{ status?: string; expires_at?: string | null }> | null;
+      const seller = sellerRes.ok && Array.isArray(sellerRows) ? sellerRows[0] : undefined;
+      if (!seller || seller.status !== 'active') return null;
+      if (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now()) return null;
+      return row;
+    }
   }
   return null;
 }
@@ -331,10 +350,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const rawBody = await req.text();
 
-  // Optional but recommended: verify Meta's payload signature when the app
-  // secret is configured.
+  // Fail-closed: Meta's payload signature is always verified. Without
+  // the app secret nothing is processed (503, so Meta retries once the
+  // secret is set instead of the message being silently dropped).
   const appSecret = (Deno.env.get('WHATSAPP_APP_SECRET') ?? '').trim();
-  if (appSecret) {
+  if (!appSecret) return notConfigured('WhatsApp signature verification (WHATSAPP_APP_SECRET)');
+  {
     const header = req.headers.get('X-Hub-Signature-256') ?? '';
     const expected = `sha256=${await hmacSha256Hex(appSecret, rawBody)}`;
     if (!timingSafeEqual(header.trim(), expected)) {

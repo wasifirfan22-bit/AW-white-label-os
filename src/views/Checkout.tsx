@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
 import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
-import { submitPaymentRequest, validatePromo } from '../lib/realData';
+import { loadCheckoutPaymentDetails, submitPaymentRequest, validatePromo } from '../lib/realData';
+import { clearCheckoutDraft, loadCheckoutDraft, saveCheckoutDraft } from '../lib/drafts';
 import { referralFromHash } from '../lib/clientShare';
 
 interface DemoSubmitInput {
@@ -69,8 +70,18 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
-export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
-  const baseFee = effectiveYearlyFee(settings);
+export default function Checkout({ settings: publicSettings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
+  const baseFee = effectiveYearlyFee(publicSettings);
+  // Bank/payment details come from the narrow checkout RPC (delta20),
+  // not public settings — merged over the public copy for this page.
+  const [checkoutDetails, setCheckoutDetails] = useState<Partial<PlatformSettings> | null>(null);
+  useEffect(() => {
+    if (!isRealMode) return;
+    let cancelled = false;
+    loadCheckoutPaymentDetails().then((d) => { if (!cancelled && d) setCheckoutDetails(d); }).catch(() => { /* WhatsApp fallback copy */ });
+    return () => { cancelled = true; };
+  }, []);
+  const settings: PlatformSettings = { ...publicSettings, ...(checkoutDetails ?? {}) };
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
   // Affiliate (Step 7): a referral link (#/checkout?ref=<sellerId>) tags this
   // signup so the referrer is credited on verify. The ref is never shown
@@ -86,13 +97,15 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   }, [settings]);
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [savedDraft] = useState(loadCheckoutDraft);
+  const [name, setName] = useState(savedDraft?.name ?? '');
+  const [email, setEmail] = useState(savedDraft?.email ?? '');
+  const [confirmEmail, setConfirmEmail] = useState(savedDraft?.confirmEmail ?? '');
+  const [phone, setPhone] = useState(savedDraft?.phone ?? '');
   const [consent, setConsent] = useState(false);
-  const [touched, setTouched] = useState({ name: false, email: false, phone: false });
+  const [touched, setTouched] = useState({ name: false, email: false, confirmEmail: false, phone: false });
 
-  const [promoInput, setPromoInput] = useState('');
+  const [promoInput, setPromoInput] = useState(savedDraft?.promoInput ?? '');
   const [appliedPromo, setAppliedPromo] = useState<AppliedPromo | null>(null);
   const [promoError, setPromoError] = useState('');
   const [promoBusy, setPromoBusy] = useState(false);
@@ -114,15 +127,27 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
   const total = appliedPromo ? discountedFee(baseFee, appliedPromo.percentOff) : baseFee;
 
+  // Draft autosave: leaving checkout and returning keeps the form.
+  useEffect(() => {
+    if (step === 3) return;
+    const t = window.setTimeout(() => saveCheckoutDraft({ name, email, confirmEmail, phone, promoInput }), 300);
+    return () => window.clearTimeout(t);
+  }, [name, email, confirmEmail, phone, promoInput, step]);
+
   const nameValid = name.trim().length > 0;
   const emailValid = EMAIL_RE.test(email.trim());
+  const confirmEmailValid = confirmEmail.trim().toLowerCase() === email.trim().toLowerCase() && emailValid;
   const phoneValid = phone.replace(/\D/g, '').length >= 10;
-  const step1Valid = nameValid && emailValid && phoneValid && consent;
-  const step2Valid = Boolean(selectedMethod) && Boolean(receipt) && !submitting;
+  const step1Valid = nameValid && emailValid && confirmEmailValid && phoneValid && consent;
+  const totalZero = total <= 0;
+  const step2Valid = (totalZero || (Boolean(selectedMethod) && Boolean(receipt))) && !submitting;
 
   function demoValidate(code: string): number | null {
     const found = promoCodes.find((p) => p.active && p.code.trim().toUpperCase() === code.trim().toUpperCase());
-    return found ? found.percentOff : null;
+    if (!found) return null;
+    if (found.expiresAt && new Date(found.expiresAt).getTime() < Date.now()) return null;
+    if (found.maxUses != null && (found.usedCount ?? 0) >= found.maxUses) return null;
+    return found.percentOff;
   }
 
   async function liveValidate(code: string): Promise<{ percentOff: number | null; error: string | null }> {
@@ -182,7 +207,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
   }
 
   async function submit() {
-    if (!selectedMethod || !receipt || submittingRef.current) return;
+    if ((!totalZero && (!selectedMethod || !receipt)) || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setSubmitError('');
@@ -226,7 +251,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         promoCode: snapshotPromo ? snapshotPromo.code : null,
         discountPercent: snapshotPromo ? snapshotPromo.percentOff : null,
         amountPkr: snapshotTotal,
-        method: selectedMethod,
+        method: selectedMethod || 'bank',
         file: receipt,
         referrerSellerId,
       });
@@ -250,13 +275,14 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
         promoCode: snapshotPromo ? snapshotPromo.code : null,
         discountPercent: snapshotPromo ? snapshotPromo.percentOff : null,
         amountPkr: snapshotTotal,
-        method: selectedMethod,
-        receiptName: receipt.name,
+        method: selectedMethod || 'bank',
+        receiptName: receipt?.name ?? '',
         referrerSellerId,
       });
     }
     // Success: submittingRef stays latched so this checkout can never
     // create a second payment request.
+    clearCheckoutDraft();
     setStep(3);
   }
 
@@ -360,6 +386,18 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
             <p className="muted small">Use the email you will sign up with — your seller account is claimed with this same email after approval.</p>
 
+            <label className="co-field">Confirm email
+              <input
+                value={confirmEmail}
+                onChange={(e) => setConfirmEmail(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, confirmEmail: true }))}
+                placeholder="you@example.com"
+                type="email"
+                autoComplete="email"
+              />
+            </label>
+            {touched.confirmEmail && !confirmEmailValid && <p className="err">Emails do not match — please check both addresses.</p>}
+
             <label className="co-field">Phone / WhatsApp number
               <input
                 value={phone}
@@ -385,7 +423,7 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             >
               Continue to payment
             </button>
-            {!step1Valid && <p className="muted small">Fill in your name, a valid email and phone number, and tick the box to continue.</p>}
+            {!step1Valid && <p className="muted small">Fill in your name, matching emails and phone number, and tick the box to continue.</p>}
             {helpLine}
           </>
         )}
@@ -395,9 +433,21 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
             <button type="button" className="co-text-btn co-back" onClick={() => setStep(1)}>← Back to Step 1</button>
             <p className="co-step">Step 2 of 2</p>
             <h2 className="co-title">Pay ${total.toLocaleString()}</h2>
-            <p className="muted">Pay in USD using one method below, then upload your receipt. We verify it and activate your seller account. Card (Stripe) and PayPal checkout arrive in Phase 2 — they are not connected yet, so no card payment is taken here.</p>
+            {totalZero ? (
+              <p className="muted">Your promo covers the full fee — nothing to pay and no receipt needed. Submit below and we will verify and activate your seller account.</p>
+            ) : (
+              <p className="muted">Pay in USD using one method below, then upload your receipt. We verify it and activate your seller account. Card (Stripe) and PayPal checkout are Setup pending — they are not connected yet, so no card payment is taken here.</p>
+            )}
 
-            {availableMethods.length === 0 ? (
+            {totalZero ? (
+              <>
+                {submitNotice && <p className="ok">{submitNotice}</p>}
+                {submitError && <p className="err">{submitError}</p>}
+                <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
+                  {submitting ? 'Submitting…' : 'Submit — $0 with promo'}
+                </button>
+              </>
+            ) : availableMethods.length === 0 ? (
               <div className="co-summary">
                 <p><strong>Payment details are not set yet.</strong></p>
                 <p className="muted">Please message us on WhatsApp and we will share payment details with you.</p>
@@ -405,9 +455,9 @@ export default function Checkout({ settings, promoCodes, onSellerSignUp, onHome,
               </div>
             ) : (
               <>
-                <div className="co-methods" aria-label="Coming in Phase 2">
-                  <button type="button" className="co-method" disabled title="Phase 2">Card (Stripe) — Phase 2</button>
-                  <button type="button" className="co-method" disabled title="Phase 2">PayPal — Phase 2</button>
+                <div className="co-methods" aria-label="Setup pending">
+                  <button type="button" className="co-method" disabled title="Setup pending">Card (Stripe) — Setup pending</button>
+                  <button type="button" className="co-method" disabled title="Setup pending">PayPal — Setup pending</button>
                 </div>
                 <div className="co-methods" role="radiogroup" aria-label="Payment method">
                   {availableMethods.map((m) => (

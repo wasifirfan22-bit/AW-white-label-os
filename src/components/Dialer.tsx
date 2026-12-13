@@ -1,6 +1,6 @@
 // Built-in Dialer (Studio header / Agents list).
 // Dials the agent's test call simulation for now — clearly labelled as a
-// test call. Live phone calls arrive with Phase 2 telephony.
+// test call. Live phone calls are Setup pending until telephony provider keys are connected.
 
 import { useState } from 'react';
 
@@ -54,7 +54,7 @@ export default function Dialer({ businessName, defaultNumber, onStartCall, onClo
         </div>
         <p className="muted small">
           This starts the agent&apos;s test-call simulation — not a real phone call. Live calls
-          arrive with Phase 2 telephony, once a real number is connected.
+          are Setup pending until telephony provider keys are connected and a real number is assigned.
         </p>
       </div>
     </div>

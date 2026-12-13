@@ -276,7 +276,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   async function handleCaller(text: string) {
     if (stageRef.current !== 'live') return;
     pushTurn('caller', text);
-    const knowledge = buildKnowledge(agent, sources);
+    const knowledge = buildKnowledge(agent, sources, 'voice');
     const collecting = collectingRef.current;
     if (collecting) {
       const field = collecting.fields[collecting.index];
@@ -386,11 +386,11 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
 
   return (
     <div className="call-screen">
-      <p className="sim-banner">This is a simulation — real phone calls will work once telephony is connected in Phase 2.</p>
+      <p className="sim-banner">This is a simulation — real phone calls will work once telephony provider keys are connected (Setup pending).</p>
       <div className="call-avatar" style={{ background: accent }}>{client.businessName.slice(0, 1)}</div>
       <h2>{client.businessName}</h2>
       <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
-      <p className="muted small">Voice: browser speech — the {agent.voiceProvider} voice runs in Phase 2 with a server-side key, not from this browser.</p>
+      <p className="muted small">Voice: browser speech — the {agent.voiceProvider} voice is Setup pending (server-side voice key), not from this browser.</p>
       {answerSource && <p className="muted small">Last answer: {answerSource}</p>}
       <p className="call-status">
         {stage === 'ringing' && 'Incoming test call…'}

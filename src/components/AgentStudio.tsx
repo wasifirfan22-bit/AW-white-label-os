@@ -9,6 +9,9 @@ import { TIMEZONES } from '../lib/config';
 import { trainingChecklist } from '../lib/brain';
 import { clampCustomWidth, escapeHtmlAttr, savedWebsiteUrl } from '../lib/chatbot';
 import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from '../lib/drafts';
+import { formatKnowledgeItems, parseKnowledgeItems } from '../lib/knowledge';
+import { contactsToCsv, parseContactsCsv } from '../lib/contactsCsv';
+import type { KnowledgeChannel } from '../lib/types';
 
 interface Props {
   agent: Agent;
@@ -17,8 +20,10 @@ interface Props {
   leads: Lead[];
   chats: ChatMessage[];
   calls: DemoCall[];
-  onSave: (a: Agent) => void;
-  onSetStatus: (agentId: string, status: AgentStatus) => void;
+  onSave: (a: Agent) => Promise<boolean> | void;
+  onSetStatus: (agentId: string, status: AgentStatus) => Promise<boolean> | void;
+  onUpdateSource?: (s: KnowledgeSource) => void;
+  onAddContact?: (name: string, phone: string, note: string) => void;
   onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => void;
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
@@ -233,6 +238,15 @@ export default function AgentStudio(p: Props) {
   const [botAdditionalInfo, setBotAdditionalInfo] = useState(() => dv('botAdditionalInfo', a.botAdditionalInfo || ''));
   const [botOfflineMessage, setBotOfflineMessage] = useState(() => dv('botOfflineMessage', a.botOfflineMessage || "We're away right now — leave a message and we'll get back to you."));
   const [botLeadCapture, setBotLeadCapture] = useState(() => dv('botLeadCapture', a.botLeadCapture ?? true));
+  // Modal cancel snapshots: Cancel must actually cancel.
+  const [dataSnapshot, setDataSnapshot] = useState<DataField[] | null>(null);
+  const [botSnapshot, setBotSnapshot] = useState<Record<string, unknown> | null>(null);
+  const [kbEditId, setKbEditId] = useState<string | null>(null);
+  const [kbEditTitle, setKbEditTitle] = useState('');
+  const [kbEditContent, setKbEditContent] = useState('');
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactNote, setContactNote] = useState('');
 
   // Autosave unsaved edits (debounced) so navigation away / reload
   // restores them; Save clears the draft.
@@ -271,6 +285,9 @@ export default function AgentStudio(p: Props) {
   const previewBusinessName = botBusinessName.trim() || businessName;
   const previewAgent: Agent = {
     ...a,
+    // Preview is the seller testing their own draft — never "Away".
+    status: 'active',
+    active: true,
     name,
     firstMessage,
     greeting: firstMessage,
@@ -343,10 +360,11 @@ export default function AgentStudio(p: Props) {
     }
   }
 
-  function save() {
-    clearStudioDraft(a.id);
-    p.onSave({
+  function buildAgent(status: AgentStatus = a.status): Agent {
+    return {
       ...a,
+      status,
+      active: status === 'active',
       name: name.trim() || a.name,
       industry,
       agentType,
@@ -381,11 +399,50 @@ export default function AgentStudio(p: Props) {
       botOfflineMessage,
       botLeadCapture,
       integrationRequest: integrationRequest || undefined,
-    });
+    };
+  }
+
+  function validateForPublish(): string | null {
+    if (!firstMessage.trim()) return 'Add a greeting (first message) before publishing.';
+    const hasKnowledge =
+      parseKnowledgeItems(knowledge).length > 0 ||
+      mySources.some((src) => src.enabled && src.content.trim());
+    if (!hasKnowledge) {
+      return 'Add business knowledge (Knowledge Base) before publishing — the agent must not answer from nothing.';
+    }
+    return null;
+  }
+
+  async function save(): Promise<boolean> {
+    const result = await p.onSave(buildAgent());
+    if (result === false) {
+      // Draft kept: the save did not confirm, so nothing is lost.
+      setMsg('Save did not confirm — your draft is kept here. Check the error above and save again.');
+      return false;
+    }
+    clearStudioDraft(a.id);
     if (p.onUpdateClient && p.client && (botBusinessName !== p.client.businessName || botWebsite !== (p.client.website || ''))) {
       p.onUpdateClient(p.client.id, { businessName: botBusinessName, website: botWebsite || undefined });
     }
     setMsg(p.realMode ? 'Studio settings saved to your account.' : 'Studio settings saved. These settings will remain after you reload the page.');
+    return true;
+  }
+
+  async function publish() {
+    const problem = validateForPublish();
+    if (problem) { setMsg(problem); return; }
+    // Save first (with the published status), publish only after the
+    // save confirms — never publish stale/unsaved edits.
+    const saved = await p.onSave(buildAgent('active'));
+    if (saved === false) {
+      setMsg('Publish stopped: the save did not confirm, so the agent was not published. Your draft is kept.');
+      return;
+    }
+    clearStudioDraft(a.id);
+    const statusResult = await p.onSetStatus(a.id, 'active');
+    setMsg(statusResult === false
+      ? 'Settings saved, but publishing did not confirm — try Publish again.'
+      : 'Agent published (Active).');
   }
 
   function regenPrompt() {
@@ -403,7 +460,7 @@ export default function AgentStudio(p: Props) {
 
   function previewVoice(vName: string) {
     if (!('speechSynthesis' in window)) {
-      setMsg('Voice preview is not available in this browser. Select a voice and save it; the actual provider voice will be available in Phase 2.');
+      setMsg('Voice preview is not available in this browser. Select a voice and save it; the actual provider voice is Setup pending (voice provider key).');
       return;
     }
     window.speechSynthesis.cancel();
@@ -411,7 +468,7 @@ export default function AgentStudio(p: Props) {
     const match = window.speechSynthesis.getVoices().find((v) => v.name.toLowerCase().includes(vName.toLowerCase()));
     if (match) u.voice = match;
     window.speechSynthesis.speak(u);
-    setMsg(`Previewing "${vName}" using your browser voice. The actual ${voiceProvider} voice will run in Phase 2 using the seller API key.`);
+    setMsg(`Previewing "${vName}" using your browser voice. The actual ${voiceProvider} voice is Setup pending (seller voice key, server-side).`);
   }
 
   function talkToAgent() {
@@ -516,8 +573,12 @@ export default function AgentStudio(p: Props) {
           <div className="studio-top-right">
             <button className="btn" onClick={openDialer}>Dialer</button>
             {p.onOpenAdvanced && <button className="btn" onClick={p.onOpenAdvanced}>Advanced</button>}
-            <button className="btn" onClick={() => doCopy('Test link', testLinkFor(a.id))}>Test Link</button>
-            <button className="btn primary" disabled={a.status === 'active'} onClick={() => { p.onSetStatus(a.id, 'active'); setMsg('Agent published (Active).'); }}>{a.status === 'active' ? 'Published' : 'Publish'}</button>
+            <button className="btn" onClick={() => void doCopy('Test link', testLinkFor(a.id)).then(() => {
+              if (a.status !== 'active') {
+                setCopied(`Test link copied. Note: this agent is ${a.status} — the link shows a paused card until you Publish it.`);
+              }
+            })}>Test Link</button>
+            <button className="btn primary" disabled={a.status === 'active'} onClick={() => void publish()}>{a.status === 'active' ? 'Published' : 'Publish'}</button>
             {a.status === 'active' && <button className="btn" onClick={() => { p.onSetStatus(a.id, 'paused'); setMsg('Agent paused.'); }}>Pause</button>}
             {a.status === 'paused' && <button className="btn" onClick={() => { p.onSetStatus(a.id, 'draft'); setMsg('Agent moved back to Draft.'); }}>Move to Draft</button>}
           </div>
@@ -591,7 +652,7 @@ export default function AgentStudio(p: Props) {
               <div className="form-grid">
                 <div>
                   <label className="block">Data — what the agent collects during the call</label>
-                  <button className="btn" onClick={() => setShowDataModal(true)}>Data</button>
+                  <button className="btn" onClick={() => { setDataSnapshot(structuredClone(fields)); setShowDataModal(true); }}>Data</button>
                   <p className="muted small">
                     {fields.filter((f) => f.enabled).length} of {fields.length} fields enabled.
                   </p>
@@ -653,13 +714,13 @@ export default function AgentStudio(p: Props) {
                 ))}
                 {filteredVoices.length === 0 && <li className="muted">No voices match your search.</li>}
               </ul>
-              <p className="muted small">Preview uses your browser voice. The actual {voiceProvider} voice will run in Phase 2 using the seller API key — no provider API call is made at this stage.</p>
+              <p className="muted small">Preview uses your browser voice. The actual {voiceProvider} voice is Setup pending (seller voice key, server-side) — no provider API call is made at this stage.</p>
             </div>
 
             <div className="card wide">
               <h2>API Keys (seller's own)</h2>
-              <p className="muted">Your agents answer from the platform key for now. A seller's own Gemini / voice key is <strong>not entered here</strong>: keys are never typed into, stored in, or sent from this browser, because anything in the browser can be read from devtools. Seller-key storage arrives in Phase 2 as encrypted server-side storage behind a server proxy — the browser will only ever see “key set / not set”, never the key itself. Until then, usage is billed to the platform key.</p>
-              <p className="muted small">Voice: spoken replies use your browser voice in this phase. The {voiceProvider} voice runs in Phase 2 with the seller's voice key, server-side — nothing here pretends otherwise.</p>
+              <p className="muted">Platform AI is included. To use your own Gemini key, add it in Settings — it is stored encrypted on the server behind the server proxy, and this browser only ever sees “key set / not set”, never the key itself. Voice provider keys are Setup pending.</p>
+              <p className="muted small">Voice: spoken replies use your browser voice in this phase. The {voiceProvider} voice is Setup pending (seller voice key, server-side) — nothing here pretends otherwise.</p>
             </div>
           </>
         )}
@@ -748,7 +809,7 @@ export default function AgentStudio(p: Props) {
               />
               Send confirmation to caller
             </label>
-            <p className="muted small">Live call transfer and SMS sending need real telephony, so they arrive with Phase 2. Until then, the actions above are saved with the agent and used by the test call simulation.</p>
+            <p className="muted small">Live call transfer and SMS sending need real telephony, so they are Setup pending until telephony provider keys are connected. Until then, the actions above are saved with the agent and used by the test call simulation.</p>
           </div>
         )}
 
@@ -768,7 +829,7 @@ export default function AgentStudio(p: Props) {
                     ))}
                   </ul>
                 )}
-                <button className="btn small" onClick={() => setShowDataModal(true)}>Edit fields</button>
+                <button className="btn small" onClick={() => { setDataSnapshot(structuredClone(fields)); setShowDataModal(true); }}>Edit fields</button>
               </div>
               <div className="card">
                 <h3>Your connections</h3>
@@ -917,6 +978,60 @@ export default function AgentStudio(p: Props) {
               </div>
             )}
 
+            <h3 style={{ marginTop: 18 }}>BASE KNOWLEDGE ITEMS</h3>
+            <p className="muted small">Each item can serve voice calls, chat, or both. Edit in place, then Save Studio Settings.</p>
+            <ul className="list">
+              {parseKnowledgeItems(knowledge).map((item, idx) => (
+                <li key={idx} className="client-row">
+                  <div className="client-main">
+                    <input
+                      value={item.question}
+                      placeholder="Question (optional)"
+                      aria-label={`Knowledge question ${idx + 1}`}
+                      onChange={(e) => {
+                        const items = parseKnowledgeItems(knowledge);
+                        items[idx] = { ...items[idx], question: e.target.value };
+                        setKnowledge(formatKnowledgeItems(items));
+                      }}
+                    />
+                    <input
+                      value={item.answer}
+                      placeholder="Answer / fact"
+                      aria-label={`Knowledge answer ${idx + 1}`}
+                      onChange={(e) => {
+                        const items = parseKnowledgeItems(knowledge);
+                        items[idx] = { ...items[idx], answer: e.target.value };
+                        setKnowledge(formatKnowledgeItems(items));
+                      }}
+                    />
+                  </div>
+                  <div className="row-actions">
+                    <select
+                      value={item.channel}
+                      aria-label={`Knowledge channel ${idx + 1}`}
+                      onChange={(e) => {
+                        const items = parseKnowledgeItems(knowledge);
+                        items[idx] = { ...items[idx], channel: e.target.value as KnowledgeChannel };
+                        setKnowledge(formatKnowledgeItems(items));
+                      }}
+                    >
+                      <option value="both">Voice + Chat</option>
+                      <option value="voice">Voice only</option>
+                      <option value="chat">Chat only</option>
+                    </select>
+                    <button className="btn small ghost" onClick={() => {
+                      const items = parseKnowledgeItems(knowledge).filter((_, i) => i !== idx);
+                      setKnowledge(formatKnowledgeItems(items));
+                    }}>Remove</button>
+                  </div>
+                </li>
+              ))}
+              {parseKnowledgeItems(knowledge).length === 0 && (
+                <li className="empty-state">No base knowledge yet — add Q&amp;A in Agent settings or a source below.</li>
+              )}
+            </ul>
+            <button className="btn small" onClick={() => setKnowledge(knowledge ? `${knowledge}\nQ: New question A: Answer` : 'Q: New question A: Answer')}>Add knowledge item</button>
+
             <h3 style={{ marginTop: 18 }}>KNOWLEDGE BASE ITEMS</h3>
             <ul className="list">
               {mySources
@@ -928,9 +1043,29 @@ export default function AgentStudio(p: Props) {
                       <div className="muted">{s.kind === 'url' ? (s.content.trim() ? `${s.url} — ${s.content.split('\n').filter(Boolean).length} facts read, used in answers` : `${s.url} — not read yet`) : s.content.slice(0, 120)}</div>
                     </div>
                     <div className="row-actions">
+                      <select
+                        value={s.channel ?? 'both'}
+                        aria-label={`Source channel ${s.title}`}
+                        onChange={(e) => p.onUpdateSource?.({ ...s, channel: e.target.value as KnowledgeChannel })}
+                      >
+                        <option value="both">Voice + Chat</option>
+                        <option value="voice">Voice only</option>
+                        <option value="chat">Chat only</option>
+                      </select>
+                      <button className="btn small" onClick={() => { setKbEditId(s.id); setKbEditTitle(s.title); setKbEditContent(s.content); }}>Edit</button>
                       <button className="btn small" onClick={() => p.onToggleSource(s.id)}>{s.enabled ? 'ON — Turn Off' : 'OFF — Turn On'}</button>
                       <button className="btn small ghost" onClick={() => p.onDeleteSource(s.id)}>Delete</button>
                     </div>
+                    {kbEditId === s.id && (
+                      <div className="card" style={{ width: '100%', marginTop: 8 }}>
+                        <label className="block">Title<input value={kbEditTitle} onChange={(e) => setKbEditTitle(e.target.value)} /></label>
+                        <label className="block">Content<textarea rows={4} value={kbEditContent} onChange={(e) => setKbEditContent(e.target.value)} /></label>
+                        <div className="cta-row">
+                          <button className="btn small primary" onClick={() => { p.onUpdateSource?.({ ...s, title: kbEditTitle.trim() || s.title, content: kbEditContent }); setKbEditId(null); setMsg('Knowledge source updated.'); }}>Save source</button>
+                          <button className="btn small ghost" onClick={() => setKbEditId(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 ))}
               {mySources.length === 0 && (
@@ -948,7 +1083,15 @@ export default function AgentStudio(p: Props) {
             <h2>Chatbot Builder</h2>
             <p className="muted">This is the chatbot that will appear on the client website. The preview below shows the client&apos;s website with the chat widget on top — open it and send a test message, exactly as a visitor would. Changes made in Bot Builder show here immediately; click Save Studio Settings to keep them.</p>
             <div className="cta-row" style={{ marginBottom: 10 }}>
-              <button className="btn primary" onClick={() => setBotOpen(true)}>Bot Builder</button>
+              <button className="btn primary" onClick={() => {
+                setBotSnapshot({
+                  name, botBusinessName, botWebsite, botWaitTime, botAnswerStyle,
+                  botLlmModel, botPersonality, botGoal, botAdditionalInfo,
+                  firstMessage, botOfflineMessage, botLeadCapture,
+                  widget: structuredClone(widget),
+                });
+                setBotOpen(true);
+              }}>Bot Builder</button>
               <button className="btn" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
               <button className="btn small ghost" onClick={() => { setPreviewMessages([]); setPreviewNote(''); }}>Reset preview chat</button>
             </div>
@@ -1022,7 +1165,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'conversations' && (
           <div className="card wide">
             <h2>Conversations</h2>
-            <p className="muted">Chats and test calls for {businessName}. Saved chat transcripts and test-call transcripts are shown below; live call recordings arrive with Phase 2 telephony.</p>
+            <p className="muted">Chats and test calls for {businessName}. Saved chat transcripts and test-call transcripts are shown below; live call recordings are Setup pending until telephony provider keys are connected.</p>
             {p.chats.length === 0 && p.calls.length === 0 && (
               <p className="empty-state">No conversations yet. When visitors chat with the widget or a test call runs, the transcript appears here.</p>
             )}
@@ -1041,7 +1184,7 @@ export default function AgentStudio(p: Props) {
                             Your browser cannot play this recording.
                           </audio>
                         ) : (
-                          <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Phase 2 telephony).</div>
+                          <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Setup pending — telephony provider keys).</div>
                         )}
                         {c.transcript && c.transcript.length > 0 && (
                           <>
@@ -1137,8 +1280,49 @@ export default function AgentStudio(p: Props) {
               </p>
               <p className="muted small">Business contact (from the client record).</p>
             </div>
+            <div className="card">
+              <h3>Add contact manually</h3>
+              <div className="form-grid">
+                <label>Name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Sarah Smith" /></label>
+                <label>Phone<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="+1 555 000 0000" /></label>
+                <label>Note<input value={contactNote} onChange={(e) => setContactNote(e.target.value)} placeholder="Optional" /></label>
+              </div>
+              <div className="cta-row">
+                <button className="btn small primary" onClick={() => {
+                  if (!contactName.trim() || contactPhone.replace(/\D/g, '').length < 7) {
+                    setMsg('Enter a contact name and a valid phone number.');
+                    return;
+                  }
+                  p.onAddContact?.(contactName.trim(), contactPhone.trim(), contactNote.trim() || 'Added manually');
+                  setContactName(''); setContactPhone(''); setContactNote('');
+                  setMsg('Contact added.');
+                }}>Add contact</button>
+                <button className="btn small" disabled={contacts.length === 0} onClick={() => {
+                  const csv = contactsToCsv(contacts.map((l) => ({ name: l.name, phone: l.phone, note: l.note })));
+                  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+                  const link = document.createElement('a');
+                  link.href = url;
+                  link.download = 'contacts.csv';
+                  link.click();
+                  URL.revokeObjectURL(url);
+                }}>Export CSV</button>
+                <label className="btn small file-btn">Import CSV
+                  <input type="file" accept=".csv,text/csv" hidden onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    void file.text().then((text) => {
+                      const { rows, skipped } = parseContactsCsv(text);
+                      rows.forEach((r) => p.onAddContact?.(r.name, r.phone, r.note || 'Imported from CSV'));
+                      setMsg(`Imported ${rows.length} contact${rows.length === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} invalid row${skipped === 1 ? '' : 's'}` : ''}.`);
+                    });
+                  }} />
+                </label>
+              </div>
+              <p className="muted small">CSV columns: name, phone, note. Imported contacts become leads for this agent.</p>
+            </div>
             {contacts.length === 0 ? (
-              <p className="empty-state">No contacts yet — they appear here once the agent captures its first lead.</p>
+              <p className="empty-state">No contacts yet — they appear here once the agent captures its first lead, or add one manually above.</p>
             ) : (
               <ul className="list">
                 {contacts.map((l) => (
@@ -1167,7 +1351,7 @@ export default function AgentStudio(p: Props) {
               <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / p.calls.length)}s` : '—'}</span><span>Avg call duration</span></div>
               <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / 60)} min` : '—'}</span><span>Total talk time</span></div>
             </div>
-            <p className="muted small">Detailed analytics — call outcomes, missed-call recovery and per-day trends — arrive with Phase 2 telephony. No estimated numbers are shown here.</p>
+            <p className="muted small">Detailed analytics — call outcomes, missed-call recovery and per-day trends — are Setup pending until telephony provider keys are connected. No estimated numbers are shown here.</p>
           </div>
         )}
 
@@ -1181,7 +1365,7 @@ export default function AgentStudio(p: Props) {
             <div className="grid3">
               <div className="card">
                 <h3>Connect with Phone Number</h3>
-                <p className="muted">A real number will be connected in Phase 2 (with telephony). For now, test the agent using the test call simulation.</p>
+                <p className="muted">A real number connection is Setup pending (with telephony). For now, test the agent using the test call simulation.</p>
                 <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Start Test Call</button>
               </div>
               <div className="card">
@@ -1236,7 +1420,7 @@ export default function AgentStudio(p: Props) {
           <h3>Live Testing</h3>
           <p className="muted small">Call your agent now and hear how it greets callers, with the selected voice. This is a test call — no real phone number is used.</p>
           <button className="btn primary big" onClick={() => p.onOpenCall(a.clientId)}>Call Now</button>
-          <p className="muted small">Plays the first message using your browser voice. The real {voiceProvider} voice runs in Phase 2 with the seller API key.</p>
+          <p className="muted small">Plays the first message using your browser voice. The real {voiceProvider} voice is Setup pending (seller voice key, server-side).</p>
           <button className="btn" onClick={talkToAgent}>▶ Hear the greeting</button>
         </div>
       </aside>
@@ -1267,8 +1451,8 @@ export default function AgentStudio(p: Props) {
               <button onClick={addCustomField}>Add Custom Field</button>
             </div>
             <div className="modal-actions">
-              <button className="btn ghost" onClick={() => setShowDataModal(false)}>Cancel</button>
-              <button className="btn primary" onClick={() => { setShowDataModal(false); setMsg('Data fields updated. Click Save Studio Settings to make them permanent.'); }}>Save</button>
+              <button className="btn ghost" onClick={() => { if (dataSnapshot) setFields(dataSnapshot); setShowDataModal(false); setMsg('Data field changes cancelled.'); }}>Cancel</button>
+              <button className="btn primary" onClick={() => { setDataSnapshot(null); setShowDataModal(false); setMsg('Data fields updated. Click Save Studio Settings to make them permanent.'); }}>Save</button>
             </div>
           </div>
         </div>
@@ -1475,8 +1659,26 @@ export default function AgentStudio(p: Props) {
             )}
 
             <div className="modal-actions">
-              <button className="btn ghost" onClick={() => setBotOpen(false)}>Cancel</button>
-              <button className="btn primary" onClick={() => { save(); setBotOpen(false); }}>Save</button>
+              <button className="btn ghost" onClick={() => {
+                if (botSnapshot) {
+                  setName(botSnapshot.name as string);
+                  setBotBusinessName(botSnapshot.botBusinessName as string);
+                  setBotWebsite(botSnapshot.botWebsite as string);
+                  setBotWaitTime(botSnapshot.botWaitTime as string);
+                  setBotAnswerStyle(botSnapshot.botAnswerStyle as string);
+                  setBotLlmModel(resolveGeminiModel(botSnapshot.botLlmModel as string));
+                  setBotPersonality(botSnapshot.botPersonality as string);
+                  setBotGoal(botSnapshot.botGoal as string);
+                  setBotAdditionalInfo(botSnapshot.botAdditionalInfo as string);
+                  setFirstMessage(botSnapshot.firstMessage as string);
+                  setBotOfflineMessage(botSnapshot.botOfflineMessage as string);
+                  setBotLeadCapture(botSnapshot.botLeadCapture as boolean);
+                  setWidget(botSnapshot.widget as typeof widget);
+                }
+                setBotOpen(false);
+                setMsg('Bot Builder changes cancelled.');
+              }}>Cancel</button>
+              <button className="btn primary" onClick={() => { setBotSnapshot(null); void save(); setBotOpen(false); }}>Save</button>
             </div>
           </div>
         </div>

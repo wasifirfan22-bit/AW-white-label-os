@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
+import { loadCheckoutPaymentDetails } from '../lib/realData';
+import { isRealMode } from '../lib/supabase';
+import { saneUsdFee } from '../lib/config';
 import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 
 interface Props {
@@ -32,7 +36,19 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
   // Bank transfer is only promised when the owner has actually set the
   // receiving details; until then the copy stays neutral (no invented details).
-  const hasBankDetails = Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
+  // Bank details no longer ride in public settings (delta20); ask the
+  // narrow checkout RPC whether bank transfer is actually set up, so
+  // pricing never promises what checkout cannot show (or vice versa).
+  const [checkoutBank, setCheckoutBank] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isRealMode) return;
+    let cancelled = false;
+    loadCheckoutPaymentDetails().then((d) => {
+      if (!cancelled && d) setCheckoutBank(Boolean(d.iban?.trim() || (d.bankName?.trim() && d.accountTitle?.trim())));
+    }).catch(() => { /* neutral copy stays */ });
+    return () => { cancelled = true; };
+  }, []);
+  const hasBankDetails = checkoutBank ?? Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
 
   return (
     <div className="pricing-page">
@@ -71,10 +87,10 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
             <p className="pricing-fee-amount">${fee.toLocaleString()}</p>
-            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout are Phase 2 — Setup pending. {hasBankDetails ? 'Bank transfer (USD) is available now; the receiving details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
+            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout are Setup pending. {hasBankDetails ? 'Bank transfer (USD) is available now; the receiving details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
             {settings.foundingFeePkr !== null && (
               <p className="pricing-fee-sub">
-                {settings.foundingLabel} · Regular fee ${settings.yearlyFeePkr.toLocaleString()}
+                {settings.foundingLabel} · Regular fee ${(saneUsdFee(settings.yearlyFeePkr) ?? fee).toLocaleString()}
               </p>
             )}
             <p className="pricing-fee-sub">Unlimited agents and clients for a full year.</p>
@@ -90,13 +106,14 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
 
         <section className="pricing-card pricing-byok">
-          <span className="eyebrow-pill">Your keys, your usage — Phase 2</span>
-          <h2>Bring your own API keys <span className="muted">(Phase 2 — Setup pending)</span></h2>
+          <span className="eyebrow-pill">Your keys, your usage</span>
+          <h2>Platform AI included — your own key optional</h2>
           <p>
-            Connecting your own AI and voice provider keys arrives in Phase 2 — it is not available
-            yet, and today your agents run on the platform&apos;s AI. When seller keys launch, usage
-            will be billed directly to your provider account, so your running costs stay fully under
-            your control — no hidden usage markups from us, and no shared limits with other sellers.
+            Your agents run on the platform&apos;s AI, included in the yearly fee. If you prefer,
+            connect your own Gemini API key in Settings: it is stored encrypted on the server
+            (never in the browser) and usage is then billed directly to your provider account,
+            so your running costs stay fully under your control. Voice provider keys are
+            Setup pending until real calls launch.
           </p>
         </section>
 
@@ -104,12 +121,12 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-card">
             <h2>Phone numbers</h2>
             <p className="pricing-infra-price">${settings.phonePriceUsd}<span>/month</span></p>
-            <p className="muted">Per number, billed separately when real phone calls are connected for your clients (Phase 2 — Setup pending).</p>
+            <p className="muted">Per number, billed separately when real phone calls are connected for your clients (Setup pending until telephony keys are connected).</p>
           </div>
           <div className="pricing-card">
             <h2>Custom domain</h2>
             <p className="pricing-infra-price">${settings.domainPriceUsd}<span>/month</span></p>
-            <p className="muted">Run your seller pages on your own domain, billed separately from the annual plan (Phase 2 — Setup pending).</p>
+            <p className="muted">Run your seller pages on your own domain, billed separately from the annual plan.</p>
           </div>
         </section>
 

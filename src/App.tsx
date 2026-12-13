@@ -721,6 +721,8 @@ export default function App() {
   const accent = state.brand.accent;
 
   function goHome() {
+    // Deliberate home: do not restore the signed-in route on next load.
+    clearLastRoute();
     if (window.location.hash) window.history.pushState(null, '', window.location.pathname);
     setScreen({ kind: 'landing' });
   }
@@ -1319,9 +1321,13 @@ export default function App() {
       const prevUser = prev.filter((m) => m.role === 'user').length;
       const nextUser = msgs.filter((m) => m.role === 'user').length;
       const diff = Math.max(0, nextUser - prevUser);
+      const demoAgent = s.agents.find((a) => a.clientId === clientId);
       return {
         ...s,
         chats: { ...s.chats, [clientId]: msgs },
+        chatsByAgent: demoAgent
+          ? { ...(s.chatsByAgent ?? {}), [demoAgent.id]: msgs }
+          : s.chatsByAgent,
         agents: diff
           ? s.agents.map((a) => (a.clientId === clientId ? { ...a, chatsCount: a.chatsCount + diff } : a))
           : s.agents,
@@ -1404,6 +1410,7 @@ export default function App() {
     const callRecord = {
       id: uid(),
       clientId,
+      agentId,
       caller: `${phone} (Test call)`,
       summary: `Test call simulation: booking details collected — ${summary}`,
       durationSec: result.durationSec,
@@ -1558,7 +1565,7 @@ export default function App() {
         ...s,
         clients: existing ? s.clients : [...s.clients, client],
         agents: [...s.agents, agent],
-        prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id, status: 'Demo Sent' as const } : x)),
+        prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id } : x)),
       };
     });
   }
@@ -1940,6 +1947,7 @@ export default function App() {
         clients: [previewBundle.client],
         agents: previewBundle.agents,
         leads: previewBundle.leads,
+        bookings: previewBundle.bookings,
         support: previewBundle.support,
         paymentLinks: portalLinks[previewBundle.client.id] ?? [],
         chats: { [previewBundle.client.id]: portalChats[previewBundle.client.id] ?? [] },
@@ -1951,6 +1959,7 @@ export default function App() {
           agents={previewBundle.agents}
           calls={previewBundle.calls}
           subscription={previewBundle.subscription}
+          phoneUsage={previewBundle.phoneUsage}
           preview
           state={portalState}
           accent={accent}
@@ -2000,6 +2009,7 @@ export default function App() {
       clients: [portalBundle.client],
       agents: portalBundle.agents,
       leads: portalBundle.leads,
+      bookings: portalBundle.bookings,
       support: portalBundle.support,
       paymentLinks: portalLinks[portalBundle.client.id] ?? [],
       chats: { [portalBundle.client.id]: portalChats[portalBundle.client.id] ?? [] },
@@ -2011,6 +2021,7 @@ export default function App() {
         agents={portalBundle.agents}
         calls={portalBundle.calls}
         subscription={portalBundle.subscription}
+        phoneUsage={portalBundle.phoneUsage}
         state={portalState}
         accent={accent}
         onBack={goHome}
@@ -2289,6 +2300,9 @@ export default function App() {
       onUpdateProspect={updateProspect}
       onCreateProspectDemo={createProspectDemo}
       onAddSource={addSource}
+      onUpdateSource={(src) => setState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === src.id ? src : x)) }))}
+      onAddAgentLead={(agentId, clientId, name, phone, note) => { void addLead(clientId, agentId, name, phone, note); }}
+      onUpdateLeadStatus={(leadId, status) => setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadId ? { ...l, status } : l)) }))}
       onToggleSource={toggleSource}
       onDeleteSource={deleteSource}
       onAddPayment={addPayment}

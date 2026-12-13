@@ -172,9 +172,11 @@ await check('delta18 idempotent + audit CHECK extended with announcement actions
   assert.ok(delta.includes("to_regclass('public.owner_audit_log') is not null"));
 });
 
-await check('schema.sql mirrors delta18 at the end, marked', () => {
+await check('schema.sql mirrors delta18 marked, delta20 at the end', () => {
   assert.ok(schema.includes('-- ===== mirrored from supabase/delta18_announcements.sql ====='));
-  assert.ok(schema.trimEnd().endsWith(delta.trimEnd()));
+  assert.ok(schema.includes(delta.trimEnd()));
+  const delta20 = read('supabase/delta20_security.sql');
+  assert.ok(schema.trimEnd().endsWith(delta20.trimEnd()));
 });
 
 // ---------- wiring ----------

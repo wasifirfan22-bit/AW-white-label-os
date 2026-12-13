@@ -152,8 +152,16 @@ const SELLER_SCOPED_KEY_PREFIXES = [
   'aw-ai-home-chats:', // AI Home history, keyed by seller id
   'awsp_guided_draft_v1', // guided agent-build draft, keyed by seller id
   'awsp_form_draft_v1', // agent form draft, keyed by seller id
+  'awsp_studio_draft_v1', // Agent Studio unsaved edits, keyed by agent id
+  'awsp_brand_draft_v1', // seller branding draft
+  'awsp_checkout_draft_v1', // checkout form draft
+  'awsp_settings_draft_v1', // owner settings draft
+  'aw-dashboard-nav-v1', // dashboard tab/studio restore state
+  'aw-ai-home-active-v1', // AI Home active chat
+  'aw_dismissed_announcements_v1', // per-seller announcement dismissals
+  'aw-notifications-seen-v1', // notifications read-state
 ];
-const SELLER_SCOPED_KEYS = ['aw_phone_setups', 'aw_owner_audit_log'];
+const SELLER_SCOPED_KEYS = ['aw_phone_setups', 'aw_owner_audit_log', 'aw-last-route-v1'];
 
 export function clearSellerScopedLocalStorage(): void {
   try {

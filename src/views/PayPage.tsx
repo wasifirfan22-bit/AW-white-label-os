@@ -31,8 +31,8 @@ type Resolved =
   | { kind: 'remote'; link: PublicPaymentLink };
 
 function methodLabel(method: string): string {
-  if (method === 'card') return 'Card (Stripe) — Phase 2';
-  if (method === 'paypal') return 'PayPal — Phase 2';
+  if (method === 'card') return 'Card (Stripe) — Setup pending';
+  if (method === 'paypal') return 'PayPal — Setup pending';
   if (method === 'jazzcash') return 'JazzCash';
   if (method === 'easypaisa') return 'Easypaisa';
   if (method === 'bank') return 'Bank transfer';
@@ -175,7 +175,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
                     )}
                     {pay?.jazzcash && <li><strong>JazzCash (Pakistan):</strong> {pay.jazzcash}</li>}
                     {pay?.easypaisa && <li><strong>Easypaisa (Pakistan):</strong> {pay.easypaisa}</li>}
-                    <li className="muted">Card (Stripe) and PayPal checkout arrive in Phase 2 — pay by bank transfer above for now.</li>
+                    <li className="muted">Card (Stripe) and PayPal checkout are Setup pending — pay by bank transfer above for now.</li>
                   </ul>
                 ) : (
                   <p className="muted">

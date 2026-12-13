@@ -329,7 +329,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <p>
             <span className="cine-fee-line">
               {feeText}
-              {settings.foundingFeePkr !== null ? ` · ${settings.foundingLabel}` : ''}
+              {settings.foundingFeePkr !== null && settings.foundingFeePkr > 0 && settings.foundingFeePkr <= 5000 ? ` · ${settings.foundingLabel}` : ''}
             </span>
             <span>Unlimited agents and clients for a full year — sell to the US, UK, Dubai and worldwide, under your own brand.</span>
           </p>
@@ -346,6 +346,34 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           </a>
         </article>
       </section>
+
+      {(settings.landingHeadline?.trim() || settings.landingFeatures?.trim() || settings.landingFaq?.trim()) && (
+        <section className="cine-cards" aria-label="More about the platform">
+          {settings.landingHeadline?.trim() && (
+            <article className="cine-card">
+              <h2>{settings.landingHeadline.trim()}</h2>
+            </article>
+          )}
+          {settings.landingFeatures?.trim() && (
+            <article className="cine-card">
+              <p className="cine-card-eyebrow">What you get</p>
+              <ul>
+                {settings.landingFeatures.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </article>
+          )}
+          {settings.landingFaq?.trim() && (
+            <article className="cine-card">
+              <p className="cine-card-eyebrow">Questions</p>
+              {settings.landingFaq.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </article>
+          )}
+        </section>
+      )}
 
       <div className={`cine-panel-layer${panelOpen ? ' is-open' : ''}`} aria-hidden={!panelOpen}>
         <button

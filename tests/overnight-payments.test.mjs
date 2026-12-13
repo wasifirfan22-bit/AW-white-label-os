@@ -90,11 +90,11 @@ check('owner waLink uses waDigits, no hardcoded country code; sign-out exits', (
   assert.ok(owner.includes('onClick={onSignOut ?? onBack}'), 'demo sign-out actually leaves');
 });
 
-check('pricing copy is honest: bank details conditional, BYOK Phase 2', () => {
+check('pricing copy is honest: bank details conditional, platform AI + own key', () => {
   assert.ok(pricing.includes('hasBankDetails'));
   assert.ok(pricing.includes('Payment details are confirmed with you at checkout'));
-  assert.ok(pricing.includes('Phase 2 — Setup pending'));
-  assert.ok(pricing.includes('it is not available'), 'seller keys not claimed as live');
+  assert.ok(pricing.includes('Setup pending')); assert.ok(pricing.includes('Platform AI included'));
+  assert.ok(pricing.includes('stored encrypted on the server'), 'seller key storage described honestly');
   assert.ok(!pricing.includes('bank transfer (USD) is available now.</p>'), 'no unconditional bank promise');
 });
 

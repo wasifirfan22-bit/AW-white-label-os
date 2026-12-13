@@ -12,7 +12,7 @@ import {
   loadOwnerOversight,
   loadPaymentRequests,
   loadPlatformLeads,
-  loadPlatformSettings,
+  loadOwnerPlatformSettings,
   loadPromoCodes,
   loadPromoUsageCounts,
   logOwnerAction,
@@ -29,6 +29,8 @@ import {
   type OversightSeller,
 } from '../lib/realData';
 import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } from '../lib/audit';
+import { OwnerPhoneRatesEditor } from '../components/PhoneBilling';
+import { clearSettingsDraft, loadSettingsDraft, saveSettingsDraft } from '../lib/drafts';
 import { addYear, expiryLabel, expiryStatus, isSubscriptionLive, sellerDisplayStatus, subscriptionStatusLabel } from '../lib/expiry';
 import { waDigits } from '../lib/clientShare';
 import {
@@ -121,6 +123,10 @@ export default function OwnerDashboard({
   const [jazzcashNum, setJazzcashNum] = useState(state.settings.jazzcash ?? '');
   const [easypaisaNum, setEasypaisaNum] = useState(state.settings.easypaisa ?? '');
   const [supportEmail, setSupportEmail] = useState(state.settings.supportEmail ?? '');
+  const [affiliatePercent, setAffiliatePercent] = useState(String(state.settings.affiliateCommissionPercent ?? 0));
+  const [landingHeadline, setLandingHeadline] = useState(state.settings.landingHeadline ?? '');
+  const [landingFeatures, setLandingFeatures] = useState(state.settings.landingFeatures ?? '');
+  const [landingFaq, setLandingFaq] = useState(state.settings.landingFaq ?? '');
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -152,6 +158,8 @@ export default function OwnerDashboard({
   // Promo manager form state.
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoPercentInput, setPromoPercentInput] = useState('10');
+  const [promoExpiryInput, setPromoExpiryInput] = useState('');
+  const [promoMaxUsesInput, setPromoMaxUsesInput] = useState('');
   const [promoMsg, setPromoMsg] = useState('');
   const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
   const [requestMsg, setRequestMsg] = useState('');
@@ -241,7 +249,7 @@ export default function OwnerDashboard({
   async function loadReal() {
     setLoading(true);
     const [settings, oversightRes, leadsRes, promosRes, usageRes, requestsRes, auditRes] = await Promise.all([
-      loadPlatformSettings(),
+      loadOwnerPlatformSettings(),
       loadOwnerOversight(),
       loadPlatformLeads(),
       loadPromoCodes(),
@@ -261,7 +269,31 @@ export default function OwnerDashboard({
       setJazzcashNum(settings.jazzcash ?? '');
       setEasypaisaNum(settings.easypaisa ?? '');
       setSupportEmail(settings.supportEmail ?? '');
+      setAffiliatePercent(String(settings.affiliateCommissionPercent ?? 0));
+      setLandingHeadline(settings.landingHeadline ?? '');
+      setLandingFeatures(settings.landingFeatures ?? '');
+      setLandingFaq(settings.landingFaq ?? '');
       onSaveSettings(settings);
+      // Unsaved settings draft (if any) wins over the loaded row so
+      // leaving and returning never wipes owner edits.
+      const draft = loadSettingsDraft<Record<string, string>>('owner');
+      if (draft) {
+        if (typeof draft.fee === 'string') setFee(draft.fee);
+        if (typeof draft.foundingFee === 'string') setFoundingFee(draft.foundingFee);
+        if (typeof draft.foundingLabel === 'string') setFoundingLabel(draft.foundingLabel);
+        if (typeof draft.phonePrice === 'string') setPhonePrice(draft.phonePrice);
+        if (typeof draft.domainPrice === 'string') setDomainPrice(draft.domainPrice);
+        if (typeof draft.bankName === 'string') setBankName(draft.bankName);
+        if (typeof draft.accountTitle === 'string') setAccountTitle(draft.accountTitle);
+        if (typeof draft.iban === 'string') setIban(draft.iban);
+        if (typeof draft.jazzcashNum === 'string') setJazzcashNum(draft.jazzcashNum);
+        if (typeof draft.easypaisaNum === 'string') setEasypaisaNum(draft.easypaisaNum);
+        if (typeof draft.supportEmail === 'string') setSupportEmail(draft.supportEmail);
+        if (typeof draft.affiliatePercent === 'string') setAffiliatePercent(draft.affiliatePercent);
+        if (typeof draft.landingHeadline === 'string') setLandingHeadline(draft.landingHeadline);
+        if (typeof draft.landingFeatures === 'string') setLandingFeatures(draft.landingFeatures);
+        if (typeof draft.landingFaq === 'string') setLandingFaq(draft.landingFaq);
+      }
     }
     setOversight(oversightRes.oversight);
     setRealLeads(leadsRes.leads);
@@ -278,6 +310,18 @@ export default function OwnerDashboard({
     if (realMode) loadReal();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realMode]);
+
+  // Settings draft autosave (skip while initial load is running so the
+  // loaded row does not overwrite a restored draft with itself).
+  useEffect(() => {
+    if (loading) return;
+    const t = window.setTimeout(() => saveSettingsDraft('owner', {
+      fee, foundingFee, foundingLabel, phonePrice, domainPrice, bankName,
+      accountTitle, iban, jazzcashNum, easypaisaNum, supportEmail,
+      affiliatePercent, landingHeadline, landingFeatures, landingFaq,
+    }), 400);
+    return () => window.clearTimeout(t);
+  }, [loading, fee, foundingFee, foundingLabel, phonePrice, domainPrice, bankName, accountTitle, iban, jazzcashNum, easypaisaNum, supportEmail, affiliatePercent, landingHeadline, landingFeatures, landingFaq]);
 
   async function save() {
     const feeNum = Number(fee);
@@ -300,11 +344,18 @@ export default function OwnerDashboard({
       jazzcash: blankToNull(jazzcashNum),
       easypaisa: blankToNull(easypaisaNum),
       supportEmail: blankToNull(supportEmail),
+      affiliateCommissionPercent: Math.max(0, Math.min(100, Number(affiliatePercent) || 0)),
+      landingHeadline: blankToNull(landingHeadline),
+      landingFeatures: blankToNull(landingFeatures),
+      landingFaq: blankToNull(landingFaq),
     };
+    const changedFields = (Object.keys(settings) as Array<keyof PlatformSettings>)
+      .filter((k) => JSON.stringify(settings[k] ?? null) !== JSON.stringify(state.settings[k] ?? null))
+      .map(String);
     setError('');
     if (realMode) {
       setBusy(true);
-      const { error: saveError } = await savePlatformSettings(settings);
+      const { error: saveError } = await savePlatformSettings(settings, changedFields);
       setBusy(false);
       if (saveError) {
         setError(`Settings could not be saved: ${saveError}`);
@@ -312,6 +363,10 @@ export default function OwnerDashboard({
       }
     }
     onSaveSettings(settings);
+    clearSettingsDraft('owner');
+    if (!realMode && changedFields.length > 0) {
+      appendAudit(demoAuditEntry('settings_change', 'settings', '1', `settings updated: ${changedFields.join(', ')}`));
+    }
     // Batch 9: a fee change leaves an audit record (who + when + new fee).
     if (settings.yearlyFeePkr !== state.settings.yearlyFeePkr) {
       const detail = `yearly fee $${state.settings.yearlyFeePkr.toLocaleString()} -> $${settings.yearlyFeePkr.toLocaleString()}`;
@@ -356,9 +411,11 @@ export default function OwnerDashboard({
   async function renewSeller(s: OversightSeller) {
     setError('');
     setSellerMsg('');
+    const amount = effectiveYearlyFee(state.settings);
+    if (!window.confirm(`Renew ${s.name} (${s.email}) for 1 year? Amount recorded: $${amount}. Only confirm if payment is received.`)) return;
     if (realMode) {
       setBusy(true);
-      const { expiresAt, error: renewError } = await renewSellerPayment(s.id);
+      const { expiresAt, error: renewError } = await renewSellerPayment(s.id, amount);
       setBusy(false);
       if (renewError) {
         setError(`Renewal failed: ${renewError}`);
@@ -370,7 +427,7 @@ export default function OwnerDashboard({
     }
     onRenewSeller(s.id);
     const next = addYear(s.expiresAt && new Date(s.expiresAt) > new Date() ? new Date(s.expiresAt) : new Date()).toISOString().slice(0, 10);
-    appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, expires ${next}`));
+    appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, amount $${amount}, expires ${next}`));
     setSellerMsg(`Renewed (demo) — ${s.name}'s access now runs to ${next}.`);
   }
 
@@ -381,8 +438,10 @@ export default function OwnerDashboard({
       setSellerMsg('Please enter the seller name and email.');
       return;
     }
+    const amount = effectiveYearlyFee(state.settings);
+    if (!window.confirm(`Add seller ${newSellerName.trim()} (${newSellerEmail.trim().toLowerCase()}) with 1 year access? Amount recorded: $${amount}. Only confirm if payment is received.`)) return;
     setBusy(true);
-    const { error: addError } = await addSeller(newSellerName, newSellerEmail);
+    const { error: addError } = await addSeller(newSellerName, newSellerEmail, amount);
     setBusy(false);
     if (addError) {
       setError(`Seller could not be added: ${addError}`);
@@ -413,9 +472,17 @@ export default function OwnerDashboard({
       setPromoMsg('A promo code with this code already exists.');
       return;
     }
+    const maxUses = promoMaxUsesInput.trim() === '' ? null : Number(promoMaxUsesInput);
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
+      setPromoMsg('Max uses must be a whole number of 1 or more, or left blank for unlimited.');
+      return;
+    }
     if (realMode) {
       setBusy(true);
-      const { error: addError } = await addPromoCode(code, percent);
+      const { error: addError } = await addPromoCode(code, percent, {
+        expiresAt: promoExpiryInput ? new Date(`${promoExpiryInput}T23:59:59`).toISOString() : null,
+        maxUses,
+      });
       setBusy(false);
       if (addError) {
         setError(`Promo code could not be added: ${addError}`);
@@ -432,6 +499,9 @@ export default function OwnerDashboard({
         code,
         percentOff: percent,
         active: true,
+        expiresAt: promoExpiryInput ? new Date(`${promoExpiryInput}T23:59:59`).toISOString() : null,
+        maxUses,
+        usedCount: 0,
         createdAt: new Date().toISOString().slice(0, 10),
         demo: false,
       },
@@ -817,10 +887,28 @@ export default function OwnerDashboard({
           <label>Custom domain price ($/month)
             <input type="number" min="0" step="0.5" value={domainPrice} onChange={(e) => setDomainPrice(e.target.value)} />
           </label>
+          <label>Affiliate commission (% of verified fee, 0 = none)
+            <input type="number" min="0" max="100" step="1" value={affiliatePercent} onChange={(e) => setAffiliatePercent(e.target.value)} />
+          </label>
         </div>
+        <p className="muted small">When a referred seller payment is verified, the referrer&apos;s commission is recorded as paid at this rate. Changing the rate affects future verifications only.</p>
+
+        <h3>Landing page copy</h3>
+        <p className="muted">Optional. Shown on the public landing page below the main cards. Leave blank to hide a section.</p>
+        <div className="form-grid">
+          <label>Landing headline
+            <input value={landingHeadline} onChange={(e) => setLandingHeadline(e.target.value)} placeholder="e.g. Sell AI agents under your own brand" />
+          </label>
+        </div>
+        <label>Landing features (one per line)
+          <textarea value={landingFeatures} onChange={(e) => setLandingFeatures(e.target.value)} rows={4} placeholder={'White-label dashboard\nAI calling agents\nWebsite chatbots'} />
+        </label>
+        <label>Landing FAQ (one question/answer per line)
+          <textarea value={landingFaq} onChange={(e) => setLandingFaq(e.target.value)} rows={4} placeholder="Q: How do I start? A: Take a yearly account and add your first client." />
+        </label>
 
         <h3>Checkout payment details</h3>
-        <p className="muted">Shown to sellers on checkout Step 2, bank transfer (USD) first. Card (Stripe) and PayPal arrive in Phase 2 and are shown disabled until connected. JazzCash/Easypaisa stay available last for Pakistan-based sellers. A method with empty details is hidden on checkout.</p>
+        <p className="muted">Shown to sellers on checkout Step 2, bank transfer (USD) first. Card (Stripe) and PayPal are Setup pending and shown disabled until connected. JazzCash/Easypaisa stay available last for Pakistan-based sellers. A method with empty details is hidden on checkout.</p>
         <div className="form-grid">
           <label>Bank name
             <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" />
@@ -849,6 +937,7 @@ export default function OwnerDashboard({
           {' '}· Phone ${state.settings.phonePriceUsd}/month · Domain ${state.settings.domainPriceUsd}/month
           {' '}· Checkout methods: {methodsSet.length ? methodsSet.join(', ') : 'none set yet'}
         </p>
+        <OwnerPhoneRatesEditor realMode={Boolean(realMode)} />
         <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
         {msg && <p className="ok">{msg}</p>}
         <p className="muted small">
@@ -900,6 +989,12 @@ export default function OwnerDashboard({
           <label>Discount percent (1–100)
             <input type="number" min="1" max="100" step="1" value={promoPercentInput} onChange={(e) => setPromoPercentInput(e.target.value)} />
           </label>
+          <label>Expiry date (optional)
+            <input type="date" value={promoExpiryInput} onChange={(e) => setPromoExpiryInput(e.target.value)} />
+          </label>
+          <label>Max uses (optional, blank = unlimited)
+            <input type="number" min="1" step="1" value={promoMaxUsesInput} onChange={(e) => setPromoMaxUsesInput(e.target.value)} placeholder="Unlimited" />
+          </label>
         </div>
         <div className="cta-row">
           <button className="btn" onClick={() => setPromoCodeInput(generatePromoCode())}>Generate code</button>
@@ -920,7 +1015,7 @@ export default function OwnerDashboard({
                   <div className="client-main">
                     <strong>{p.code}</strong> {p.demo && <span className="tag">Demo</span>}{' '}
                     <span className="tag">{p.active ? 'Active' : 'Inactive'}</span>
-                    <div className="muted small">Times used: {usageFor(p.code)} · Created {p.createdAt}</div>
+                    <div className="muted small">Times used: {usageFor(p.code)}{p.maxUses != null ? ` / ${p.maxUses}` : ''} · Created {p.createdAt}{p.expiresAt ? ` · Expires ${p.expiresAt.slice(0, 10)}` : ''}</div>
                     <div className="promo-edit-row">
                       <label className="promo-percent-label">Discount %
                         <input
@@ -1136,7 +1231,7 @@ export default function OwnerDashboard({
               <div className="owner-count-card"><span>Agents</span><strong>{selectedSeller.agentsCount}</strong><small>{selectedSeller.activeAgents} active · {selectedSeller.draftAgents} draft</small></div>
               <div className="owner-count-card"><span>Demos created</span><strong>{selectedSeller.demosCreated}</strong></div>
               <div className="owner-count-card"><span>Leads captured</span><strong>{selectedSeller.leadsCount}</strong></div>
-              <div className="owner-count-card"><span>Calls / Chats</span><strong>{selectedSeller.calls} / {selectedSeller.chats}</strong><small>Real telephony feeds these in Phase 2</small></div>
+              <div className="owner-count-card"><span>Calls / Chats</span><strong>{selectedSeller.calls} / {selectedSeller.chats}</strong><small>Real telephony feeds these once provider keys are connected (Setup pending)</small></div>
             </div>
             {!oversightData.hasSubscriptions && <p className="muted small">No subscriptions recorded yet, so active-client counts are not shown.</p>}
 

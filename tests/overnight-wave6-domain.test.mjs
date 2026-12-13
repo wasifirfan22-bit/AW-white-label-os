@@ -143,7 +143,7 @@ check('parseServerDomainCheck: verified only with server domainStatus verified',
 check('function: JWT identity, saved domain only, body seller/domain ignored', () => {
   assert.ok(fnSrc.includes('/auth/v1/user'), 'resolves JWT to a real user');
   assert.ok(fnSrc.includes("user.role === 'anon'"), 'anon key rejected');
-  assert.ok(fnSrc.includes('sellers?select=id&user_id=eq.'), 'seller from JWT uid');
+  assert.ok(fnSrc.includes('sellers?select=id,expires_at&user_id=eq.'), 'seller from JWT uid');
   assert.ok(fnSrc.includes('status=eq.active'), 'active seller only');
   assert.ok(fnSrc.includes('seller_branding?select=custom_domain,domain_status'), 'saved domain read');
   // No body field is ever read for identity or target.

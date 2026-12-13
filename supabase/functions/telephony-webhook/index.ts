@@ -29,6 +29,13 @@
 // (this function is deployed --no-verify-jwt, so the check happens here),
 // then the message is sent through the Twilio REST API. Missing Twilio
 // secrets answer 503 not_configured.
+//
+// Phone billing (DELTA #19): before a call is answered the seller's
+// wallet balance is checked — $0 (or unreadable) rejects the call with
+// an honest hangup message, never a free call. When a call ends,
+// charge_call_usage debits ceil-minutes x base rate idempotently.
+// SMS is seller-only, balance-gated, and debited per message before
+// sending (refunded idempotently if the provider rejects it).
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -225,6 +232,45 @@ async function loadKnowledge(db: DbConfig, agentId: string): Promise<string> {
   return parts.join('\n\n').slice(0, MAX_KNOWLEDGE_CHARS);
 }
 
+// ---------- phone billing (DELTA #19 wallet gate + charges) ----------
+
+/** Seller wallet balance in cents; null when it cannot be read
+ *  (missing table / DB error) — callers fail closed on null. */
+async function walletBalanceCents(db: DbConfig, sellerId: string): Promise<number | null> {
+  const { ok, data } = await dbFetch(
+    db,
+    `wallets?seller_id=eq.${encodeURIComponent(sellerId)}&select=balance_cents&limit=1`,
+  );
+  if (!ok || !Array.isArray(data)) return null;
+  if (data.length === 0) return 0; // no wallet row = never topped up = $0
+  const cents = Number((data[0] as { balance_cents?: number }).balance_cents);
+  return Number.isFinite(cents) ? cents : null;
+}
+
+async function callRpc(
+  db: DbConfig,
+  fn: string,
+  args: Record<string, unknown>,
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  return dbFetch(db, `rpc/${fn}`, { method: 'POST', body: args });
+}
+
+/** SMS base rate (cents/message) for a destination number: longest
+ *  dial-code match, then the '*' default. Null = no rate configured. */
+async function smsRateCents(db: DbConfig, to: string): Promise<number | null> {
+  const { ok, data } = await dbFetch(
+    db,
+    'phone_rates?direction=eq.sms&active=eq.true&select=country_code,per_minute_cents',
+  );
+  if (!ok || !Array.isArray(data)) return null;
+  const rows = data as Array<{ country_code: string; per_minute_cents: number }>;
+  const exact = rows
+    .filter((r) => r.country_code !== '*' && to.startsWith(r.country_code))
+    .sort((a, b) => b.country_code.length - a.country_code.length)[0];
+  const row = exact ?? rows.find((r) => r.country_code === '*');
+  return row ? Number(row.per_minute_cents) : null;
+}
+
 // ---------- Gemini (server key only; null = honest fallback) ----------
 
 async function askGemini(
@@ -346,9 +392,9 @@ async function finaliseCall(
   db: DbConfig,
   phone: PhoneRow | null,
   params: Record<string, string>,
-): Promise<void> {
+): Promise<string | null> {
   const callSid = params.CallSid ?? '';
-  if (!callSid) return;
+  if (!callSid) return null;
   const patch: Record<string, unknown> = {};
   const duration = Number.parseInt(params.CallDuration ?? params.Duration ?? '', 10);
   if (Number.isFinite(duration) && duration >= 0) patch.duration_sec = duration;
@@ -356,7 +402,7 @@ async function finaliseCall(
   if (params.RecordingSid) patch.recording_sid = params.RecordingSid;
   const callStatus = (params.CallStatus ?? '').trim();
   if (callStatus) patch.outcome = callStatus;
-  if (Object.keys(patch).length === 0) return;
+  if (Object.keys(patch).length === 0) return null;
   try {
     const existing = await findCallRow(db, callSid);
     if (existing) {
@@ -365,7 +411,7 @@ async function finaliseCall(
         body: patch,
         prefer: 'return=minimal',
       });
-      return;
+      return existing.id;
     }
     // No turn was recorded (e.g. caller hung up during the greeting, or this
     // is a recording callback for a call we never saw). Insert what we know —
@@ -373,7 +419,7 @@ async function finaliseCall(
     if (phone?.agent) {
       const clientId = phone.client_id ?? phone.agent.client_id;
       if (clientId) {
-        await dbFetch(db, 'calls', {
+        const inserted = await dbFetch(db, 'calls', {
           method: 'POST',
           body: {
             seller_id: phone.seller_id,
@@ -388,13 +434,16 @@ async function finaliseCall(
             ...(patch.recording_url ? { recording_url: patch.recording_url } : {}),
             ...(patch.recording_sid ? { recording_sid: patch.recording_sid } : {}),
           },
-          prefer: 'return=minimal',
+          prefer: 'return=representation',
         });
+        const rows = inserted.data as Array<{ id?: string }> | null;
+        return Array.isArray(rows) && rows[0]?.id ? rows[0].id : null;
       }
     }
   } catch {
     console.warn('[telephony-webhook] call finalise write failed');
   }
+  return null;
 }
 
 // ---------- SMS action ----------
@@ -414,6 +463,7 @@ async function handleSms(req: Request): Promise<Response> {
     return json({ error: 'Authorization header required.', code: 'unauthorized' }, 401);
   }
   if (!supabaseUrl || !anonKey) return notConfigured('SMS auth check (SUPABASE_URL / SUPABASE_ANON_KEY)');
+  let userId = '';
   try {
     const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: { apikey: anonKey, Authorization: authorization },
@@ -423,8 +473,28 @@ async function handleSms(req: Request): Promise<Response> {
     if (!user.id || user.role === 'anon') {
       return json({ error: 'A signed-in user session is required to send SMS.', code: 'unauthorized' }, 401);
     }
+    userId = user.id;
   } catch {
     return json({ error: 'Could not verify the session. Please try again.', code: 'auth_check_failed' }, 502);
+  }
+
+  // Seller-only + wallet billing (DELTA #19): the caller must be an
+  // active seller; their wallet pays per SMS. Fail closed when the
+  // seller or balance cannot be verified.
+  const db = dbConfig();
+  if (!db) return notConfigured('SMS billing (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)');
+  const sellerRes = await dbFetch(
+    db,
+    `sellers?user_id=eq.${encodeURIComponent(userId)}&status=eq.active&select=id,expires_at&limit=1`,
+  );
+  const sellerRows = sellerRes.data as Array<{ id?: string; expires_at?: string | null }> | null;
+  const sellerRow = sellerRes.ok && Array.isArray(sellerRows) ? sellerRows[0] : undefined;
+  const sellerId = sellerRow?.id;
+  if (!sellerId) {
+    return json({ error: 'Only an active seller account can send SMS.', code: 'forbidden' }, 403);
+  }
+  if (sellerRow?.expires_at && new Date(sellerRow.expires_at).getTime() <= Date.now()) {
+    return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
   }
 
   let body: Record<string, unknown>;
@@ -444,6 +514,63 @@ async function handleSms(req: Request): Promise<Response> {
     return json({ error: 'body is required (max 1600 characters).', code: 'bad_request' }, 400);
   }
 
+  // A caller-supplied sender must be a number this seller owns.
+  if (typeof body.from === 'string' && body.from.trim()) {
+    const ownRes = await dbFetch(
+      db,
+      `phone_numbers?e164=eq.${encodeURIComponent(from)}&seller_id=eq.${encodeURIComponent(sellerId)}&status=eq.active&select=id&limit=1`,
+    );
+    const ownRows = ownRes.data as unknown[] | null;
+    if (!ownRes.ok || !Array.isArray(ownRows) || ownRows.length === 0) {
+      return json({ error: 'The sender number does not belong to your account.', code: 'forbidden' }, 403);
+    }
+  }
+
+  const rateCents = await smsRateCents(db, to);
+  if (rateCents === null) {
+    return json(
+      { error: 'SMS pricing is not configured yet (Setup pending).', code: 'not_configured' },
+      503,
+    );
+  }
+  const balanceCents = await walletBalanceCents(db, sellerId);
+  if (balanceCents === null || balanceCents < rateCents) {
+    return json(
+      { error: 'Insufficient wallet balance to send SMS. Please top up your phone wallet.', code: 'insufficient_balance' },
+      402,
+    );
+  }
+  // Debit before sending so concurrent sends cannot overdraw; refunded
+  // idempotently below if the provider rejects the message.
+  const debitKey = `sms_charge:${crypto.randomUUID()}`;
+  if (rateCents > 0) {
+    const debit = await callRpc(db, 'wallet_debit', {
+      p_seller_id: sellerId,
+      p_amount_cents: rateCents,
+      p_kind: 'sms_charge',
+      p_ref_type: 'sms',
+      p_ref_id: to,
+      p_idempotency_key: debitKey,
+    });
+    if (!debit.ok) {
+      return json(
+        { error: 'Insufficient wallet balance to send SMS. Please top up your phone wallet.', code: 'insufficient_balance' },
+        402,
+      );
+    }
+  }
+  const refundDebit = async () => {
+    if (rateCents <= 0) return;
+    await callRpc(db, 'wallet_topup_credit', {
+      p_seller_id: sellerId,
+      p_amount_cents: rateCents,
+      p_ref_type: 'sms',
+      p_ref_id: to,
+      p_idempotency_key: `refund:${debitKey}`,
+      p_kind: 'refund',
+    });
+  };
+
   try {
     const res = await fetch(
       `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
@@ -459,12 +586,27 @@ async function handleSms(req: Request): Promise<Response> {
     const data = (await res.json().catch(() => null)) as { sid?: string; status?: string } | null;
     if (!res.ok || !data?.sid) {
       console.warn('[telephony-webhook] Twilio SMS failed with status', res.status);
-      return json({ error: 'The SMS provider rejected the message.', code: 'provider_error', status: res.status }, 502);
+      await refundDebit();
+      return json({ error: 'The SMS provider rejected the message. Your wallet was refunded.', code: 'provider_error', status: res.status }, 502);
     }
-    return json({ sid: data.sid, status: data.status ?? 'queued', to, from });
+    // Usage record (best effort; the wallet debit is the money record).
+    await dbFetch(db, 'usage_events', {
+      method: 'POST',
+      body: {
+        seller_id: sellerId,
+        kind: 'sms',
+        quantity: 1,
+        rate_cents: rateCents,
+        cost_cents: rateCents,
+        charge_cents: rateCents,
+      },
+      prefer: 'return=minimal',
+    });
+    return json({ sid: data.sid, status: data.status ?? 'queued', to, from, charged_cents: rateCents });
   } catch {
     console.warn('[telephony-webhook] Twilio SMS request error');
-    return json({ error: 'The SMS provider could not be reached.', code: 'provider_error' }, 502);
+    await refundDebit();
+    return json({ error: 'The SMS provider could not be reached. Your wallet was refunded.', code: 'provider_error' }, 502);
   }
 }
 
@@ -517,7 +659,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   // Status / recording callbacks: record and acknowledge with empty TwiML.
   if (FINAL_STATUSES.has(callStatus) || (params.RecordingUrl && !speech)) {
-    await finaliseCall(db, phone, params);
+    const callRowId = await finaliseCall(db, phone, params);
+    // Per-minute billing (DELTA #19): debit the seller wallet for the
+    // finished call. charge_call_usage is idempotent per call, so a
+    // replayed status callback never double-charges. A billing failure
+    // is logged, never hidden — the usage row records the full cost.
+    if (callRowId && FINAL_STATUSES.has(callStatus)) {
+      const charge = await callRpc(db, 'charge_call_usage', {
+        p_call_id: callRowId,
+        p_direction: 'inbound',
+      });
+      if (!charge.ok) {
+        console.warn('[telephony-webhook] call charge failed with status', charge.status);
+      }
+    }
     return twiml('');
   }
 
@@ -525,6 +680,30 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (!phone || !agent || phone.status !== 'active' || !agent.active || agent.status !== 'active') {
     // Honest: the number exists at Twilio but no live agent is attached here.
     return twiml('<Say>This number is not set up yet. Please try again later. Goodbye.</Say><Hangup/>');
+  }
+
+  // Seller must be live (active + unexpired, mirrors seller_is_live):
+  // a suspended/expired seller's number answers nothing.
+  {
+    const sellerRes = await dbFetch(
+      db,
+      `sellers?id=eq.${encodeURIComponent(phone.seller_id)}&select=status,expires_at&limit=1`,
+    );
+    const rows = sellerRes.data as Array<{ status?: string; expires_at?: string | null }> | null;
+    const seller = sellerRes.ok && Array.isArray(rows) ? rows[0] : undefined;
+    const expired = Boolean(seller?.expires_at && new Date(seller.expires_at).getTime() <= Date.now());
+    if (!seller || seller.status !== 'active' || expired) {
+      return twiml('<Say>This number is temporarily unavailable. Please try again later. Goodbye.</Say><Hangup/>');
+    }
+  }
+
+  // Wallet gate (DELTA #19): no balance, no call. Fail closed when the
+  // balance cannot be read — an unbilled call is never given away.
+  const balanceCents = await walletBalanceCents(db, phone.seller_id);
+  if (balanceCents === null || balanceCents <= 0) {
+    return twiml(
+      '<Say>This number is temporarily unavailable because the account balance is empty. Please try again later. Goodbye.</Say><Hangup/>',
+    );
   }
 
   const businessName = phone.client?.business_name?.trim() || agent.name || 'this business';

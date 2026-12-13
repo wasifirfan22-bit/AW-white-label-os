@@ -103,6 +103,15 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
         setDone(true);
         return;
       }
+      if (!signUp.data?.session) {
+        // Email confirmation is on: there is no signed-in session yet,
+        // and registration must run as the signed-in user (the contact
+        // email has to match the login email). Confirm, then submit
+        // again with the same email + password to finish.
+        setRecovering(true);
+        setError('Your login was created. Confirm your email from the inbox link, then submit this form again with the same email and password to finish your registration.');
+        return;
+      }
       await register();
       setDone(true);
     } catch (err) {
