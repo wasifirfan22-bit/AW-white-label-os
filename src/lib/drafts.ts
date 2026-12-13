@@ -149,3 +149,28 @@ export function clearFormDraft(draftId: string): void {
     // Ignore.
   }
 }
+
+// ---- Agent Studio unsaved-edit draft (2026-12-13) ----
+// Studio edits lived only in component state until Save; leaving the
+// app / reload lost them. The editable fields autosave per agent and
+// restore on return; Save clears the draft. No keys are ever in here
+// (studio has no key fields by design).
+export const STUDIO_DRAFT_PREFIX = 'awsp_studio_draft_v1';
+
+export function studioDraftKey(agentId: string): string {
+  return `${STUDIO_DRAFT_PREFIX}:${agentId || 'demo'}`;
+}
+
+export function loadStudioDraft<T extends Record<string, unknown>>(agentId: string): T | null {
+  return readDraft<T>(studioDraftKey(agentId));
+}
+
+export function saveStudioDraft(agentId: string, draft: Record<string, unknown>): void {
+  writeDraft(studioDraftKey(agentId), draft);
+}
+
+export function clearStudioDraft(agentId: string): void {
+  const s = storage();
+  if (!s) return;
+  try { s.removeItem(studioDraftKey(agentId)); } catch { /* ignore */ }
+}

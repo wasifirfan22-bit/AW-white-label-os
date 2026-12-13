@@ -145,7 +145,7 @@ check('source: previewAgent carries every unsaved bot/agent field', () => {
     assert.ok(block.includes(field), `previewAgent missing ${field}`);
   }
   assert.ok(studio.includes('businessName={previewBusinessName}'), 'preview business name from botBusinessName');
-  assert.ok(studio.includes('useState(a.botGoal || a.chatbotGoal'), 'botGoal initialiser fixed');
+  assert.ok(studio.includes("dv('botGoal', a.botGoal || a.chatbotGoal"), 'botGoal initialiser fixed');
 });
 
 check('source: embed snippet escapes attributes, iframe is sandboxed', () => {

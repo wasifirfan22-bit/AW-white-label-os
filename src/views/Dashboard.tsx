@@ -49,6 +49,7 @@ import {
   type FormDraft,
 } from '../lib/drafts';
 import Dialer from '../components/Dialer';
+import { loadDashboardNav, saveDashboardNav } from '../lib/navState';
 import {
   phoneSetupKindLabel,
   phoneSetupStatusLabel,
@@ -231,8 +232,21 @@ export function newAgentFields(opts: {
 }
 
 export default function Dashboard(p: Props) {
-  const [tab, setTab] = useState<Tab>('home');
-  const [studioId, setStudioId] = useState<string | null>(null);
+  // Restore last tab + open studio agent after reload / navigation
+  // away and back (2026-12-13) instead of restarting at home.
+  const navOwnerKey = p.sellerEmail || 'demo';
+  const [initialNav] = useState(() => {
+    const own = loadDashboardNav(navOwnerKey);
+    // Seller email may not be resolved on first paint; the demo-key
+    // copy written then still holds the last place.
+    return own.tab !== 'home' || own.studioId ? own : loadDashboardNav('demo');
+  });
+  const [tab, setTab] = useState<Tab>(initialNav.tab);
+  const [studioId, setStudioId] = useState<string | null>(initialNav.studioId);
+  useEffect(() => {
+    saveDashboardNav(navOwnerKey, { tab, studioId });
+    saveDashboardNav('demo', { tab, studioId });
+  }, [navOwnerKey, tab, studioId]);
   const [dialerClientId, setDialerClientId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
 

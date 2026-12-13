@@ -9,6 +9,7 @@ import {
   type GuidedDraft,
 } from '../lib/drafts';
 import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
+import { loadAiHomeActiveChat, saveAiHomeActiveChat } from '../lib/navState';
 import {
   askSellerAssistant,
   getGeminiStatus,
@@ -635,7 +636,13 @@ export default function AIHome(p: AIHomeProps) {
       window.localStorage.setItem(chatHistoryKey(p.sellerId), JSON.stringify(chats.slice(0, 30)));
     } catch { /* storage full/blocked — history stays in memory */ }
   }, [chats, p.sellerId]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(() => {
+    const saved = loadAiHomeActiveChat(p.sellerId ?? 'demo');
+    return saved && chats.some((c) => c.id === saved) ? saved : null;
+  });
+  useEffect(() => {
+    saveAiHomeActiveChat(p.sellerId ?? 'demo', activeId);
+  }, [activeId, p.sellerId]);
   const [prompt, setPrompt] = useState('');
   const [initialType, setInitialType] = useState<AgentType>('both');
   const [seedPrompt, setSeedPrompt] = useState('');

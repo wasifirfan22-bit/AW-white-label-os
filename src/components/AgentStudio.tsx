@@ -8,6 +8,7 @@ import { buildDemoFromUrl } from '../lib/websiteDemo';
 import { TIMEZONES } from '../lib/config';
 import { trainingChecklist } from '../lib/brain';
 import { clampCustomWidth, escapeHtmlAttr, savedWebsiteUrl } from '../lib/chatbot';
+import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from '../lib/drafts';
 
 interface Props {
   agent: Agent;
@@ -147,27 +148,32 @@ function responsivenessLabel(v: number): string {
 
 export default function AgentStudio(p: Props) {
   const a = p.agent;
-  const [studioTab, setStudioTab] = useState<StudioTab>('agent');
+  // Unsaved-edit draft restore (2026-12-13): leaving the app or a
+  // reload no longer wipes studio/chatbot-builder work in progress.
+  const [savedDraft] = useState<Record<string, unknown> | null>(() => loadStudioDraft(a.id));
+  const dv = <T,>(key: string, fallback: T): T =>
+    savedDraft && savedDraft[key] !== undefined ? (savedDraft[key] as T) : fallback;
+  const [studioTab, setStudioTab] = useState<StudioTab>(() => dv<StudioTab>('studioTab', 'agent'));
   const [expandedCall, setExpandedCall] = useState<string | null>(null);
-  const [name, setName] = useState(a.name);
-  const [industry, setIndustry] = useState(a.industry);
-  const [agentType, setAgentType] = useState(a.agentType);
-  const [voiceGoal, setVoiceGoal] = useState(a.voiceGoal);
-  const [chatbotGoal, setChatbotGoal] = useState(a.chatbotGoal);
-  const [firstMessage, setFirstMessage] = useState(a.firstMessage);
-  const [systemPrompt, setSystemPrompt] = useState(a.systemPrompt);
-  const [knowledge, setKnowledge] = useState(a.knowledge);
-  const [personalityDefault, setPersonalityDefault] = useState(a.personalityDefault);
-  const [timezone, setTimezone] = useState(a.timezone);
-  const [language, setLanguage] = useState(a.language);
-  const [llmModel, setLlmModel] = useState(resolveGeminiModel(a.llmModel));
-  const [responsiveness, setResponsiveness] = useState(a.responsiveness);
-  const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(a.voiceProvider);
-  const [voiceName, setVoiceName] = useState(a.voiceName);
+  const [name, setName] = useState(() => dv('name', a.name));
+  const [industry, setIndustry] = useState(() => dv('industry', a.industry));
+  const [agentType, setAgentType] = useState(() => dv('agentType', a.agentType));
+  const [voiceGoal, setVoiceGoal] = useState(() => dv('voiceGoal', a.voiceGoal));
+  const [chatbotGoal, setChatbotGoal] = useState(() => dv('chatbotGoal', a.chatbotGoal));
+  const [firstMessage, setFirstMessage] = useState(() => dv('firstMessage', a.firstMessage));
+  const [systemPrompt, setSystemPrompt] = useState(() => dv('systemPrompt', a.systemPrompt));
+  const [knowledge, setKnowledge] = useState(() => dv('knowledge', a.knowledge));
+  const [personalityDefault, setPersonalityDefault] = useState(() => dv('personalityDefault', a.personalityDefault));
+  const [timezone, setTimezone] = useState(() => dv('timezone', a.timezone));
+  const [language, setLanguage] = useState(() => dv('language', a.language));
+  const [llmModel, setLlmModel] = useState(() => resolveGeminiModel(dv('llmModel', a.llmModel)));
+  const [responsiveness, setResponsiveness] = useState(() => dv('responsiveness', a.responsiveness));
+  const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>(() => dv('voiceProvider', a.voiceProvider));
+  const [voiceName, setVoiceName] = useState(() => dv('voiceName', a.voiceName));
   const [voiceSearch, setVoiceSearch] = useState('');
-  const [fields, setFields] = useState<DataField[]>(structuredClone(a.dataFields));
+  const [fields, setFields] = useState<DataField[]>(() => structuredClone(dv('fields', a.dataFields)));
   const [customLabel, setCustomLabel] = useState('');
-  const [widget, setWidget] = useState(structuredClone(a.widget));
+  const [widget, setWidget] = useState(() => structuredClone(dv('widget', a.widget)));
   // SECURITY (Batch 9 correction): no API-key fields exist in this
   // studio. A seller's LLM/voice key must never be typed into, stored in,
   // or sent from this browser — keys live only in encrypted server-side
@@ -175,8 +181,8 @@ export default function AgentStudio(p: Props) {
   // voiceKey are always saved as '' below; old saved values are scrubbed
   // on load in store.ts. Only has_llm_key / has_voice_key booleans are
   // ever written to Supabase (data.ts), never a key value.
-  const [transferPhone, setTransferPhone] = useState(a.transferPhone ?? '');
-  const [smsEnabled, setSmsEnabled] = useState(a.smsEnabled ?? false);
+  const [transferPhone, setTransferPhone] = useState(() => dv('transferPhone', a.transferPhone ?? ''));
+  const [smsEnabled, setSmsEnabled] = useState(() => dv('smsEnabled', a.smsEnabled ?? false));
   const [msg, setMsg] = useState('');
   const [srcTitle, setSrcTitle] = useState('');
   const [srcBody, setSrcBody] = useState('');
@@ -186,8 +192,8 @@ export default function AgentStudio(p: Props) {
   const [showDataModal, setShowDataModal] = useState(false);
   // Call Transfer / SMS actions (kept on the agent; in real mode they are
   // not yet a DB column, so they live in memory for this session).
-  const [transferActions, setTransferActions] = useState<TransferAction[]>(a.transferActions || []);
-  const [smsActions, setSmsActions] = useState<SmsAction[]>(a.smsActions || []);
+  const [transferActions, setTransferActions] = useState<TransferAction[]>(() => dv('transferActions', a.transferActions || []));
+  const [smsActions, setSmsActions] = useState<SmsAction[]>(() => dv('smsActions', a.smsActions || []));
   const [newTransferName, setNewTransferName] = useState('');
   const [newTransferPhone, setNewTransferPhone] = useState('');
   const [newSmsName, setNewSmsName] = useState('');
@@ -199,7 +205,7 @@ export default function AgentStudio(p: Props) {
   // Integrations
   const [appModal, setAppModal] = useState(false);
   const [appSearch, setAppSearch] = useState('');
-  const [integrationRequest, setIntegrationRequest] = useState(a.integrationRequest || '');
+  const [integrationRequest, setIntegrationRequest] = useState(() => dv('integrationRequest', a.integrationRequest || ''));
   // Bot Builder (Chatbot Builder modal)
   const [botOpen, setBotOpen] = useState(false);
   const [botTab, setBotTab] = useState<'setup' | 'goals' | 'settings' | 'appearance'>('setup');
@@ -219,14 +225,36 @@ export default function AgentStudio(p: Props) {
   const [kbPaste, setKbPaste] = useState('');
   const [botBusinessName, setBotBusinessName] = useState(p.client?.businessName ?? 'Business');
   const [botWebsite, setBotWebsite] = useState(p.client?.website || a.website || '');
-  const [botWaitTime, setBotWaitTime] = useState(a.botWaitTime || 'Instant');
-  const [botAnswerStyle, setBotAnswerStyle] = useState(a.botAnswerStyle || 'Friendly & concise');
-  const [botLlmModel, setBotLlmModel] = useState(resolveGeminiModel(a.botLlmModel));
-  const [botPersonality, setBotPersonality] = useState(a.botPersonality || '');
-  const [botGoal, setBotGoal] = useState(a.botGoal || a.chatbotGoal || '');
-  const [botAdditionalInfo, setBotAdditionalInfo] = useState(a.botAdditionalInfo || '');
-  const [botOfflineMessage, setBotOfflineMessage] = useState(a.botOfflineMessage || "We're away right now — leave a message and we'll get back to you.");
-  const [botLeadCapture, setBotLeadCapture] = useState(a.botLeadCapture ?? true);
+  const [botWaitTime, setBotWaitTime] = useState(() => dv('botWaitTime', a.botWaitTime || 'Instant'));
+  const [botAnswerStyle, setBotAnswerStyle] = useState(() => dv('botAnswerStyle', a.botAnswerStyle || 'Friendly & concise'));
+  const [botLlmModel, setBotLlmModel] = useState(() => resolveGeminiModel(dv('botLlmModel', a.botLlmModel)));
+  const [botPersonality, setBotPersonality] = useState(() => dv('botPersonality', a.botPersonality || ''));
+  const [botGoal, setBotGoal] = useState(() => dv('botGoal', a.botGoal || a.chatbotGoal || ''));
+  const [botAdditionalInfo, setBotAdditionalInfo] = useState(() => dv('botAdditionalInfo', a.botAdditionalInfo || ''));
+  const [botOfflineMessage, setBotOfflineMessage] = useState(() => dv('botOfflineMessage', a.botOfflineMessage || "We're away right now — leave a message and we'll get back to you."));
+  const [botLeadCapture, setBotLeadCapture] = useState(() => dv('botLeadCapture', a.botLeadCapture ?? true));
+
+  // Autosave unsaved edits (debounced) so navigation away / reload
+  // restores them; Save clears the draft.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      saveStudioDraft(a.id, {
+        studioTab, name, industry, agentType, voiceGoal, chatbotGoal,
+        firstMessage, systemPrompt, knowledge, personalityDefault,
+        timezone, language, llmModel, responsiveness, voiceProvider,
+        voiceName, fields, widget, transferPhone, smsEnabled,
+        transferActions, smsActions, integrationRequest, botWaitTime,
+        botAnswerStyle, botLlmModel, botPersonality, botGoal,
+        botAdditionalInfo, botOfflineMessage, botLeadCapture,
+      });
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [a.id, studioTab, name, industry, agentType, voiceGoal, chatbotGoal,
+    firstMessage, systemPrompt, knowledge, personalityDefault, timezone,
+    language, llmModel, responsiveness, voiceProvider, voiceName, fields,
+    widget, transferPhone, smsEnabled, transferActions, smsActions,
+    integrationRequest, botWaitTime, botAnswerStyle, botLlmModel,
+    botPersonality, botGoal, botAdditionalInfo, botOfflineMessage, botLeadCapture]);
 
   const businessName = p.client?.businessName ?? 'Business';
   const mySources = p.sources.filter((s) => s.agentId === a.id);
@@ -316,6 +344,7 @@ export default function AgentStudio(p: Props) {
   }
 
   function save() {
+    clearStudioDraft(a.id);
     p.onSave({
       ...a,
       name: name.trim() || a.name,

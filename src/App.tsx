@@ -17,6 +17,7 @@ import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentL
 import ChatWidget from './components/ChatWidget';
 import { listClientChats, mergeChatMessages, newChatSessionId, persistChatSession, shouldPersistChat } from './lib/chatPersist';
 import { fireWebhookEvent } from './lib/webhooks';
+import { clearLastRoute, loadLastRoute, saveLastRoute } from './lib/navState';
 import { confirmPaymentLink as confirmPaymentLinkDb } from './lib/realData';
 import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
@@ -639,6 +640,23 @@ export default function App() {
     // suspended / none stay on the login screen (blocked / pending-approval views).
   }, [screen.kind, session, role, clientRow, recoveryMode]);
 
+  // Return-to-app restore (2026-12-13): reload / tab discard with no
+  // hash used to dump a signed-in seller on landing/demo. When the
+  // session + role resolve and the URL names no screen, go back to
+  // the last signed-in route instead. An explicit hash always wins,
+  // and goHome (Back to home) is a deliberate tap after this ran.
+  const restoredRouteRef = useRef(false);
+  useEffect(() => {
+    if (!isRealMode || recoveryMode || restoredRouteRef.current) return;
+    if (screen.kind !== 'landing' || !session || role === 'unknown') return;
+    if (window.location.hash && window.location.hash !== '#') return;
+    const last = loadLastRoute();
+    restoredRouteRef.current = true;
+    if (last === '#/dashboard' && role === 'seller') goSellerDashboard();
+    else if (last === '#/owner' && role === 'admin') goOwner();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen.kind, session, role, recoveryMode]);
+
   // Real mode: load the signed-in client's portal data.
   useEffect(() => {
     if (!isRealMode || screen.kind !== 'portal' || !session) return;
@@ -728,11 +746,13 @@ export default function App() {
   }
 
   function goSellerDashboard() {
+    saveLastRoute('#/dashboard');
     window.location.hash = '#/dashboard';
     setScreen({ kind: 'dashboard' });
   }
 
   function goOwner() {
+    saveLastRoute('#/owner');
     window.location.hash = '#/owner';
     setScreen({ kind: 'owner' });
   }
@@ -760,6 +780,7 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    clearLastRoute();
     clearCachedSellerId();
     setPortalLinks({});
     setPortalChats({});
