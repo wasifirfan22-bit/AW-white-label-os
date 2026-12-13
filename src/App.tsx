@@ -11,6 +11,8 @@ import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
 import Pricing from './views/Pricing';
+import Marketing from './views/Marketing';
+import type { MarketingSlug } from './lib/marketing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
 import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentLinkDb, listClientPaymentLinks, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
@@ -60,6 +62,7 @@ import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDo
 type Screen =
   | { kind: 'landing' }
   | { kind: 'pricing' }
+  | { kind: 'marketing'; slug: MarketingSlug }
   | { kind: 'checkout' }
   | { kind: 'owner' }
   | { kind: 'login' }
@@ -111,7 +114,13 @@ export function parseHashRoute(rawHash: string): Screen | null {
   if (lower === '#/pricing') return { kind: 'pricing' };
   if (lower === '#/login') return { kind: 'login' };
   if (lower === '#/dashboard') return { kind: 'dashboard' };
-  if (lower === '#/checkout') return { kind: 'checkout' };
+  if (lower === '#/checkout' || lower === '#/get-started' || lower === '#/signup') return { kind: 'checkout' };
+  const marketingSlug = lower.replace('#/', '');
+  // Inline list keeps parseHashRoute pure/self-contained for tests;
+  // keep in sync with MARKETING_SLUGS in lib/marketing.ts.
+  if (['white-label','platform-overview','ai-call-agents','website-chatbots','ai-powered-landing-page','client-portal','how-it-works','use-cases','ai-voice-library','ai-integrations','income-calculator','faq','terms','privacy','refund-policy','cookie-policy','acceptable-use','data-processing'].includes(marketingSlug)) {
+    return { kind: 'marketing', slug: marketingSlug as MarketingSlug };
+  }
   const param = path.match(/^#\/(join|pay|embed|test|portal|s)\/([^/]+)$/i);
   if (param) {
     let id: string;
@@ -2141,6 +2150,20 @@ export default function App() {
         onSignIn={() => goLogin('signin')}
         onGetStarted={goCheckout}
         onHome={goHome}
+        signedIn={isRealMode ? Boolean(session) : false}
+        onDashboard={goDashboardByRole}
+      />
+    );
+  }
+
+  if (screen.kind === 'marketing') {
+    return (
+      <Marketing
+        slug={screen.slug}
+        settings={state.settings}
+        onHome={goHome}
+        onSignIn={() => goLogin('signin')}
+        onGetStarted={goCheckout}
         signedIn={isRealMode ? Boolean(session) : false}
         onDashboard={goDashboardByRole}
       />

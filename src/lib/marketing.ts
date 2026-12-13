@@ -1,0 +1,264 @@
+// Public marketing content for AW White Label Hub — our own words,
+// our own brand. Prices are never hard-coded here: pages receive the
+// live platform settings and read the same fee source as landing,
+// pricing and checkout (effectiveYearlyFee in config.ts), so the FAQ,
+// calculator and pricing page can never disagree.
+
+export type MarketingSlug =
+  | 'white-label'
+  | 'platform-overview'
+  | 'ai-call-agents'
+  | 'website-chatbots'
+  | 'ai-powered-landing-page'
+  | 'client-portal'
+  | 'how-it-works'
+  | 'use-cases'
+  | 'ai-voice-library'
+  | 'ai-integrations'
+  | 'income-calculator'
+  | 'faq'
+  | 'terms'
+  | 'privacy'
+  | 'refund-policy'
+  | 'cookie-policy'
+  | 'acceptable-use'
+  | 'data-processing';
+
+export const MARKETING_SLUGS: MarketingSlug[] = [
+  'white-label', 'platform-overview', 'ai-call-agents', 'website-chatbots',
+  'ai-powered-landing-page', 'client-portal', 'how-it-works', 'use-cases',
+  'ai-voice-library', 'ai-integrations', 'income-calculator', 'faq',
+  'terms', 'privacy', 'refund-policy', 'cookie-policy', 'acceptable-use',
+  'data-processing',
+];
+
+export function isMarketingSlug(v: string): v is MarketingSlug {
+  return (MARKETING_SLUGS as string[]).includes(v);
+}
+
+export interface MarketingSection { heading: string; body: string; bullets?: string[] }
+export interface MarketingPage {
+  slug: MarketingSlug;
+  eyebrow: string;
+  title: string;
+  intro: string;
+  sections: MarketingSection[];
+}
+
+export const MARKETING_PAGES: Record<string, MarketingPage> = {
+  'white-label': {
+    slug: 'white-label', eyebrow: 'White label', title: 'Your name on the door. Our engine inside.',
+    intro: 'You sell AI agents as your own product. Clients see your brand, your prices and your support — never ours.',
+    sections: [
+      { heading: 'Branded everywhere it matters', body: 'Your dashboard, client portal, landing page, payment pages and test links carry your business name, logo and accent colour.', bullets: ['Seller dashboard under your brand', 'Client portal under your brand', 'Your own landing page to win clients', 'Payment links in your name'] },
+      { heading: 'You set the prices', body: 'Charge each client what your market supports — monthly, yearly or per package. The platform fee you pay us stays the same however many clients you sign.' },
+      { heading: 'Custom domain', body: 'Run your seller pages on your own domain. Domain routing is Setup pending until it is switched on for your account; the platform pages work from day one.' },
+    ],
+  },
+  'platform-overview': {
+    slug: 'platform-overview', eyebrow: 'Platform overview', title: 'One dashboard to build, sell and manage agents.',
+    intro: 'Everything a seller needs in one place: build agents, onboard clients, take payments and watch results.',
+    sections: [
+      { heading: 'Build', body: 'Create a call agent, a website chatbot, or both — from a website link, pasted text or your own knowledge files. One trained brain answers on voice and chat, grounded in the business prices and timings you enter.', bullets: ['Agent builder with knowledge base', 'Chatbot builder with live preview', 'Test links before you publish'] },
+      { heading: 'Sell', body: 'A branded landing page, demo links, payment links and a prospects tracker help you turn conversations into paying clients.' },
+      { heading: 'Manage', body: 'Clients, leads, bookings, conversations, usage and billing sit in one dashboard. Clients get their own portal, so they never see another client’s data.' },
+    ],
+  },
+  'ai-call-agents': {
+    slug: 'ai-call-agents', eyebrow: 'AI call agents', title: 'An agent that answers, qualifies and books.',
+    intro: 'Your clients’ callers reach a polite AI receptionist that knows the business, answers from its real prices and timings, and books appointments field by field.',
+    sections: [
+      { heading: 'Grounded answers', body: 'The agent answers from the knowledge you train it on. If it does not know, it says so and takes a name and number instead of inventing an answer.' },
+      { heading: 'Bookings and leads', body: 'Appointments land in the calendar view; every enquiry becomes a lead with contact details your client can follow up.' },
+      { heading: 'Phone numbers and minutes', body: 'Buy a number once, then pay per minute from a wallet — number rent and call minutes are billed separately from the yearly platform fee. Real phone calls are Setup pending until telephony is connected for your account; test calls work in the browser today.' },
+    ],
+  },
+  'website-chatbots': {
+    slug: 'website-chatbots', eyebrow: 'Website chatbots', title: 'A chatbot that sells while the site sleeps.',
+    intro: 'Add a chat widget to any client website. It answers questions, captures leads and books appointments using the same trained brain as the call agent.',
+    sections: [
+      { heading: 'Fully editable', body: 'Greeting, personality, goals, colours, position, offline message and lead-capture behaviour are all yours to set, with a live preview over the client’s real website.' },
+      { heading: 'Simple to install', body: 'One embed snippet, or a direct link. Conversations and leads appear in the dashboard and the client portal.' },
+    ],
+  },
+  'ai-powered-landing-page': {
+    slug: 'ai-powered-landing-page', eyebrow: 'AI landing page', title: 'A landing page that demos itself.',
+    intro: 'Your seller landing page lets a prospect talk to a demo agent and picture it answering for their business — before you ever get on a call.',
+    sections: [
+      { heading: 'Prospects build their own demo', body: 'A visitor enters their website and gets a working demo agent and chatbot to try, under your brand.' },
+      { heading: 'Leads come to you', body: 'Every demo request lands in your prospects list with contact details, ready for your follow-up.' },
+    ],
+  },
+  'client-portal': {
+    slug: 'client-portal', eyebrow: 'Client portal', title: 'Every client gets their own front door.',
+    intro: 'Clients sign in to a portal under your brand to see their agents, calls, chats, leads, bookings and billing — and nothing belonging to anyone else.',
+    sections: [
+      { heading: 'Clear for non-technical owners', body: 'Plain screens, real numbers: enquiries captured, appointments booked, payments due.' },
+      { heading: 'Support built in', body: 'Clients message you from inside the portal; you reply from your dashboard.' },
+    ],
+  },
+  'how-it-works': {
+    slug: 'how-it-works', eyebrow: 'How it works', title: 'From sign-up to first client in seven steps.',
+    intro: 'No software to build and nothing to install. This is the whole journey:',
+    sections: [
+      { heading: 'The seven steps', body: '', bullets: [
+        '1. Create your seller account and pay the yearly platform fee.',
+        '2. Add your brand — name, logo and colour.',
+        '3. Build a demo agent from a prospect’s website link.',
+        '4. Send the demo and let the prospect talk to it.',
+        '5. Agree your price and send a payment link.',
+        '6. Onboard the client into their own portal and publish their agent.',
+        '7. Watch leads, bookings and usage from your dashboard, and repeat.',
+      ] },
+    ],
+  },
+  'use-cases': {
+    slug: 'use-cases', eyebrow: 'Use cases', title: 'Built for businesses that live on enquiries.',
+    intro: 'Any business that misses calls or answers the same questions all day is a candidate:',
+    sections: [
+      { heading: 'Where it earns its keep', body: '', bullets: ['Clinics and dentists — appointment booking and timings', 'Salons and barbers — services, prices and chair bookings', 'Restaurants — menus, hours and reservations', 'Real estate — viewing requests and lead capture', 'Gyms and studios — membership questions and trials', 'Home services — quotes, call-backs and job bookings'] },
+    ],
+  },
+  'ai-voice-library': {
+    slug: 'ai-voice-library', eyebrow: 'Voice library', title: 'Pick a voice that fits the business.',
+    intro: 'Choose the agent’s voice and speaking style in the builder, and preview it before you publish.',
+    sections: [
+      { heading: 'Preview before you publish', body: 'Hear the greeting and answers in the test call, adjust tone and pace, then publish when it sounds right.' },
+      { heading: 'Honest status', body: 'Browser test calls work today. Real phone-call voices go live when telephony is connected for your account — Setup pending until then.' },
+    ],
+  },
+  'ai-integrations': {
+    slug: 'ai-integrations', eyebrow: 'Integrations', title: 'Connects to the tools around it.',
+    intro: 'The platform is designed to sit inside a seller’s existing workflow, not replace it.',
+    sections: [
+      { heading: 'Available now', body: '', bullets: ['Website embed widget for any site', 'Webhooks for lead and booking events', 'Calendar export for bookings', 'Your own Gemini API key (bring your own key)', 'CSV export of leads and contacts'] },
+      { heading: 'Setup pending', body: 'Real phone calls, WhatsApp Business messaging, card checkout and live calendar sync switch on when the provider accounts are connected. We label them Setup pending rather than pretend they are live.' },
+    ],
+  },
+};
+
+export interface FaqItem { q: string; a: string }
+
+/** FAQ answers read prices from the same settings source as pricing. */
+export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): FaqItem[] {
+  const fee = `$${feeUsd.toLocaleString('en-US')}`;
+  return [
+    { q: 'What exactly am I buying?', a: `A white-label seller account on AW White Label Hub for one year: your own dashboard, agent and chatbot builders, client portals, landing page and payment links, all under your brand.` },
+    { q: 'How much does it cost?', a: `${fee} USD per year. That is the only platform fee — unlimited agents and clients for the full year.` },
+    { q: 'Is there a monthly plan?', a: 'No. One yearly plan keeps it simple and keeps your cost per client low.' },
+    { q: 'What else might I pay for?', a: `Optional extras are billed separately: a phone number is about $${phoneUsd}/month plus per-minute call usage from your wallet, and a custom domain is about $${domainUsd}/month. AI usage is included, or bring your own Gemini key and pay your provider directly.` },
+    { q: 'How do phone numbers and minutes work?', a: 'Buy a number once, then pay per minute for calls from a prepaid wallet. You set the markup your clients pay. Real calls are Setup pending until telephony is connected for your account.' },
+    { q: 'Can I use my own AI key?', a: 'Yes. Connect your own Gemini API key in Settings; it is stored encrypted on the server, never in the browser, and usage bills to your provider account.' },
+    { q: 'Do my clients see your brand?', a: 'No. Dashboards, portals, landing pages and payment pages carry your name and logo.' },
+    { q: 'How many clients can I add?', a: 'As many as you can sell. The yearly fee does not change with client count.' },
+    { q: 'How many agents can I build?', a: 'Unlimited agents and chatbots within your year.' },
+    { q: 'What do I charge my clients?', a: 'Your price is your decision. Many sellers charge a monthly retainer per client; the income calculator shows example maths, not a promise.' },
+    { q: 'How do clients pay me?', a: 'Send a payment link from your dashboard; clients pay by the methods you set up and you verify receipt. Card checkout is Setup pending.' },
+    { q: 'How do I pay for my seller account?', a: 'At checkout you enter your details, then pay by bank transfer using the details shown, upload the receipt, and your account activates after verification.' },
+    { q: 'How long does activation take?', a: 'After we verify your payment, your seller account is activated and you sign in with the same email you used at checkout.' },
+    { q: 'Can the agent book appointments?', a: 'Yes — it collects details field by field, reads the booking back for confirmation, and the appointment appears in the calendar view.' },
+    { q: 'What if the agent does not know an answer?', a: 'It says so honestly and takes a name and phone number as a lead instead of inventing prices or timings.' },
+    { q: 'Can I test before I sell?', a: 'Yes. Every agent has a test call and a shareable test link, and chatbots preview live over the client website.' },
+    { q: 'Does the chatbot work on any website?', a: 'Yes — one embed snippet works on most websites, and there is also a direct chat link.' },
+    { q: 'Can a client use their existing phone number?', a: 'Existing numbers can forward to the agent number. Real phone connections are Setup pending until telephony is connected.' },
+    { q: 'Is WhatsApp included?', a: 'WhatsApp Business messaging is Setup pending. Prepared WhatsApp messages for demos and payment links work today.' },
+    { q: 'What support do I get?', a: 'Message us on WhatsApp from the site footer, and use the in-platform support tools for your clients.' },
+    { q: 'What happens when my year ends?', a: 'Renew for another year to keep selling. Expired seller accounts are paused until renewed; your data is kept for renewal.' },
+    { q: 'Can I get a refund?', a: 'See the refund policy page. In short: talk to us first — if the platform cannot be activated for you, we make it right.' },
+  ];
+}
+
+export interface CalculatorInput {
+  clients: number;
+  pricePerClient: number;
+  yearlyFeeUsd: number;
+  numberPerClientUsd: number;
+  usagePerClientUsd: number;
+  domainUsd: number;
+}
+
+export interface CalculatorResult {
+  monthlyRevenue: number;
+  monthlyCosts: number;
+  monthlyProfit: number;
+  yearlyProfit: number;
+  breakEvenClients: number | null;
+}
+
+/** Example maths only — includes platform, number, usage and domain costs. */
+export function incomeCalculator(i: CalculatorInput): CalculatorResult {
+  const clients = Math.max(0, i.clients);
+  const monthlyRevenue = clients * Math.max(0, i.pricePerClient);
+  const monthlyCosts =
+    Math.max(0, i.yearlyFeeUsd) / 12 +
+    clients * (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd)) +
+    Math.max(0, i.domainUsd);
+  const monthlyProfit = monthlyRevenue - monthlyCosts;
+  const marginPerClient =
+    Math.max(0, i.pricePerClient) -
+    (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd));
+  const fixedMonthly = Math.max(0, i.yearlyFeeUsd) / 12 + Math.max(0, i.domainUsd);
+  const breakEvenClients = marginPerClient > 0 ? Math.ceil(fixedMonthly / marginPerClient) : null;
+  return { monthlyRevenue, monthlyCosts, monthlyProfit, yearlyProfit: monthlyProfit * 12, breakEvenClients };
+}
+
+export const LEGAL_PAGES: Record<string, MarketingPage> = {
+  terms: {
+    slug: 'terms', eyebrow: 'Legal', title: 'Terms of Service',
+    intro: 'Plain-language terms for using AW White Label Hub, provided by AW Tech Solutions.',
+    sections: [
+      { heading: 'The service', body: 'AW White Label Hub gives sellers a white-label dashboard to build and resell AI call agents and website chatbots. Features marked Setup pending are not yet live and are not part of the paid service until switched on.' },
+      { heading: 'Your account', body: 'You are responsible for your login, your clients, the prices you charge them, and the content you train agents on. Keep your password and API keys private.' },
+      { heading: 'Fees', body: 'The seller platform fee is charged yearly in US dollars at the price shown at checkout. Phone numbers, call minutes, domains and third-party usage are billed separately where shown.' },
+      { heading: 'Fair use', body: 'Do not use the platform for spam, fraud, impersonation, or anything unlawful. We may suspend accounts that put other sellers, clients or callers at risk.' },
+      { heading: 'Availability', body: 'We work to keep the platform running and updated, but no online service is guaranteed uninterrupted. Planned changes that affect sellers will be announced in the dashboard where practical.' },
+      { heading: 'Contact', body: 'Questions about these terms: message us on WhatsApp using the number in the site footer.' },
+    ],
+  },
+  privacy: {
+    slug: 'privacy', eyebrow: 'Legal', title: 'Privacy Policy',
+    intro: 'What we collect, why, and the choices you have.',
+    sections: [
+      { heading: 'What we collect', body: 'Account details (name, email, phone), business and client information you enter, agent knowledge you provide, and records the platform creates for you such as leads, bookings, conversations and payment requests.' },
+      { heading: 'Why', body: 'To run your seller account, power your agents, show your clients their portal, process payments you request, and support you.' },
+      { heading: 'API keys', body: 'Seller API keys are stored encrypted on the server and are never shown in the browser or to other sellers.' },
+      { heading: 'Sharing', body: 'We do not sell personal data. Data is shared only with the service providers needed to run the platform (hosting, database, AI and payment providers you connect).' },
+      { heading: 'Your choices', body: 'Ask us to export or delete your account data via WhatsApp. Client data you control as a seller is yours to manage in your dashboard.' },
+    ],
+  },
+  'refund-policy': {
+    slug: 'refund-policy', eyebrow: 'Legal', title: 'Refund Policy',
+    intro: 'How refunds work for the yearly seller fee.',
+    sections: [
+      { heading: 'Before activation', body: 'If you paid and your seller account cannot be activated, contact us and we will refund the platform fee to the original payment method where possible.' },
+      { heading: 'After activation', body: 'The yearly fee covers a year of platform access and is generally non-refundable once your account is active and usable. If something is genuinely broken and we cannot fix it, talk to us — we will make it right fairly.' },
+      { heading: 'Usage charges', body: 'Phone number rent, call minutes and third-party usage already consumed cannot be refunded. Unused wallet balance can be reviewed on request when an account closes.' },
+    ],
+  },
+  'cookie-policy': {
+    slug: 'cookie-policy', eyebrow: 'Legal', title: 'Cookie Policy',
+    intro: 'The small files this site stores in your browser.',
+    sections: [
+      { heading: 'What we store', body: 'Sign-in session data, your navigation and draft state so work is not lost when you leave and return, and basic preferences such as sound on/off.' },
+      { heading: 'What we do not do', body: 'We do not use advertising trackers on the platform pages. Clearing your browser storage signs you out and removes local drafts.' },
+    ],
+  },
+  'acceptable-use': {
+    slug: 'acceptable-use', eyebrow: 'Legal', title: 'Acceptable Use Policy',
+    intro: 'Rules that keep sellers, clients and callers safe.',
+    sections: [
+      { heading: 'Not allowed', body: '', bullets: ['Spam calls, messages or lead harvesting without consent', 'Impersonating another business or person', 'Deceptive pricing, fake reviews or invented claims in agent answers', 'Collecting card numbers or passwords through agents or chatbots', 'Any unlawful, harassing or discriminatory use'] },
+      { heading: 'Your responsibility', body: 'You are responsible for what your agents say and for having permission to contact the people your clients reach. Repeated or serious breaches can suspend your account.' },
+    ],
+  },
+  'data-processing': {
+    slug: 'data-processing', eyebrow: 'Legal', title: 'Data Processing Addendum',
+    intro: 'How client data is handled when you resell the platform.',
+    sections: [
+      { heading: 'Roles', body: 'For your clients’ data, you are the controller and AW Tech Solutions processes it only to provide the platform. For your own seller account data, we are the controller.' },
+      { heading: 'Security', body: 'Access is role-based with row-level security between sellers and clients. Secrets are encrypted server-side and never rendered in owner or seller views.' },
+      { heading: 'Sub-processors', body: 'Hosting, database, AI model and payment providers process data only as needed to run the service. Provider features marked Setup pending process nothing until connected.' },
+      { heading: 'Requests', body: 'Data export or deletion requests: contact us on WhatsApp and we will help you fulfil them for your clients.' },
+    ],
+  },
+};

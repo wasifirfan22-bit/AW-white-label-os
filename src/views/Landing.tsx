@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
 import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
 import LandingDemoAgent from '../components/LandingDemoAgent';
+import { SiteFooter } from '../components/SiteChrome';
 import { HERO_HEAD_IMAGE } from '../assets/heroHead';
 
 interface Props {
@@ -303,6 +304,9 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               <span className="cine-agent-role">AI assistant — here to help you get started</span>
               <span className="cine-greet-2">Hi, I&rsquo;m Ava. Talk to me — I&rsquo;ll show you how it works.</span>
               <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
+              <span className="cine-orb-state" role="status" aria-live="polite">
+                {orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
+              </span>
               <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap the orb for mic on/off'}</span>
             </div>
             {orbError && <p className="voice-error" role="alert">{orbError}</p>}
@@ -374,6 +378,10 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           )}
         </section>
       )}
+
+      <div className="landing-footer-wrap">
+        <SiteFooter onSignIn={onSellerLogin} supportEmail={settings.supportEmail?.trim() || null} />
+      </div>
 
       <div className={`cine-panel-layer${panelOpen ? ' is-open' : ''}`} aria-hidden={!panelOpen}>
         <button

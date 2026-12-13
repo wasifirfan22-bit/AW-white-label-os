@@ -3,7 +3,8 @@ import type { PlatformSettings } from '../lib/types';
 import { loadCheckoutPaymentDetails } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
 import { saneUsdFee } from '../lib/config';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
+import { PLATFORM_NAME, effectiveYearlyFee } from '../lib/config';
+import { SiteFooter, SiteHeader } from '../components/SiteChrome';
 
 interface Props {
   settings: PlatformSettings;
@@ -14,7 +15,6 @@ interface Props {
   onDashboard?: () => void;
 }
 
-const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello Wasif, I have a question about ${PLATFORM_NAME} pricing.`);
 
 const INCLUDED = [
   'White-label dashboard',
@@ -52,22 +52,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
 
   return (
     <div className="pricing-page">
-      <header className="pricing-header">
-        <button type="button" className="brand-row brand-btn" onClick={onHome} aria-label={`${PLATFORM_NAME} home`}>
-          <img src="/logo.svg" alt={`${COMPANY_NAME} logo`} className="logo" />
-          <strong>{PLATFORM_NAME}</strong>
-        </button>
-        <div className="row-actions">
-          {signedIn && onDashboard ? (
-            <button type="button" className="pill-btn black" onClick={onDashboard}>Dashboard</button>
-          ) : (
-            <>
-              <button type="button" className="pill-btn outline" onClick={onSignIn}>Sign in</button>
-              <button type="button" className="pill-btn black" onClick={onGetStarted}>Get Started</button>
-            </>
-          )}
-        </div>
-      </header>
+      <SiteHeader onHome={onHome} onSignIn={onSignIn} onGetStarted={onGetStarted} signedIn={signedIn} onDashboard={onDashboard} />
 
       <main className="pricing-main">
         <section className="pricing-intro">
@@ -130,6 +115,15 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           </div>
         </section>
 
+        <section className="pricing-card marketing-card">
+          <h2>Do the maths, then ask anything</h2>
+          <p>See example seller earnings with costs included, or read the full FAQ — prices there come from this same page, so they always match.</p>
+          <div className="row-actions">
+            <a className="pill-btn outline" href="#/income-calculator">Income calculator</a>
+            <a className="pill-btn outline" href="#/faq">Read the FAQ</a>
+          </div>
+        </section>
+
         <section className="pricing-cta">
           <p className="pricing-cta-fee">Annual Plan Fee · ${fee.toLocaleString()} · Billed annually</p>
           <h2>Start selling AI agents under your own brand.</h2>
@@ -137,37 +131,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
       </main>
 
-      <footer className="pricing-footer">
-        <div className="pricing-footer-grid">
-          <div>
-            <div className="brand-row">
-              <img src="/logo.svg" alt={`${COMPANY_NAME} logo`} className="logo" />
-              <strong>{PLATFORM_NAME}</strong>
-            </div>
-            <p className="muted small">by {COMPANY_NAME}</p>
-          </div>
-          <nav aria-label="Product">
-            <h3>Product</h3>
-            <button type="button" className="footer-link" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>Pricing</button>
-            <button type="button" className="footer-link" onClick={onSignIn}>Seller Login</button>
-          </nav>
-          <nav aria-label="Legal">
-            <h3>Legal</h3>
-            <a className="footer-link" href={WA} target="_blank" rel="noreferrer">Terms on request</a>
-            <a className="footer-link" href={WA} target="_blank" rel="noreferrer">Privacy on request</a>
-          </nav>
-          <div>
-            <h3>Contact</h3>
-            <a className="footer-link" href={WA} target="_blank" rel="noreferrer">WhatsApp: +{SUPPORT_WHATSAPP}</a>
-            {supportEmail && (
-              <a className="footer-link" href={`mailto:${supportEmail}`}>{supportEmail}</a>
-            )}
-          </div>
-        </div>
-        <div className="pricing-footer-bar">
-          <span>© {new Date().getFullYear()} {COMPANY_NAME}. All rights reserved.</span>
-        </div>
-      </footer>
+      <SiteFooter onSignIn={onSignIn} supportEmail={supportEmail} />
     </div>
   );
 }
