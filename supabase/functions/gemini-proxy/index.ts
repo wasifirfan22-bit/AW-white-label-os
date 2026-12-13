@@ -476,7 +476,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const callProvider = async (
     apiKey: string,
-  ): Promise<{ text: string } | { status: number } | { unreachable: true }> => {
+  ): Promise<
+    { text: string } | { status: number; providerMessage?: string } | { unreachable: true }
+  > => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
@@ -491,12 +493,37 @@ Deno.serve(async (req: Request): Promise<Response> => {
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: system }] },
             contents,
-            generationConfig: { temperature, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
+            // No thinkingConfig: gemini-3.5-flash-lite and
+            // gemini-flash-lite-latest reject thinkingBudget with a
+            // provider 400 INVALID_ARGUMENT (reproduced 2026-12-13);
+            // every allowed model answers fine without it.
+            generationConfig: { temperature, maxOutputTokens: 1024 },
           }),
           signal: controller.signal,
         },
       );
-      if (!res.ok) return { status: res.status };
+      if (!res.ok) {
+        // Sanitized provider message for server logs only — never the
+        // key, never user content, never echoed to the client. This
+        // makes the next provider failure diagnosable from logs alone.
+        let providerMessage: string | undefined;
+        try {
+          const err = (await res.json()) as {
+            error?: { message?: unknown; status?: unknown };
+          };
+          const msg = typeof err.error?.message === 'string' ? err.error.message : '';
+          const statusText = typeof err.error?.status === 'string' ? err.error.status : '';
+          providerMessage = [statusText, msg]
+            .filter(Boolean)
+            .join(': ')
+            .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+            .replace(/AQ\.[0-9A-Za-z_-]+/g, '[redacted]')
+            .slice(0, 200);
+        } catch {
+          providerMessage = undefined;
+        }
+        return { status: res.status, providerMessage };
+      }
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
@@ -520,16 +547,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Status only in the log — never the key, never the reason to client.
     console.warn(
       '[gemini-proxy] seller key attempt failed',
-      'status' in result ? `with status ${result.status}` : '(unreachable)',
+      'status' in result
+        ? `with status ${result.status}${result.providerMessage ? ` (${result.providerMessage})` : ''}`
+        : '(unreachable)',
       '; retrying with platform key',
     );
     result = await callProvider(platformKey);
   }
 
   if ('status' in result) {
-    // Status only — never echo the provider body (it can contain request
-    // details) and never log the key.
-    console.warn('[gemini-proxy] provider request failed with status', result.status);
+    // Status + sanitized provider message in server logs only — never
+    // echo it to the client and never log the key or user content.
+    console.warn(
+      '[gemini-proxy] provider request failed with status',
+      result.status,
+      result.providerMessage ?? '',
+    );
     return json(
       { error: 'The AI provider request failed. Please try again.', code: 'provider_error', status: result.status },
       502,

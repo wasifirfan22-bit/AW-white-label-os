@@ -28,9 +28,18 @@ check('history: trailing model dropped so question merges clean', () => {
   const out = helpers.sanitizeHistoryTurns([{ role: 'user', text: 'a' }, { role: 'agent', text: 'b' }]);
   assert.deepEqual(out, [{ role: 'user', text: 'a' }]);
 });
-check('proxy: thinking budget 0, output budget raised', () => {
-  assert.ok(proxy.includes('thinkingBudget: 0'));
+check('proxy: no thinkingConfig (lite models 400 on it), output budget raised', () => {
+  // Reproduced 2026-12-13: gemini-3.5-flash-lite and
+  // gemini-flash-lite-latest return provider 400 INVALID_ARGUMENT when
+  // generationConfig carries thinkingConfig.thinkingBudget; without it
+  // the exact proxy payload returns 200.
+  assert.ok(!proxy.includes('thinkingConfig: {'));
   assert.ok(proxy.includes('maxOutputTokens: 1024'));
+});
+check('proxy: provider failure logs sanitized message, never echoes it', () => {
+  assert.ok(proxy.includes('providerMessage'));
+  assert.ok(proxy.includes("[redacted]"));
+  assert.ok(!proxy.includes('error: result.providerMessage'));
 });
 check('client: session lookup time-boxed, 401 anon retry, status recomputes', () => {
   assert.ok(gemini.includes('Promise.race'));
