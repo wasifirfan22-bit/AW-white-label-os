@@ -600,6 +600,7 @@ interface AIHomeProps {
   onCreate: (input: GuidedAgentInput) => string;
   onCreated: (agentId: string) => void;
   onOpenAdvanced: () => void;
+  onLogout?: () => void;
 }
 
 function detectType(text: string): AgentType {
@@ -861,6 +862,9 @@ export default function AIHome(p: AIHomeProps) {
             <span>{p.brandName}</span>
           </span>
         </div>
+        {p.onLogout && (
+          <button type="button" className="ai-logout" onClick={p.onLogout}>Logout</button>
+        )}
       </aside>
 
       <div className="ai-home-main">
@@ -950,7 +954,7 @@ export default function AIHome(p: AIHomeProps) {
               ))}
             </div>
             {p.usageSummary && (
-              <p className="muted small" style={{ textAlign: 'center', marginTop: 16 }}>
+              <p className="ai-usage">
                 Usage — {p.usageSummary}
               </p>
             )}

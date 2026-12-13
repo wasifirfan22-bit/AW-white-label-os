@@ -561,15 +561,6 @@ export default function AgentStudio(p: Props) {
               <div className="muted small">{businessName} · {a.industry}</div>
             </div>
           </div>
-          <div className="studio-top-centre">
-            <span className="studio-robot" aria-hidden="true">
-              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="8" width="16" height="11" rx="3" /><path d="M12 8V4M8 4h8" /><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none" /><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none" /><path d="M9.5 16.5h5" /></svg>
-            </span>
-            <div>
-              <strong>Hey {p.sellerName ? p.sellerName.split(/\s+/)[0] : 'Seller'}</strong>
-              <div className="muted small">What&apos;s plan today?</div>
-            </div>
-          </div>
           <div className="studio-top-right">
             <button className="btn" onClick={openDialer}>Dialer</button>
             {p.onOpenAdvanced && <button className="btn" onClick={p.onOpenAdvanced}>Advanced</button>}

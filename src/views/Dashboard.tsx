@@ -287,6 +287,7 @@ export default function Dashboard(p: Props) {
   }, [navOwnerKey, tab, studioId]);
   const [dialerClientId, setDialerClientId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
 
   // Wave 7: platform-owner announcements, shown as a banner at the top.
   // Load failure (e.g. DELTA 18 not run yet) = no banner, no crash, and
@@ -763,10 +764,15 @@ export default function Dashboard(p: Props) {
   function selectTab(t: Tab) {
     setStudioId(null);
     setTab(t);
+    setNavOpen(false);
+    // New section starts at its heading, never mid-scroll.
+    requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
   }
 
   function openStudio(agentId: string) {
     setStudioId(agentId);
+    setNavOpen(false);
+    requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
   }
 
   const studioAgent = studioId ? eff.state.agents.find((a) => a.id === studioId) : undefined;
@@ -834,11 +840,12 @@ export default function Dashboard(p: Props) {
   }
 
   function navButton(item: { tab: Tab; label: string }) {
+    const isActive = studioAgent ? item.tab === 'agents' : tab === item.tab;
     return (
       <button
         key={item.tab}
-        className={`side-item ${tab === item.tab && !studioAgent ? 'active' : ''}`}
-        aria-current={tab === item.tab && !studioAgent ? 'page' : undefined}
+        className={`side-item ${isActive ? 'active' : ''}`}
+        aria-current={isActive ? 'page' : undefined}
         onClick={() => selectTab(item.tab)}
       >
         <NavIcon name={item.tab} /><span>{item.label}{countFor(item.tab)}</span>
@@ -877,14 +884,26 @@ export default function Dashboard(p: Props) {
 
       <div className={`dash-layout ${showGlobalNav ? '' : 'ai-home-full'}`}>
         {showGlobalNav && (
-          <aside className="side-nav" aria-label="Seller sections">
-            <div className="side-brand">
-              <img src={eff.state.brand.logoUrl || '/logo.svg'} alt="logo" className="logo" />
-              <div className="side-brand-meta">
-                <strong>{eff.state.brand.name}</strong>
-                <span>Seller Dashboard · {realMode ? 'Connected' : 'Demo mode'}</span>
+          <aside className={`side-nav${navOpen ? ' nav-open' : ''}`} aria-label="Seller sections">
+            <div className="side-top">
+              <div className="side-brand">
+                <img src={eff.state.brand.logoUrl || '/logo.svg'} alt="logo" className="logo" />
+                <div className="side-brand-meta">
+                  <strong>{eff.state.brand.name}</strong>
+                  <span>Seller Dashboard · {realMode ? 'Connected' : 'Demo mode'}</span>
+                </div>
               </div>
+              <button
+                type="button"
+                className="side-hamburger"
+                aria-label={navOpen ? 'Close menu' : 'Open menu'}
+                aria-expanded={navOpen}
+                onClick={() => setNavOpen((v) => !v)}
+              >
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+              </button>
             </div>
+            <div className="side-scroll">
             {NAV_SECTIONS.map((section) => (
               <div key={section.label ?? 'top'} className="side-group">
                 {section.label && <div className="side-section">{section.label}</div>}
@@ -898,6 +917,7 @@ export default function Dashboard(p: Props) {
             >
               <NavIcon name="overview" /><span>Advanced Dashboard</span>
             </button>
+            </div>
             <div className="side-bottom">
               <button
                 className={`side-item${tab === 'settings' && !studioAgent ? ' active' : ''}`}
@@ -1007,6 +1027,7 @@ export default function Dashboard(p: Props) {
                       onCreate={createGuidedAgent}
                       onCreated={openStudio}
                       onOpenAdvanced={() => selectTab('overview')}
+                      onLogout={p.onLogout}
                     />
                   )}
                   {tab === 'overview' && (
@@ -1014,7 +1035,7 @@ export default function Dashboard(p: Props) {
                       <div className="cta-row">
                         <button className="btn small ghost" onClick={() => selectTab('home')}>← Back to AI Home</button>
                       </div>
-                      <h2>Advanced Dashboard</h2>
+                      <h1>Advanced Dashboard</h1>
                       <p className="muted">Platform plan, revenue, and quick demo steps.</p>
                       <div className="grid4">
                         <div className="card kpi"><span className="kpi-num">{eff.state.clients.length}</span><span>Clients</span></div>
@@ -1211,19 +1232,20 @@ function ClientsTab(p: Props) {
 
   return (
     <>
+      <div className="page-head">
+        <h1>Clients</h1>
+        <p className="muted">Your business clients, their agents and portal access.</p>
+      </div>
       {/* Client self-signup (Step 3): share this link and businesses sign
           themselves up. Requests land here as 'pending' — approve before
-          the client can sign in to the portal. The link is rendered as
-          plain text as well as in the copy field: browser find does not
-          match text inside an <input>, so an input-only link is
-          effectively invisible when a seller searches for it. */}
+          the client can sign in to the portal. The link is shown once,
+          in the copy field. */}
       <div className="card wide">
         <h2>Client signup link</h2>
         <p className="muted">Share this link with a business — they create their own account and you approve it below. No one can sign in before approval.</p>
         {p.signupLink ? (
           <>
-            <p className="small" style={{ wordBreak: 'break-all' }}>{p.signupLink}</p>
-            <div className="cta-row">
+            <div className="cta-row link-row">
               <input value={p.signupLink} readOnly aria-label="Client signup link" style={{ flex: 1 }} />
               <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy signup link</button>
             </div>
@@ -1236,8 +1258,7 @@ function ClientsTab(p: Props) {
         <p className="muted">Your own branded page to share with businesses — it explains your offer and sends them to the signup link above. Set your brand name and logo in Settings to make it fully yours; until then it loads with fallback branding.</p>
         {p.landingLink ? (
           <>
-            <p className="small" style={{ wordBreak: 'break-all' }}>{p.landingLink}</p>
-            <div className="cta-row">
+            <div className="cta-row link-row">
               <input value={p.landingLink} readOnly aria-label="Your landing page link" style={{ flex: 1 }} />
               <button className="btn small" type="button" onClick={() => { void copyText(p.landingLink ?? ''); setMsg('Landing page link copied.'); }}>Copy landing page link</button>
               <a className="btn small" href={p.landingLink} target="_blank" rel="noreferrer">Open</a>
@@ -1489,7 +1510,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         <label>Your name
           <input value={p.sellerName} readOnly aria-label="Your name" />
         </label>
-        <label>Your email
+        <label className="span-2">Your email
           <input value={p.sellerEmail} readOnly aria-label="Your email" />
         </label>
         <label>Brand name
@@ -1868,10 +1889,10 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
 
   return (
     <>
-      <div className="card wide">
+      <div className="agents-panel">
         <div className="agents-head">
           <div>
-            <h2>Agents</h2>
+            <h1>AI Agents</h1>
             <p className="muted">Manage your AI workforce.</p>
           </div>
           <div className="row-actions">
@@ -1916,7 +1937,7 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
                 <div className="agent-card-top">
                   <span className="talk-avatar" aria-hidden="true">{initials}</span>
                   <div className="client-main">
-                    <strong>{a.name}</strong> <span className="tag">ADMIN</span>
+                    <span className="agent-name-row"><strong>{a.name}</strong><span className="tag">ADMIN</span></span>
                     <div className="muted small">{a.industry} · {typeLabel(a.agentType)}</div>
                   </div>
                   <span className="tag">{statusBadge(a)}</span>
@@ -2216,6 +2237,10 @@ function NumbersTab(p: Props & { realMode: boolean }) {
 
   return (
     <>
+      <div className="page-head">
+        <h1>Phone Numbers</h1>
+        <p className="muted">Buy a number once, then pay per minute from your wallet.</p>
+      </div>
       <PhoneBillingPanel realMode={p.realMode} agents={p.state.agents} clients={p.state.clients} />
       <div className="card wide">
         <h2>Phone Numbers — connect a number to your agent</h2>
@@ -2851,6 +2876,10 @@ function PaymentsTab(p: Props) {
 
   return (
     <>
+      <div className="page-head">
+        <h1>Payments</h1>
+        <p className="muted">Payment records and payment links for your clients.</p>
+      </div>
       <form
         className="card wide"
         onSubmit={(e) => {

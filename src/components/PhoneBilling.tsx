@@ -293,7 +293,7 @@ export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
             The first month&apos;s rent is charged when the number is bought.</>
           : 'No rate is configured for this country yet.'}
       </p>
-      <button type="button" className="btn primary" disabled title="Telephony provider is not connected yet">
+      <button type="button" className="btn primary buy-number-btn" disabled title="Telephony provider is not connected yet">
         Buy number — Setup pending
       </button>
       <p className="muted small">

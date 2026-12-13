@@ -1744,3 +1744,107 @@ input:focus, select:focus, textarea:focus {
   .studio-topbar { padding: 18px; }
   .tabs { margin-bottom: 16px; }
 }
+
+/* ---- Interior faults fix 2026-12-13 (screen-verified list) ---- */
+/* 1+2+9+12 Sidebar: full brand text, fixed brand top, scrolling nav,
+   Logout pinned bottom, Advanced Dashboard one line + white pill. */
+.side-nav { flex-basis: 272px; overflow: hidden; }
+.side-top { flex: none; display: flex; align-items: flex-start; gap: 8px; }
+.side-brand { flex: 1 1 auto; min-width: 0; padding: 2px 4px 18px; }
+.side-brand .logo { width: 38px; height: 38px; flex: none; }
+.side-brand-meta strong, .side-brand-meta span {
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere;
+}
+.side-brand-meta strong { font-size: 15px; }
+.side-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent;
+}
+.side-scroll::-webkit-scrollbar { width: 5px; }
+.side-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.25); border-radius: 999px; }
+.side-bottom { flex: none; margin-top: 0; }
+.side-item { flex: none; }
+.side-item > span { white-space: nowrap; }
+.side-advanced { border-top: none; margin-top: 18px; padding-top: 11px; position: relative; }
+.side-advanced::before {
+  content: ""; position: absolute; top: -9px; left: 14px; right: 14px;
+  border-top: 1px solid rgba(255,255,255,.12);
+}
+.side-advanced.active::before { display: none; }
+.side-hamburger {
+  display: none; flex: none; margin-left: auto; cursor: pointer;
+  background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.18);
+  border-radius: 12px; padding: 8px 10px; line-height: 0;
+}
+/* 4 Page headings */
+.page-head { margin: 2px 0 20px; }
+.page-head h1 { margin: 0 0 6px; }
+.page-head p { margin: 0; }
+.agents-head h1 { margin: 0 0 6px; }
+.agents-head p { margin: 0; }
+/* 5 Clients link row: URL once, input grows, no stray text */
+.link-row { align-items: center; flex-wrap: wrap; }
+.link-row input { flex: 1 1 320px; min-width: 0; }
+/* 6 Warning not link-like; Buy button clearly primary even disabled */
+.err { color: #b91c1c; font-weight: 600; text-decoration: none; }
+.buy-number-btn:disabled { opacity: .72; background: #111; border-color: #111; color: #fff; }
+/* 7 Studio: tabs wrap (no thick scrollbar/cutoff), tidy header card */
+.tabs { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; }
+.studio-topbar { justify-content: space-between; }
+.studio-top-right { display: flex; gap: 10px; flex-wrap: wrap; margin-left: auto; align-items: center; }
+/* 8 AI Agents: no giant white panel, badge aligned with name */
+.agents-panel { margin-bottom: 20px; }
+.agents-panel > input { width: 100%; box-sizing: border-box; background: #fff; }
+.agent-card-top { align-items: flex-start; }
+.agent-name-row { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-name-row .tag { flex: none; }
+.agent-card-top > .tag { margin-left: auto; flex: none; }
+/* 9 Settings email not truncated */
+.form-grid label.span-2 { grid-column: span 2; }
+.form-grid label input, .form-grid label select { width: 100%; box-sizing: border-box; min-width: 0; }
+/* 10 AI Home flush full-height, seller name full, usage readable, logout */
+.dash-layout.ai-home-full .dash-main { padding: 0; }
+.dash-layout.ai-home-full .dash-main > * { max-width: none; margin: 0; }
+.ai-home-layout { grid-template-columns: 252px minmax(0, 1fr); width: 100%; }
+.ai-home-side { display: flex; flex-direction: column; min-height: 0; }
+.ai-seller-meta strong, .ai-seller-meta span {
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere;
+}
+.ai-logout {
+  margin-top: 10px; width: 100%; cursor: pointer; font: inherit;
+  background: transparent; color: rgba(255,255,255,.72);
+  border: 1px solid rgba(255,255,255,.18); border-radius: 999px;
+  padding: 10px 16px; font-weight: 650; font-size: 14px; text-align: center;
+}
+.ai-logout:hover { background: rgba(255,255,255,.10); color: #fff; }
+.ai-usage {
+  text-align: center; margin: 18px auto 0; max-width: 640px;
+  color: rgba(255,255,255,.82); font-size: 13.5px; font-weight: 600; line-height: 1.55;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12);
+  border-radius: 999px; padding: 9px 18px;
+}
+/* 11 Mobile: compact top bar + hamburger drawer, content first */
+@media (max-width: 860px) {
+  .side-nav { width: 100%; height: auto; position: sticky; top: 0; z-index: 40; padding: 14px 14px 12px; overflow: visible; }
+  .side-brand { padding-bottom: 2px; }
+  .side-hamburger { display: inline-flex; }
+  .side-scroll, .side-bottom { display: none; }
+  .side-nav.nav-open .side-scroll {
+    display: flex; max-height: 62dvh; overflow-y: auto; margin-top: 12px;
+  }
+  .side-nav.nav-open .side-bottom { display: block; margin-top: 10px; }
+  .side-group { flex-direction: column; flex-wrap: nowrap; gap: 2px; }
+  .side-item { width: 100%; padding: 11px 16px; font-size: 14.5px; }
+  .side-section { margin: 14px 14px 6px; }
+  .form-grid label.span-2 { grid-column: span 1; }
+  .ai-home-layout { grid-template-columns: 1fr; }
+  .ai-home-top { flex-wrap: wrap; gap: 10px; }
+  .ai-advanced-btn { white-space: nowrap; }
+  .ai-usage { border-radius: 16px; }
+  .studio-top-right { margin-left: 0; }
+}
+.ai-history { min-height: 0; overflow-y: auto; }
+.ai-seller-pill, .ai-logout { flex: none; }
+.agent-card-top .client-main { flex: 1 1 auto; min-width: 0; }
+.tab { padding: 11px 13px; font-size: 14px; }
