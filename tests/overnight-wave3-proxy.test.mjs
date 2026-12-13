@@ -122,7 +122,7 @@ check('handler wiring: 429/403/413 codes, Retry-After, env, text-then-parse', ()
 });
 
 check('existing contract preserved: models, caps, auth, provider call', () => {
-  assert.ok(src.includes("const ALLOWED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']"));
+  assert.ok(src.includes("const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest']"));
   assert.ok(src.includes('const MAX_QUESTION_CHARS = 2000'));
   assert.ok(src.includes('const MAX_KNOWLEDGE_CHARS = 20000'));
   assert.ok(src.includes('const MAX_HISTORY_TURNS = 8'));

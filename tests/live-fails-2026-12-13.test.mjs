@@ -21,7 +21,7 @@ check('proxy payload capped under 64KB even with huge history/knowledge', () => 
     question: 'q'.repeat(5000),
     knowledge: 'k'.repeat(100000),
     businessName: 'b'.repeat(500),
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     temperature: 0.3,
     history: Array.from({ length: 50 }, () => ({ role: 'user', text: 'h'.repeat(5000) })),
     brainPrompt: 'p'.repeat(100000),

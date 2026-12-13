@@ -96,7 +96,7 @@ create table if not exists public.agents (
   personality_default boolean not null default true,
   timezone text not null default 'Asia/Karachi',
   language text not null default 'English+Urdu mix',
-  llm_model text not null default 'gemini-2.5-flash',
+  llm_model text not null default 'gemini-3.5-flash-lite',
   responsiveness int not null default 50 check (responsiveness between 0 and 100),
   voice_provider text not null default 'OpenAI' check (voice_provider in ('OpenAI', 'ElevenLabs')),
   voice_name text not null default 'Alloy',

@@ -35,7 +35,7 @@ function seedAgent(partial: Partial<Agent> & Pick<Agent, 'id' | 'clientId' | 'na
     personalityDefault: true,
     timezone: 'America/New_York',
     language: 'English',
-    llmModel: 'gemini-2.5-flash',
+    llmModel: 'gemini-3.5-flash-lite',
     responsiveness: 50,
     voiceProvider: 'OpenAI',
     voiceName: 'Alloy',

@@ -79,8 +79,8 @@ Request: `{ question, knowledge?, businessName?, model?, temperature?,
 history?: [{ role: "user" | "agent", text }], brainPrompt? }`
 Response: `{ text, model, source: "server" }`
 
-- Models are allowlisted: `gemini-2.5-flash`, `gemini-2.5-flash-lite`,
-  `gemini-2.0-flash` (anything else resolves to the default).
+- Models are allowlisted: `gemini-3.5-flash-lite`, `gemini-3.5-flash-lite`,
+  `gemini-flash-lite-latest` (anything else resolves to the default).
 - Input caps: question 2,000 characters, knowledge and brain prompt
   20,000 each, history last 8 turns.
 - Abuse protections (the anon key is public, so any bearer can call this

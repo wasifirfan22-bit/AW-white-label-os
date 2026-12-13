@@ -206,7 +206,7 @@ async function loadAgentKnowledge(
   };
 }
 
-const ALLOWED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
 
 async function askGemini(
   question: string,
@@ -219,7 +219,7 @@ async function askGemini(
   if (!apiKey) return null;
   const model = ALLOWED_MODELS.includes(modelRaw.trim().toLowerCase())
     ? modelRaw.trim().toLowerCase()
-    : 'gemini-2.5-flash';
+    : 'gemini-3.5-flash-lite';
   const system = [
     systemPrompt.trim() ||
       `You are the WhatsApp assistant for ${businessName}. Answer the customer using ONLY the business knowledge below.`,

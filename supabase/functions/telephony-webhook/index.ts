@@ -36,8 +36,8 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
 
-const ALLOWED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const MAX_KNOWLEDGE_CHARS = 20000;
 const MAX_SPOKEN_CHARS = 700;
 

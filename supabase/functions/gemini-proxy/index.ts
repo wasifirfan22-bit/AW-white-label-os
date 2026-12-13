@@ -60,8 +60,8 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 // Same allowlist the frontend offers (src/lib/gemini.ts GEMINI_MODELS).
-const ALLOWED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 const MAX_QUESTION_CHARS = 2000;
 const MAX_KNOWLEDGE_CHARS = 20000;

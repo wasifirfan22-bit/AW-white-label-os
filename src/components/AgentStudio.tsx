@@ -60,9 +60,9 @@ import { resolveGeminiModel, GEMINI_MODELS } from '../lib/gemini';
 // Gemini — so those choices are gone. The model picked here is the model
 // the agent's answers really come from (chatbot.ts → askGeminiDetailed).
 const LLM_MODELS: { value: string; label: string }[] = [
-  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (recommended)' },
-  { value: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (fastest)' },
-  { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (recommended)' },
+  { value: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (fastest)' },
+  { value: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite (latest)' },
 ];
 const BOT_LLM_MODELS: { value: string; label: string }[] = LLM_MODELS;
 const WAIT_TIMES = ['Instant', '1 Second', '2 Seconds', '5 Seconds'];

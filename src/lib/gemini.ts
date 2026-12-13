@@ -22,15 +22,17 @@
 // Only models this app can actually call (Gemini API). Legacy stored names
 // such as "GPT-4.1" or "Claude Sonnet" are normalised to the default below
 // by resolveGeminiModel — those providers are not wired in this phase.
-export const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'] as const;
 export type GeminiModel = (typeof GEMINI_MODELS)[number];
-export const DEFAULT_GEMINI_MODEL: GeminiModel = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL: GeminiModel = 'gemini-3.5-flash-lite';
 
 export function resolveGeminiModel(raw?: string | null): GeminiModel {
   const v = (raw ?? '').trim().toLowerCase();
-  if (v === 'gemini-2.5-flash-lite') return 'gemini-2.5-flash-lite';
-  if (v === 'gemini-2.0-flash') return 'gemini-2.0-flash';
-  if (v === 'gemini-2.5-flash' || v === 'gemini flash') return 'gemini-2.5-flash';
+  if (v === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
+  if (v === 'gemini-flash-lite-latest') return 'gemini-flash-lite-latest';
+  if (v === 'gemini-3.5-flash-lite' || v === 'gemini flash') return 'gemini-3.5-flash-lite';
+  // Retired 2.x Flash models 404 for new API keys since 2026-12 — stored
+  // agents using them resolve to the default above.
   // Legacy / unwired names (GPT-4.1, Claude, Gemini Pro, ...) fall back to
   // the default Gemini model — never pretend another provider was called.
   return DEFAULT_GEMINI_MODEL;

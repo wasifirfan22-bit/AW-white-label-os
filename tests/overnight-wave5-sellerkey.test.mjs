@@ -194,7 +194,7 @@ check('gemini-proxy: existing contract intact (limits, origin, models)', () => {
   assert.ok(proxySrc.includes('const RATE_LIMIT_MAX_REQUESTS = 30'));
   assert.ok(proxySrc.includes('const MAX_BODY_BYTES = 64 * 1024'));
   assert.ok(proxySrc.includes("Deno.env.get('ALLOWED_ORIGINS')"));
-  assert.ok(proxySrc.includes("const ALLOWED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']"));
+  assert.ok(proxySrc.includes("const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest']"));
   assert.ok(proxySrc.includes("code: 'rate_limited'") && proxySrc.includes("code: 'origin_not_allowed'"));
   assert.ok(proxySrc.includes("code: 'payload_too_large'") && proxySrc.includes("code: 'not_configured'"));
   assert.ok(proxySrc.includes("source: 'server'"), 'response shape unchanged');

@@ -57,12 +57,12 @@ function setEnv({ supabase = true, browserKey = true } = {}) {
 
 await check('proxy first: contract URL, anon headers, body fields, answer used', async () => {
   setEnv();
-  proxyReply = { status: 200, body: { text: 'Proxy answer', model: 'gemini-2.5-flash-lite' } };
+  proxyReply = { status: 200, body: { text: 'Proxy answer', model: 'gemini-3.5-flash-lite' } };
   const answer = await askGeminiDetailed('Haircut price?', 'Haircut $25', 'Glow Salon', {
     brainPrompt: 'BRAIN', history: [{ role: 'user', text: 'hi' }], temperature: 0.2,
   });
   assert.equal(answer.text, 'Proxy answer');
-  assert.equal(answer.model, 'gemini-2.5-flash-lite');
+  assert.equal(answer.model, 'gemini-3.5-flash-lite');
   assert.equal(calls.length, 1, 'direct path must not run when proxy answers');
   const [call] = proxyCalls();
   assert.equal(call.url, 'https://example.supabase.co/functions/v1/gemini-proxy');
@@ -110,7 +110,7 @@ await check('status honesty: configured-but-unverified proxy is not ready', asyn
   assert.equal(geminiConnectionStatus(), 'unverified');
   assert.equal(await initGeminiStatus(), 'unverified');
   // First real proxy answer flips it to ready — and only then.
-  proxyReply = { status: 200, body: { text: 'Proxy answer', model: 'gemini-2.5-flash' } };
+  proxyReply = { status: 200, body: { text: 'Proxy answer', model: 'gemini-3.5-flash-lite' } };
   const answer = await askGeminiDetailed('Hi?', 'k', 'Biz');
   assert.equal(answer.text, 'Proxy answer');
   assert.equal(geminiConnectionStatus(), 'ready');
@@ -120,7 +120,7 @@ await check('status honesty: configured-but-unverified proxy is not ready', asyn
 
 await check('proxy-only build (no browser key): seller assistant answers via proxy', async () => {
   setEnv({ browserKey: false });
-  proxyReply = { status: 200, body: { text: 'Assistant via proxy', model: 'gemini-2.5-flash' } };
+  proxyReply = { status: 200, body: { text: 'Assistant via proxy', model: 'gemini-3.5-flash-lite' } };
   const answer = await askSellerAssistant(
     'How do I price this?',
     { sellerName: 'Seller', brandName: 'AW Tech Solutions', agentCount: 2, clientCount: 1, leadCount: 3 },
@@ -152,7 +152,7 @@ await check('no Supabase env: proxy skipped, direct path unchanged', async () =>
 
 await check('empty proxy answer counts as failure and falls back', async () => {
   setEnv();
-  proxyReply = { status: 200, body: { text: '   ', model: 'gemini-2.5-flash' } };
+  proxyReply = { status: 200, body: { text: '   ', model: 'gemini-3.5-flash-lite' } };
   const answer = await askGeminiDetailed('Hi?', 'k', 'Biz');
   assert.equal(answer.text, 'Direct answer');
   assert.equal(getGeminiProxyStatus(), 'unavailable');
