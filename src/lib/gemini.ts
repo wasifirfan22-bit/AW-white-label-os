@@ -206,21 +206,36 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
       // Dynamic import keeps this module loadable in plain node tests
       // (extensionless static imports are not) and avoids a cycle.
       const { supabase } = await import('./supabase');
-      const { data } = supabase ? await supabase.auth.getSession() : { data: null };
+      // Time-boxed: a hung session lookup in the AI Studio preview used
+      // to eat the whole request timeout before fetch even started.
+      const sessionPromise = supabase ? supabase.auth.getSession() : Promise.resolve({ data: null });
+      const { data } = await Promise.race([
+        sessionPromise,
+        new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 3000)),
+      ]);
       if (data?.session?.access_token) bearer = data.session.access_token;
     } catch { /* anon path still works */ }
-    const res = await fetch(`${config.url}/functions/v1/gemini-proxy`, {
+    const callProxy = (token: string) => fetch(`${config.url}/functions/v1/gemini-proxy`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         apikey: config.anonKey,
-        Authorization: `Bearer ${bearer}`,
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(capProxyPayload(payload)),
       signal: controller.signal,
     });
+    let res = await callProxy(bearer);
+    // Stale/expired seller session JWT: gateway 401s before the function
+    // runs. One retry on the public anon key (platform key server-side)
+    // keeps AI answering instead of reading offline all session.
+    if (res.status === 401 && bearer !== config.anonKey) {
+      console.warn('[Gemini] session token rejected by proxy gateway — retrying with anon key');
+      res = await callProxy(config.anonKey);
+    }
     if (!res.ok) {
       proxyFailedThisSession = true;
+      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
       const retryAfter = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
       proxyRetryAfterMs = Date.now() + proxyCooldownMs(res.status, retryAfter);
       let reason = '';
@@ -238,6 +253,7 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
     const text = typeof data?.text === 'string' ? data.text.trim() : '';
     if (!text) {
       proxyFailedThisSession = true;
+      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
       proxyRetryAfterMs = Date.now() + proxyCooldownMs(502);
       console.warn('[Gemini] server proxy returned no answer — will retry after a short cooldown');
       return null;
@@ -250,6 +266,7 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
     return { text, model: resolveGeminiModel(data?.model ?? payload.model) };
   } catch {
     proxyFailedThisSession = true;
+    if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
     proxyRetryAfterMs = Date.now() + proxyCooldownMs(0);
     console.warn('[Gemini] server proxy request error — will retry after a short cooldown');
     return null;
@@ -503,7 +520,10 @@ export async function initGeminiStatus(): Promise<GeminiConnectionStatus> {
 
 /** Last initialised status, or a fresh check if init has not run yet. */
 export function getGeminiStatus(): GeminiConnectionStatus {
-  return cachedGeminiStatus ?? geminiConnectionStatus();
+  // 'ready' is sticky; anything else is recomputed so the pill cannot
+  // stay stuck on 'AI checking…' after a failed (or recovered) call.
+  if (cachedGeminiStatus === 'ready') return 'ready';
+  return geminiConnectionStatus();
 }
 
 /**

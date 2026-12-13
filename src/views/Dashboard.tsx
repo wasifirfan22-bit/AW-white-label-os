@@ -43,8 +43,11 @@ import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../l
 import { sellerLandingLink } from '../lib/sellerLanding';
 import { computeUsage, formatMinutes } from '../lib/usage';
 import {
+  clearBrandDraft,
   clearFormDraft,
+  loadBrandDraft,
   loadFormDraft,
+  saveBrandDraft,
   saveFormDraft,
   type FormDraft,
 } from '../lib/drafts';
@@ -904,7 +907,7 @@ export default function Dashboard(p: Props) {
                       sellerName={sellerName}
                       sellerId={sellerIdForLink || 'demo'}
                       brandName={eff.state.brand.name}
-                      landingLink={signupLink}
+                      landingLink={landingLink}
                       prospects={eff.state.prospects}
                       onCreate={createGuidedAgent}
                       onCreated={openStudio}
@@ -2380,12 +2383,29 @@ const MONO_SHADES = [
 ];
 
 function LandingTab(p: Props) {
-  const [name, setName] = useState(p.state.brand.name);
+  // Draft key from the seller id inside the landing link (#/s/<id>).
+  const draftId = (() => {
+    const m = (p.landingLink ?? '').match(/#\/s\/([^/?#]+)/);
+    return m ? decodeURIComponent(m[1]) : 'demo';
+  })();
+  const [brandDraft] = useState(() => loadBrandDraft(draftId));
+  const [name, setName] = useState(brandDraft?.name ?? p.state.brand.name);
   const [shade, setShade] = useState(
-    MONO_SHADES.some((s) => s.value === p.state.brand.accent) ? p.state.brand.accent : '#111111',
+    brandDraft?.shade && MONO_SHADES.some((s) => s.value === brandDraft.shade)
+      ? brandDraft.shade
+      : MONO_SHADES.some((s) => s.value === p.state.brand.accent) ? p.state.brand.accent : '#111111',
   );
-  const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
+  const [logoUrl, setLogoUrl] = useState(brandDraft?.logoUrl ?? p.state.brand.logoUrl);
   const [msg, setMsg] = useState('');
+  // Autosave unsaved branding edits so reload/return restores them.
+  useEffect(() => {
+    if (name === p.state.brand.name && shade === p.state.brand.accent && logoUrl === p.state.brand.logoUrl) {
+      clearBrandDraft(draftId);
+    } else {
+      saveBrandDraft(draftId, { name, shade, logoUrl });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, shade, logoUrl, draftId]);
 
   function onLogoFile(file: File | undefined) {
     if (!file) return;
@@ -2401,7 +2421,9 @@ function LandingTab(p: Props) {
     reader.readAsDataURL(file);
   }
 
-  const landingUrl = `${window.location.origin}${window.location.pathname}`;
+  // The seller's own public page (#/s/<sellerId>) — never the bare
+  // platform origin, which opened the platform landing instead.
+  const landingUrl = p.landingLink ?? '';
 
   return (
     <>
@@ -2412,10 +2434,14 @@ function LandingTab(p: Props) {
           A custom domain will be connected in Phase 2 (${p.state.settings.domainPriceUsd}/month, from settings).
         </p>
         <div className="cta-row">
-          <button className="btn primary" onClick={p.onOpenLanding}>Open Landing Preview</button>
-          <button className="btn" onClick={async () => setMsg((await copyText(landingUrl)) ? 'Landing link copied.' : 'Copy failed.')}>Copy Landing Link</button>
+          {landingUrl ? (
+            <a className="btn primary" href={landingUrl} target="_blank" rel="noreferrer">Open Landing Preview</a>
+          ) : (
+            <button className="btn primary" disabled>Open Landing Preview</button>
+          )}
+          <button className="btn" disabled={!landingUrl} onClick={async () => setMsg((await copyText(landingUrl)) ? 'Landing link copied.' : 'Copy failed.')}>Copy Landing Link</button>
         </div>
-        <p className="muted small">{landingUrl}</p>
+        <p className="muted small">{landingUrl || 'Your landing link is loading…'}</p>
       </div>
 
       <div className="card wide">
@@ -2442,7 +2468,7 @@ function LandingTab(p: Props) {
         <div className="cta-row">
           <button
             className="btn primary"
-            onClick={() => { p.onSetBrand(name.trim() || p.state.brand.name, shade, logoUrl); setMsg('Branding saved. Check the new name and logo in the header above.'); }}
+            onClick={() => { p.onSetBrand(name.trim() || p.state.brand.name, shade, logoUrl); clearBrandDraft(draftId); setMsg('Branding saved. Check the new name and logo in the header above.'); }}
           >
             Save Branding
           </button>

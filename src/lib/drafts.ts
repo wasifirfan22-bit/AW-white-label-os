@@ -174,3 +174,29 @@ export function clearStudioDraft(agentId: string): void {
   if (!s) return;
   try { s.removeItem(studioDraftKey(agentId)); } catch { /* ignore */ }
 }
+
+// ---- Seller branding unsaved draft (2026-12-13) ----
+// Brand name/shade/logo edits in LandingTab lived only in component
+// state; reload lost them while other drafts persisted. Autosave per
+// seller, restore on return, clear on Save Branding.
+export interface BrandDraft { name: string; shade: string; logoUrl: string }
+export const BRAND_DRAFT_PREFIX = 'awsp_brand_draft_v1';
+export function brandDraftKey(draftId: string): string {
+  return `${BRAND_DRAFT_PREFIX}:${draftId || 'demo'}`;
+}
+export function loadBrandDraft(draftId: string): BrandDraft | null {
+  const d = readDraft<BrandDraft>(brandDraftKey(draftId));
+  if (!d || typeof d.name !== 'string') return null;
+  return { name: d.name, shade: typeof d.shade === 'string' ? d.shade : '', logoUrl: typeof d.logoUrl === 'string' ? d.logoUrl : '' };
+}
+export function saveBrandDraft(draftId: string, d: BrandDraft): void {
+  // Logo data URLs can be large; keep the draft writable by dropping an
+  // oversized logo rather than losing name/shade with it.
+  const logoUrl = d.logoUrl && d.logoUrl.length <= 700_000 ? d.logoUrl : '';
+  writeDraft(brandDraftKey(draftId), { ...d, logoUrl });
+}
+export function clearBrandDraft(draftId: string): void {
+  const st = storage();
+  if (!st) return;
+  try { st.removeItem(brandDraftKey(draftId)); } catch { /* ignore */ }
+}

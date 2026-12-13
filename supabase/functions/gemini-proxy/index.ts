@@ -156,6 +156,25 @@ function payloadTooLarge(contentLengthRaw, byteLength) {
   if (typeof byteLength === 'number' && byteLength > MAX_BODY_BYTES) return true;
   return false;
 }
+// Gemini requires contents to start with a user turn and alternate
+// user/model. Persisted AI Home history can start with an agent greeting
+// or hold consecutive same-role turns (offline replies), which made the
+// provider reject the whole request (400) and AI Home read offline.
+// Merge same-role turns and drop a leading model turn.
+function sanitizeHistoryTurns(turns) {
+  const out = [];
+  for (const turn of turns || []) {
+    const text = String((turn && turn.text) || '').trim();
+    if (!text) continue;
+    const role = turn.role === 'agent' || turn.role === 'model' ? 'model' : 'user';
+    if (out.length === 0 && role === 'model') continue;
+    const last = out[out.length - 1];
+    if (last && last.role === role) last.text = last.text + '\n' + text;
+    else out.push({ role, text });
+  }
+  while (out.length && out[out.length - 1].role === 'model') out.pop();
+  return out;
+}
 // --- end abuse protections ---
 
 // --- seller key decryption (pure helpers; tests extract this section) ---
@@ -431,15 +450,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
         knowledge.trim() || '(No business knowledge has been added yet.)',
       ].join('\n');
 
-  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
   const history: HistoryTurn[] = Array.isArray(body.history) ? (body.history as HistoryTurn[]) : [];
-  for (const turn of history.slice(-MAX_HISTORY_TURNS)) {
-    const text = asCappedString(turn?.text, MAX_HISTORY_TURN_CHARS).trim();
-    if (!text) continue;
-    const role = turn?.role === 'agent' || turn?.role === 'model' ? 'model' : 'user';
-    contents.push({ role, parts: [{ text }] });
-  }
-  contents.push({ role: 'user', parts: [{ text: question }] });
+  const cleanTurns = sanitizeHistoryTurns(
+    history.slice(-MAX_HISTORY_TURNS).map((turn) => ({
+      role: turn?.role,
+      text: asCappedString(turn?.text, MAX_HISTORY_TURN_CHARS),
+    })),
+  );
+  const contents: Array<{ role: string; parts: Array<{ text: string }> }> =
+    cleanTurns.map((t) => ({ role: t.role, parts: [{ text: t.text }] }));
+  const lastTurn = contents[contents.length - 1];
+  if (lastTurn && lastTurn.role === 'user') lastTurn.parts[0].text += '\n' + question;
+  else contents.push({ role: 'user', parts: [{ text: question }] });
 
   // Seller's own key first when this is a signed-in seller session with
   // one saved; platform key otherwise and as the silent fallback. The
@@ -469,7 +491,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: system }] },
             contents,
-            generationConfig: { temperature, maxOutputTokens: 500 },
+            generationConfig: { temperature, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
           }),
           signal: controller.signal,
         },
