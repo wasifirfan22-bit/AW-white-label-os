@@ -1985,21 +1985,31 @@ input:focus, select:focus, textarea:focus {
 
 
 /* ---- Final 2 visual faults 2026-12-14 (retest of 2483035) ---- */
-/* 1 Desktop/tablet sidebar: compact enough that every nav item incl.
-   Landing Page fits at rest at 800-900px viewport height, no clipping.
-   Budget at 800px: nav padding 28 + brand ~46 + 4 section labels ~96
-   + 12 scroll items x33 + advanced gap + bottom 3x33 + divider ~730. */
+/* 1 Desktop/tablet sidebar: ALL items visible at rest, no scroll, at
+   760-806px viewport height (retest d619b0f: FINANCE+HELP hid below
+   the fold at 1920x806 — old budget missed item borders and the
+   brand name/subtitle wrapping to two lines each).
+   Real worst-case budget: nav padding 22 + brand (name 2x16.8 +
+   subtitle 2x14.3 + pad 8 = 70) + nav gaps 4 + 12 scroll items
+   x30.2 (6+6 padding, 13.5px/1.2 text, 2 border) + 4 section
+   labels x22.4 + group gaps 6 + advanced margin 8 + scroll pad 4
+   + bottom (divider/pad/margin 10 + 3 items x30.2 + gaps 2)
+   = ~669px, fits 760px with ~90px spare. */
 @media (min-width: 721px) {
-  .side-nav { padding: 16px 14px 12px; }
-  .side-brand { padding: 0 4px 10px; }
-  .side-brand .logo { width: 34px; height: 34px; }
-  .side-section { margin: 11px 12px 4px; font-size: 10px; }
-  .side-scroll { gap: 1px; padding-bottom: 6px; }
-  .side-item { padding: 8px 14px; font-size: 14px; line-height: 1.25; }
-  .side-item .side-icon { width: 16px; height: 16px; }
-  .side-advanced { margin-top: 12px; padding-top: 8px; }
-  .side-advanced::before { top: -6px; }
-  .side-bottom { padding-top: 8px; margin-top: 4px; }
+  .side-nav { padding: 12px 12px 10px; }
+  .side-brand { padding: 0 4px 8px; gap: 10px; }
+  .side-brand .logo { width: 30px; height: 30px; border-radius: 9px; }
+  .side-brand-meta { line-height: 1.2; }
+  .side-brand-meta strong { font-size: 14px; }
+  .side-brand-meta span { font-size: 11px; }
+  .side-section { margin: 8px 12px 3px; font-size: 9.5px; line-height: 1.2; }
+  .side-scroll { gap: 0; padding-bottom: 4px; }
+  .side-group { gap: 1px; }
+  .side-item { padding: 6px 13px; font-size: 13.5px; line-height: 1.2; gap: 10px; }
+  .side-item .side-icon { width: 15px; height: 15px; }
+  .side-advanced { margin-top: 8px; padding-top: 6px; }
+  .side-advanced::before { top: -5px; }
+  .side-bottom { padding-top: 6px; margin-top: 3px; gap: 1px; }
 }
 /* 2 Signup/landing URL: wrapping read-only field, full URL readable
    without interaction (no single-line truncation) on every width. */
