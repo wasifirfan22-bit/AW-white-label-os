@@ -1246,7 +1246,7 @@ function ClientsTab(p: Props) {
         {p.signupLink ? (
           <>
             <div className="cta-row link-row">
-              <input value={p.signupLink} readOnly aria-label="Client signup link" style={{ flex: 1 }} />
+              <textarea className="link-url-field" value={p.signupLink} readOnly rows={2} aria-label="Client signup link" />
               <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy signup link</button>
             </div>
           </>
@@ -1259,7 +1259,7 @@ function ClientsTab(p: Props) {
         {p.landingLink ? (
           <>
             <div className="cta-row link-row">
-              <input value={p.landingLink} readOnly aria-label="Your landing page link" style={{ flex: 1 }} />
+              <textarea className="link-url-field" value={p.landingLink} readOnly rows={2} aria-label="Your landing page link" />
               <button className="btn small" type="button" onClick={() => { void copyText(p.landingLink ?? ''); setMsg('Landing page link copied.'); }}>Copy landing page link</button>
               <a className="btn small" href={p.landingLink} target="_blank" rel="noreferrer">Open</a>
             </div>

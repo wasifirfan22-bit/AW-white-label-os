@@ -1982,3 +1982,34 @@ input:focus, select:focus, textarea:focus {
   }
   .studio-top-right .btn { flex: 1 1 auto; }
 }
+
+
+/* ---- Final 2 visual faults 2026-12-14 (retest of 2483035) ---- */
+/* 1 Desktop/tablet sidebar: compact enough that every nav item incl.
+   Landing Page fits at rest at 800-900px viewport height, no clipping.
+   Budget at 800px: nav padding 28 + brand ~46 + 4 section labels ~96
+   + 12 scroll items x33 + advanced gap + bottom 3x33 + divider ~730. */
+@media (min-width: 721px) {
+  .side-nav { padding: 16px 14px 12px; }
+  .side-brand { padding: 0 4px 10px; }
+  .side-brand .logo { width: 34px; height: 34px; }
+  .side-section { margin: 11px 12px 4px; font-size: 10px; }
+  .side-scroll { gap: 1px; padding-bottom: 6px; }
+  .side-item { padding: 8px 14px; font-size: 14px; line-height: 1.25; }
+  .side-item .side-icon { width: 16px; height: 16px; }
+  .side-advanced { margin-top: 12px; padding-top: 8px; }
+  .side-advanced::before { top: -6px; }
+  .side-bottom { padding-top: 8px; margin-top: 4px; }
+}
+/* 2 Signup/landing URL: wrapping read-only field, full URL readable
+   without interaction (no single-line truncation) on every width. */
+.link-row .link-url-field {
+  flex: 1 1 320px; min-width: 0; width: 100%; box-sizing: border-box;
+  font-size: 12.5px; line-height: 1.5; letter-spacing: -0.01em;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all;
+  overflow: hidden; resize: none;
+}
+@media (max-width: 720px) {
+  .link-row .link-url-field { flex: none; width: 100%; font-size: 12px; }
+  .link-row .btn { align-self: flex-start; }
+}
