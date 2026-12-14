@@ -24,22 +24,28 @@ ok(bottom.indexOf('Advanced Dashboard') > -1
 ok(!dash.slice(dash.indexOf('className="side-scroll"'), dash.indexOf('className="side-bottom"'))
   .includes('Advanced Dashboard'), 'Advanced not in scroll area');
 // Exact CSS values the budget is computed from (no estimates):
-ok(css.includes('.side-nav { padding: 10px 12px 8px; gap: 2px; }'), 'nav padding/gap exact');
-ok(css.includes('.side-brand { padding: 0 4px 6px; gap: 10px; }'), 'brand padding exact');
-ok(css.includes('.side-brand .logo { width: 28px; height: 28px;'), 'brand logo exact');
-ok(css.includes('height: 28px; min-height: 28px; padding: 5px 13px;'), 'fixed 28px items');
-ok(css.includes('.side-section { margin: 6px 12px 3px; font-size: 9.5px; line-height: 1.2; }'), 'label exact');
-ok(css.includes('.side-bottom { padding-top: 6px; margin-top: 4px; gap: 1px; }'), 'bottom exact');
+// <=470px design (bb14682 retest: ~500px actually available in
+// AI Studio fullscreen; 581.6px budget clipped Referrals/HELP)
+ok(css.includes('.side-nav { padding: 5px 10px; gap: 0; }'), 'nav padding/gap exact');
+ok(css.includes('.side-brand { height: 28px; padding: 0 2px 4px; gap: 8px;'), 'brand 24+4 exact');
+ok(css.includes('.side-brand .logo { width: 24px; height: 24px;'), 'brand logo 24 exact');
+ok(css.includes('height: 24px; min-height: 24px; padding: 0 10px;'), 'fixed 24px items');
+ok(css.includes('font-size: 13px; line-height: 1.2; gap: 8px;'), 'item font 13 exact');
+ok(css.includes('.side-item .side-icon { width: 14px; height: 14px; }'), 'icon 14 exact');
+ok(css.includes('height: 16px; margin: 0; padding: 0 10px;'), 'label 16 total exact');
+ok(css.includes('.side-scroll { gap: 0; padding: 0;'), 'scroll gaps zero');
+ok(css.includes('.side-group { gap: 0; }'), 'group gaps zero');
+ok(css.includes('.side-bottom { padding-top: 4px; margin-top: 2px; gap: 0; }'), 'bottom exact');
 ok(css.includes('scrollbar-width: none;'), 'no visible scrollbar');
 ok(css.includes('.side-advanced::before { display: none; }'), 'no divider arc/clip');
-// Exact total: nav pad 18 + brand 36 + nav gaps 4
-//   + scroll (11x28 + 4x(6+11.4+3) + group gaps 6 + pad 2)
-//   + bottom (border 1 + pad 6 + margin 4 + 4x28 + gaps 3)
-const budget = 18 + 36 + 4
-  + (11 * 28 + 4 * (6 + 9.5 * 1.2 + 3) + 6 + 2)
-  + (1 + 6 + 4 + 4 * 28 + 3);
-ok(Math.abs(budget - 581.6) < 0.01, `exact budget ${budget.toFixed(1)}px`);
-ok(budget <= 640, 'sidebar total <=640px, all items at rest');
+// Exact total: nav pad 10 + brand 28 (24+4) + nav gap 0
+//   + scroll (11x24 + 4 labels x16 + gaps 0 + pad 0)
+//   + bottom (border 1 + pad 4 + margin 2 + 4x24 + gaps 0)
+const budget = 10 + 28 + 0
+  + (11 * 24 + 4 * 16 + 0 + 0)
+  + (1 + 4 + 2 + 4 * 24 + 0);
+ok(budget === 469, `exact budget ${budget}px`);
+ok(budget <= 470, 'sidebar total <=470px, all items at rest');
 // URL fields wrap fully, no truncation
 ok(dash.includes('<textarea className="link-url-field" value={p.signupLink}'),'signup URL textarea');
 ok(dash.includes('<textarea className="link-url-field" value={p.landingLink}'),'landing URL textarea');

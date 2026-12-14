@@ -2068,3 +2068,45 @@ input:focus, select:focus, textarea:focus {
   .side-advanced::before { display: none; }
   .side-bottom { padding-top: 6px; margin-top: 4px; gap: 1px; }
 }
+
+/* ---- Sidebar <=470px exact-fit 2026-12-14 (bb14682 retest) ----
+   Screen truth: AI Studio fullscreen leaves only ~500px for the
+   sidebar, so the 581.6px budget still clipped Referrals and hid
+   HELP. Designed for <=470px total, exact inventory:
+     scroll 11 items (Dashboard, BUILD 2, MANAGE 3, FINANCE 3,
+       HELP 2) + 4 section labels
+     bottom 4 items (Advanced Dashboard, Settings, Notifications,
+       Logout)
+   Exact height (all fixed, border-box, no wrap growth):
+     nav padding 5+5 = 10, nav gap 0
+     brand 24 single line + padding-bottom 4 = 28
+     scroll 11x24 + 4 labels x16 + gaps 0 + padding 0 = 328
+     bottom border 1 + padding-top 4 + margin-top 2 + 4x24 = 103
+     TOTAL = 469px (target <=470) */
+@media (min-width: 721px) {
+  .side-nav { padding: 5px 10px; gap: 0; }
+  .side-brand { height: 28px; padding: 0 2px 4px; gap: 8px; align-items: center; }
+  .side-brand .logo { width: 24px; height: 24px; border-radius: 7px; }
+  .side-brand-meta { flex-direction: row; align-items: baseline; gap: 6px; line-height: 1.2; }
+  .side-brand-meta strong {
+    font-size: 13.5px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; overflow-wrap: normal;
+  }
+  .side-brand-meta span {
+    font-size: 10.5px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; overflow-wrap: normal;
+  }
+  .side-section {
+    height: 16px; margin: 0; padding: 0 10px;
+    font-size: 9px; line-height: 16px; letter-spacing: .16em;
+  }
+  .side-scroll { gap: 0; padding: 0; scroll-padding-top: 0; }
+  .side-group { gap: 0; }
+  .side-item {
+    height: 24px; min-height: 24px; padding: 0 10px;
+    font-size: 13px; line-height: 1.2; gap: 8px; border-radius: 8px;
+  }
+  .side-item .side-icon { width: 14px; height: 14px; }
+  .side-advanced { margin-top: 0; padding-top: 0; }
+  .side-bottom { padding-top: 4px; margin-top: 2px; gap: 0; }
+}
