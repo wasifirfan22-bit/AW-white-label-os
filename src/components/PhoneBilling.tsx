@@ -116,7 +116,7 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
       }
       if (result.setupPending) {
         setMsg(
-          `Card top-up is Setup pending — card payments are not connected on the server yet, so nothing was charged and your balance is unchanged. Your ${formatCents(topupCents)} top-up request is recorded as pending; pay manually (bank transfer) and the balance is credited after verification.`,
+          `Card top-up is Setup pending — nothing was charged. Your ${formatCents(topupCents)} request is recorded as pending; pay by bank transfer, credited after verification.`,
         );
       } else {
         setErr(result.error ?? 'Card top-up could not be started.');
@@ -136,7 +136,7 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
         return;
       }
       setMsg(
-        `Manual top-up request recorded (${formatCents(request.amountCents)}, pending). Pay by bank transfer using the platform payment details, then message support with the receipt — your wallet is credited only after the payment is verified. Balance is unchanged until then.`,
+        `Top-up request recorded (${formatCents(request.amountCents)}, pending). Pay by bank transfer and send support the receipt — credited after verification.`,
       );
       await refresh();
     } finally {
@@ -156,11 +156,11 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
     const markupNum = markup.trim() ? Number(markup) : null;
     if (Number.isNaN(perMinute) || Number.isNaN(rent)
       || (markupNum !== null && (!Number.isInteger(markupNum) || markupNum < 0 || markupNum > 1000))) {
-      setErr('Enter valid non-negative amounts (markup is a whole percent, 0–1000), or leave a field blank to use the base rate.');
+      setErr('Enter non-negative amounts (markup: whole percent 0–1000), or leave blank for the base rate.');
       return;
     }
     if (!realMode) {
-      setMsg('Demo mode: client pricing is shown for preview only and is not saved. In your live account it saves to your seller pricing and applies to every call charge.');
+      setMsg('Demo mode: pricing is preview-only, not saved.');
       return;
     }
     setBusy(true);
@@ -174,7 +174,7 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
         setErr(`Client pricing could not be saved: ${error}`);
         return;
       }
-      setMsg('Client pricing saved. New call charges use these rates; your wallet is still debited at the platform base rate.');
+      setMsg('Client pricing saved. Your wallet is still debited at the base rate.');
       await refresh();
     } finally {
       setBusy(false);
@@ -185,13 +185,11 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
     <div className="card wide">
       <h2>Phone wallet &amp; per-minute billing</h2>
       <p className="muted">
-        Buy a number once (monthly rent from your wallet), then pay per billed minute for calls
-        and per SMS. Top up the wallet first — calls pause automatically at a $0.00 balance.
+        Monthly number rent + per-minute calls/SMS, from your wallet. Calls pause at $0.00.
       </p>
       {unavailable && (
         <p className="err">
-          Wallet storage is not available yet (database update pending), so balances and top-ups
-          cannot be shown or recorded right now. Rates below are the platform defaults for preview.
+          Wallet storage unavailable (database update pending) — balances/top-ups cannot be shown yet. Rates are platform defaults.
         </p>
       )}
       {loadError && <p className="err">Wallet could not be loaded: {loadError}</p>}
@@ -249,9 +247,8 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
         </div>
       ) : (
         <p className="muted">
-          Demo mode: top-ups are disabled{demoSample ? ' and the sample balance above is not real money' : ` and the balance stays ${formatCents(0)}`}. In your live
-          account you top up by card or bank transfer and the wallet is credited after payment
-          verification — never before.
+          Demo mode: top-ups disabled{demoSample ? ' and the sample balance above is not real money' : ` and the balance stays ${formatCents(0)}`}.
+          Live: card/bank top-up, credited after verification.
         </p>
       )}
       {billing && billing.topupRequests.length > 0 && (
@@ -289,20 +286,18 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
       </div>
       <p className="muted">
         {inbound
-          ? <>A {country} number costs <strong>{formatCents(inbound.numberRentCents)}/month</strong> rent
-            plus <strong>{formatRatePerMinute(inbound.perMinuteCents)}</strong> inbound
+          ? <>{country} number: <strong>{formatCents(inbound.numberRentCents)}/month</strong> rent
+            + <strong>{formatRatePerMinute(inbound.perMinuteCents)}</strong> inbound
             {outbound && <>, <strong>{formatRatePerMinute(outbound.perMinuteCents)}</strong> outbound</>},
-            debited from your wallet{selectedAgent ? <> for {selectedAgent.name}{selectedClient ? ` (${selectedClient.businessName})` : ''}</> : ''}.
-            The first month&apos;s rent is charged when the number is bought.</>
+            from your wallet{selectedAgent ? <> for {selectedAgent.name}{selectedClient ? ` (${selectedClient.businessName})` : ''}</> : ''}.
+            First month charged at purchase.</>
           : 'No rate is configured for this country yet.'}
       </p>
       <button type="button" className="btn primary buy-number-btn" disabled title="Telephony provider is not connected yet">
         Buy number — Setup pending
       </button>
       <p className="muted small">
-        Number purchase opens when the telephony provider is connected on the server. Until then
-        no number is bought, reserved or charged — record a setup request below and it is
-        completed when telephony goes live.
+        Purchase opens when telephony connects. Nothing is bought or charged until then — record a request below.
       </p>
 
       {billing && billing.numbers.length > 0 && (
@@ -328,9 +323,7 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
 
       <h3>Your client pricing (markup)</h3>
       <p className="muted">
-        What you charge your clients per minute and per number. Your wallet is debited at the
-        platform base rate; the difference is your margin. Leave a field blank to use the markup
-        percent, or leave all blank to charge the base rate.
+        Your client prices. Wallet is debited at base rate; the difference is your margin. Blank = markup %, all blank = base rate.
       </p>
       <div className="form-grid">
         <label>Client price per minute ($)
@@ -378,8 +371,8 @@ export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: Pan
       ) : (
         <p className="muted">
           {realMode
-            ? 'No wallet activity yet. Top-ups, number rent, call minutes and SMS charges will appear here with the balance after each entry.'
-            : 'Demo mode: no transactions. Real top-ups, rent and per-minute charges appear here in your live account.'}
+            ? 'No wallet activity yet.'
+            : 'Demo mode: no transactions.'}
         </p>
       )}
       {err && <p className="err">{err}</p>}
@@ -477,7 +470,7 @@ export function OwnerPhoneRatesEditor({ realMode }: { realMode: boolean }) {
       });
     }
     if (!realMode) {
-      setMsg('Demo mode: rates are preview-only here. In the live owner account they save to phone_rates and every seller wallet charge uses them.');
+      setMsg('Demo mode: rates are preview-only, not saved.');
       return;
     }
     setBusy(true);
@@ -489,7 +482,7 @@ export function OwnerPhoneRatesEditor({ realMode }: { realMode: boolean }) {
           return;
         }
       }
-      setMsg('Phone rates saved. Seller dashboards and call/SMS charges now use these base rates.');
+      setMsg('Phone rates saved.');
     } finally {
       setBusy(false);
     }
@@ -499,15 +492,11 @@ export function OwnerPhoneRatesEditor({ realMode }: { realMode: boolean }) {
     <>
       <h3>Phone billing base rates (USD)</h3>
       <p className="muted">
-        What sellers pay from their wallet: monthly number rent plus per-minute call charges
-        (per message for SMS). <strong>*</strong> is the default rate for every country; add a
-        dial-code row (e.g. +44) to price a country differently. Sellers set their own client
-        markup on top of these base rates.
+        Seller wallet charges: number rent + per-minute calls (per SMS). <strong>*</strong> = default; add a dial-code row (e.g. +44) per country.
       </p>
       {unavailable && (
         <p className="err">
-          Rate storage is not available yet (database update DELTA #19 pending) — showing the
-          seed defaults. Saving works once that update has run.
+          Rate storage unavailable (database update DELTA #19 pending) — showing seed defaults.
         </p>
       )}
       {drafts.map((d, i) => (

@@ -59,12 +59,8 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <span className="eyebrow-pill">Pricing</span>
           <h1 className="pricing-headline">One plan. Your brand.<br />Your clients.</h1>
           <p className="pricing-para">
-            {PLATFORM_NAME} gives you a complete white-label platform to build and sell AI agents
-            under your own name. One yearly fee in US dollars covers your dashboard, your agents and your clients — sell to businesses in the US, UK, Dubai/UAE and worldwide, under your own brand. Your clients are billed in US dollars (USD).
-          </p>
-          <p className="pricing-para">
-            You set the prices your clients pay. We keep the platform running, updated and ready
-            to sell — so you can focus on signing clients, not building software.
+            Build and sell AI agents under your own name. One yearly USD fee covers your
+            dashboard, agents and clients — unlimited, worldwide. You set your client prices.
           </p>
         </section>
 
@@ -72,7 +68,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
             <p className="pricing-fee-amount">${fee.toLocaleString()}</p>
-            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal checkout are Setup pending. {hasBankDetails ? 'Bank transfer (USD) is available now; the receiving details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
+            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal: Setup pending. {hasBankDetails ? 'Bank transfer (USD) available — details at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
             {settings.foundingFeePkr !== null && (
               <p className="pricing-fee-sub">
                 {settings.foundingLabel} · Regular fee ${(saneUsdFee(settings.yearlyFeePkr) ?? fee).toLocaleString()}
@@ -94,11 +90,9 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <span className="eyebrow-pill">Your keys, your usage</span>
           <h2>Platform AI included — your own key optional</h2>
           <p>
-            Your agents run on the platform&apos;s AI, included in the yearly fee. If you prefer,
-            connect your own Gemini API key in Settings: it is stored encrypted on the server
-            (never in the browser) and usage is then billed directly to your provider account,
-            so your running costs stay fully under your control. Voice provider keys are
-            Setup pending until real calls launch.
+            Platform AI is included in the yearly fee. Or connect your own Gemini key in
+            Settings — stored encrypted on the server (never in the browser), billed to your
+            provider account. Voice keys: Setup pending.
           </p>
         </section>
 
@@ -106,18 +100,18 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-card">
             <h2>Phone numbers</h2>
             <p className="pricing-infra-price">${settings.phonePriceUsd}<span>/month</span></p>
-            <p className="muted">Per number, billed separately when real phone calls are connected for your clients (Setup pending until telephony keys are connected).</p>
+            <p className="muted">Per number, billed separately. Setup pending until telephony keys connect.</p>
           </div>
           <div className="pricing-card">
             <h2>Custom domain</h2>
             <p className="pricing-infra-price">${settings.domainPriceUsd}<span>/month</span></p>
-            <p className="muted">Run your seller pages on your own domain, billed separately from the annual plan.</p>
+            <p className="muted">Your seller pages on your own domain, billed separately.</p>
           </div>
         </section>
 
         <section className="pricing-card marketing-card">
           <h2>Do the maths, then ask anything</h2>
-          <p>See example seller earnings with costs included, or read the full FAQ — prices there come from this same page, so they always match.</p>
+          <p>Example earnings with costs included, or read the FAQ.</p>
           <div className="row-actions">
             <a className="pill-btn outline" href="#/income-calculator">Income calculator</a>
             <a className="pill-btn outline" href="#/faq">Read the FAQ</a>

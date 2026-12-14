@@ -10,6 +10,7 @@ import {
 } from '../lib/drafts';
 import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
 import { loadAiHomeActiveChat, saveAiHomeActiveChat } from '../lib/navState';
+import { TutorialVideo } from '../components/TutorialVideo';
 import {
   askSellerAssistant,
   getGeminiStatus,
@@ -219,7 +220,7 @@ export function GuidedBuilder(p: GuidedProps) {
               rows={5}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder="Copy the main text from the website homepage — services, prices, opening hours, address, phone number — and paste it here."
+              placeholder="Paste homepage text — services, prices, hours, address, phone."
               aria-label="Paste your website text"
             />
           </label>
@@ -229,7 +230,6 @@ export function GuidedBuilder(p: GuidedProps) {
             <button className="btn small" type="button" onClick={usePastedText} disabled={webStatus === 'reading'}>
               Use pasted text
             </button>
-            <span className="muted small">Same result — the agent learns from the text you paste.</span>
           </div>
         )}
       </>
@@ -239,7 +239,7 @@ export function GuidedBuilder(p: GuidedProps) {
   return (
     <div className="ai-chat-flow">
       <div className="bubble agent">
-        Let&apos;s build your AI Call Agent and Chatbot. First, choose the industry for your business:
+        Let&apos;s build your AI agent. Choose your industry:
       </div>
 
       <div className="industry-grid" role="group" aria-label="Industry">
@@ -254,7 +254,6 @@ export function GuidedBuilder(p: GuidedProps) {
           </button>
         ))}
       </div>
-      <p className="muted small">Tip: after the business name, you can paste the business website — the builder reads it and writes the agent&apos;s knowledge in about 30 seconds.</p>
 
       {step !== 'industry' && (
         <>
@@ -274,7 +273,7 @@ export function GuidedBuilder(p: GuidedProps) {
           )}
           {step === 'business' && (
             <div className="card wide ai-agent-form" style={{ marginTop: 10 }}>
-              <label className="block">WEBSITE (optional) — the builder can read it for you
+              <label className="block">WEBSITE (optional)
                 <input
                   value={website}
                   onChange={(e) => setWebsite(e.target.value)}
@@ -286,7 +285,6 @@ export function GuidedBuilder(p: GuidedProps) {
                 <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
                   {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
                 </button>
-                <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
               </div>
               {webNote && <p className="muted small">{webNote}</p>}
               {renderWebResult()}
@@ -299,8 +297,7 @@ export function GuidedBuilder(p: GuidedProps) {
         <>
           <div className="bubble user">{businessName}</div>
           <div className="bubble agent">
-            Now let&apos;s set up the details for your {industry} business. Fill in the fields below and
-            I&apos;ll create your AI Call Agent &amp; Chatbot for you.
+            Details for your {industry} business — fill these in and I&apos;ll create your agent.
           </div>
           <div className="bubble agent muted small">Agent type: {typeLabel(agentType)} (you can change it in Studio).</div>
 
@@ -325,7 +322,6 @@ export function GuidedBuilder(p: GuidedProps) {
               <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
                 {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
               </button>
-              <span className="muted small">The builder reads the site and fills the agent&apos;s knowledge for you.</span>
             </div>
             {webNote && <p className="muted small">{webNote}</p>}
             {renderWebResult()}
@@ -334,7 +330,7 @@ export function GuidedBuilder(p: GuidedProps) {
                 rows={4}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
-                placeholder="e.g. Answer calls, take pickup orders, confirm orders and notify the team with the order details."
+                placeholder="e.g. Answer calls, take orders, notify the team."
                 aria-label="What should this assistant do?"
               />
             </label>
@@ -342,7 +338,6 @@ export function GuidedBuilder(p: GuidedProps) {
               <button className="btn small" onClick={() => setGoal(suggestGoal(industry, businessName.trim(), 'voice'))}>
                 Let AI Suggest
               </button>
-              <span className="muted small">A suggestion from your industry template — you can edit it.</span>
             </div>
             {step === 'form' && (
               <button className="btn primary big" onClick={submitForm}>Create Agent &amp; Chatbot</button>
@@ -500,8 +495,7 @@ export function FinderResults(p: FinderBlockProps) {
       </div>
       {p.results.length === 0 ? (
         <p className="muted">
-          No matching businesses in your prospects list yet. Add prospects in the Prospects tab, or
-          wait for live web search — finding businesses on the web needs a search backend (Setup pending).
+          No matches in your prospects. Add prospects, or wait for live web search (Setup pending).
         </p>
       ) : (
         <ul className="list">
@@ -513,7 +507,7 @@ export function FinderResults(p: FinderBlockProps) {
                 <strong>{r.businessName}</strong>
                 <div className="muted small">{r.email} · {r.industry}</div>
                 {sourceFor === r.email && (
-                  <div className="muted small">Source: your Prospects list (added by you or your team).</div>
+                  <div className="muted small">Source: your Prospects list.</div>
                 )}
                 {draftFor === r.email && (
                   <div className="outreach-draft">
@@ -957,6 +951,7 @@ export default function AIHome(p: AIHomeProps) {
                 </button>
               ))}
             </div>
+            <TutorialVideo id="first-agent" compact />
             {p.usageSummary && (
               <p className="ai-usage">
                 Usage — {p.usageSummary}
@@ -1014,9 +1009,7 @@ export default function AIHome(p: AIHomeProps) {
             <div className="transcript">
               <div className="bubble user">{active.prompt}</div>
               <div className="bubble agent">
-                Here are the businesses I found in your prospects list. Use Write email to get a
-                ready-to-send draft with your brand and landing link, or add more prospects to widen
-                the search.
+                Found in your prospects list. Use Write email for a ready-to-send draft.
               </div>
             </div>
             <FinderResults

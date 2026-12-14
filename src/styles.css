@@ -2163,3 +2163,10 @@ input:focus, select:focus, textarea:focus {
   }
   .cine-orb-state { align-self: center; max-width: 100%; }
 }
+
+.tutorial-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin:12px 0}
+.tutorial-video{margin:12px 0;max-width:560px}
+.tutorial-video.compact{max-width:420px}
+.tutorial-video video{width:100%;border-radius:12px;display:block;background:#0b1220}
+.tutorial-video figcaption{font-size:13px;color:#5b6b82;margin-top:6px}
+.tutorial-play{width:100%;aspect-ratio:16/9;border:0;border-radius:12px;background:#0b1220;color:#fff;font-size:15px;cursor:pointer}

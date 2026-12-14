@@ -111,7 +111,7 @@ check('checkout still revalidates promo at submit and latches double-submit', ()
 
 check('dollar-only copy, honest phase-2/setup-pending wording kept', () => {
   assert.ok(checkout.includes('USD/year'));
-  assert.ok(checkout.includes('not connected yet'));
+  assert.ok(checkout.includes('Card (Stripe) and PayPal: Setup pending'));
   assert.ok(!checkout.includes('PKR') && !delta.includes('Rs '));
 });
 

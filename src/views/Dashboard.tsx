@@ -63,6 +63,7 @@ import {
 } from '../lib/phoneSetup';
 import AIHome, { GuidedBuilder, typeLabel, type GuidedAgentInput } from './AIHome';
 import { PhoneBillingPanel } from '../components/PhoneBilling';
+import { TutorialVideo, TUTORIAL_VIDEOS } from '../components/TutorialVideo';
 import { getSellerKeyStatus, setSellerKey, deleteSellerKey, type SellerKeyStatus } from '../lib/sellerKeyClient';
 import { normalizeDomain, domainDnsInstructions, checkDomainTxt, domainCheckLabel, serverDomainCheckLabel, type DomainCheckResult } from '../lib/domainVerify';
 import { verifyDomainOnServer } from '../lib/domainVerifyClient';
@@ -1045,7 +1046,6 @@ export default function Dashboard(p: Props) {
                         <button className="btn small ghost" onClick={() => selectTab('home')}>← Back to AI Home</button>
                       </div>
                       <h1>Advanced Dashboard</h1>
-                      <p className="muted">Platform plan, revenue, and quick demo steps.</p>
                       <div className="grid4">
                         <div className="card kpi"><span className="kpi-num">{eff.state.clients.length}</span><span>Clients</span></div>
                         <div className="card kpi"><span className="kpi-num">{activeAgents}</span><span>Active agents</span></div>
@@ -1062,13 +1062,13 @@ export default function Dashboard(p: Props) {
                         </p>
                         <p className="muted">
                           {eff.state.settings.foundingFeePkr !== null && <>{eff.state.settings.foundingLabel} is active (standard fee ${eff.state.settings.yearlyFeePkr.toLocaleString()}). </>}
-                          Unlimited agents and clients for the full year. Platform AI is included; you can optionally connect your own Gemini key in Settings.
+                          Unlimited agents and clients. Platform AI included; own Gemini key optional (Settings).
                         </p>
                       </div>
                       <div className="card wide">
                         <h2>Monthly Revenue (Based on Seller Prices)</h2>
                         <p className="big-num">{formatMoney(monthlyRevenue, sellerCurrency())}</p>
-                        <p className="muted">This is the total of the prices you have set for each client. Demo clients are tagged "Demo" — you will add your real clients yourself.</p>
+                        <p className="muted">Total of your client prices. Demo clients are tagged "Demo".</p>
                       </div>
                       <div className="card wide">
                         <h2>Usage — all clients</h2>
@@ -1079,7 +1079,7 @@ export default function Dashboard(p: Props) {
                               <p className="big-num">{formatMinutes(u.totalCallSec)}</p>
                               <p className="muted">
                                 {u.totalCalls} calls · {u.totalChats} chats · {u.totalLeads} leads across {eff.state.clients.length} client{eff.state.clients.length === 1 ? '' : 's'}.
-                                Counted from real call records only — nothing is estimated.
+                                Real records only.
                               </p>
                               {u.perClient.length > 0 && (
                                 <ul className="list">
@@ -1100,15 +1100,14 @@ export default function Dashboard(p: Props) {
                           <button className="btn" onClick={() => selectTab('leads')}>Leads ({eff.state.leads.length})</button>
                           <button className="btn" onClick={() => selectTab('prospects')}>Prospects ({eff.state.prospects.length})</button>
                         </div>
-                        <p className="muted small">Leads captured by your agents, and the prospects you are working on.</p>
                       </div>
                       <div className="card wide">
                         <h2>Quick demo steps</h2>
                         <ol className="steps-list">
-                          <li>On AI Home, describe the agent you need or choose Call Agent, Chatbot, or Both — the guided chat creates it for you.</li>
-                          <li>Send the test link to the prospect; they can call and test the agent themselves.</li>
-                          <li>Open the agent under AI Agents, configure the voice, data fields, and widget in Studio, then publish it.</li>
-                          <li>Use the Clients tab to check the widget demo, test call, and client portal.</li>
+                          <li>Create the agent on AI Home (Call Agent, Chatbot, or Both).</li>
+                          <li>Send the prospect the test link.</li>
+                          <li>Configure voice, fields and widget in Studio, then publish.</li>
+                          <li>Check widget demo, test call and portal in Clients.</li>
                         </ol>
                       </div>
                     </>
@@ -1243,7 +1242,6 @@ function ClientsTab(p: Props) {
     <>
       <div className="page-head">
         <h1>Clients</h1>
-        <p className="muted">Your business clients, their agents and portal access.</p>
       </div>
       {/* Client self-signup (Step 3): share this link and businesses sign
           themselves up. Requests land here as 'pending' — approve before
@@ -1251,7 +1249,7 @@ function ClientsTab(p: Props) {
           in the copy field. */}
       <div className="card wide">
         <h2>Client signup link</h2>
-        <p className="muted">Share this link with a business — they create their own account and you approve it below. No one can sign in before approval.</p>
+        <p className="muted">Share with a business — they sign up, you approve. No sign-in before approval.</p>
         {p.signupLink ? (
           <>
             <div className="cta-row link-row">
@@ -1264,7 +1262,7 @@ function ClientsTab(p: Props) {
         )}
         {msg && <p className="ok">{msg}</p>}
         <h3 style={{ marginTop: 18 }}>Your landing page</h3>
-        <p className="muted">Your own branded page to share with businesses — it explains your offer and sends them to the signup link above. Set your brand name and logo in Settings to make it fully yours; until then it loads with fallback branding.</p>
+        <p className="muted">Your branded page for businesses; it sends them to the signup link. Set brand name/logo in Settings.</p>
         {p.landingLink ? (
           <>
             <div className="cta-row link-row">
@@ -1280,7 +1278,7 @@ function ClientsTab(p: Props) {
 
       <form className="card wide" onSubmit={submit}>
         <h2>{editingId ? 'Edit Client' : 'Add New Client'}</h2>
-        <p className="muted">Contact details help you reach the client later — they are visible to you and the platform owner.</p>
+        <p className="muted">Visible to you and the platform owner.</p>
         <div className="form-grid">
           <label>Business name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
           <label>Contact person name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Ayesha Khan" /></label>
@@ -1298,7 +1296,7 @@ function ClientsTab(p: Props) {
           <label>Business phone<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
           <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
           <label>Monthly price (USD)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
-            <span className="muted small">Default $499/month — change it to what this client pays you.</span>
+            <span className="muted small">Default $499/month.</span>
           </label>
           <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
         </div>
@@ -1315,7 +1313,7 @@ function ClientsTab(p: Props) {
       {p.state.clients.some((c) => c.status === 'pending') && (
         <div className="card wide">
           <h2>Signup requests — waiting for approval ({p.state.clients.filter((c) => c.status === 'pending').length})</h2>
-          <p className="muted">Approve to let the client sign in to their portal. Reject removes the request.</p>
+          <p className="muted">Approve to allow portal sign-in. Reject removes the request.</p>
           <ul className="list">
             {p.state.clients.filter((c) => c.status === 'pending').map((c) => (
               <li key={c.id} className="client-row">
@@ -1425,10 +1423,10 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
           : linked
             ? `Linked — ${client.contactEmail ?? 'client'} can sign in and see their portal.`
             : canEmail
-              ? 'Not linked yet — send portal access below. The client creates an account with the contact email, then signs in.'
+              ? 'Not linked yet — send portal access below; client signs up with the contact email.'
               : canWhatsApp
-                ? 'Not linked yet — send the portal link on WhatsApp below, then add the client\u2019s contact email (Edit above) so they can sign in. The portal claim matches their email.'
-                : 'Add a contact email or WhatsApp number first (Edit above) — the client needs one to receive portal access, and an email to sign in.'}
+                ? 'Not linked yet — send the portal link on WhatsApp, then add the client\u2019s contact email (Edit) so they can sign in.'
+                : 'Add a contact email or WhatsApp number first (Edit) — email is needed to sign in.'}
       </div>
       <div className="row-actions">
         <button className="btn small" onClick={async () => setMsg((await copyText(link)) ? 'Portal link copied.' : 'Copy failed.')}>Copy Portal Link</button>
@@ -1514,7 +1512,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
     <>
     <div className="card wide">
       <h2>Settings</h2>
-      <p className="muted">Your seller account and the brand your clients see — on your client signup link, client portals, payment links, test links and chat embed.</p>
+      <p className="muted">Your account and the brand clients see.</p>
       <div className="form-grid">
         <label>Your name
           <input value={p.sellerName} readOnly aria-label="Your name" />
@@ -1537,24 +1535,24 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       <h3>AI answers — Gemini</h3>
       <p className="muted">{
         aiProxyStatus === 'verified'
-          ? 'Server proxy verified this session — AI answers are served server-side through the gemini-proxy, so the platform key stays on the server for those answers. Remove any old platform browser key once the proxy is live.'
+          ? 'Server proxy verified — AI answers are served server-side; the platform key stays on the server.'
           : aiProxyStatus === 'configured'
-            ? 'Server proxy configured — the first AI answer this session verifies it. Until it is verified, a platform browser-key fallback may answer instead, so do not treat the key as server-only yet.'
+            ? 'Server proxy configured — the first AI answer this session verifies it. Until then a browser-key fallback may answer.'
             : aiProxyStatus === 'unavailable'
-              ? 'Server proxy not responding this session — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. Meanwhile a platform browser-key fallback may answer, or keyword matching.'
+              ? 'Server proxy not responding — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. A fallback may answer meanwhile.'
               : aiKeyConfigured
-                ? 'No server proxy is configured, so AI answers currently use a platform key in the browser build — anything in the browser can be read from devtools. Configure the gemini-proxy server secret to move answers server-side.'
-                : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy) for AI answers. Until then agents use keyword matching.'
-      } A seller's own key is never entered or stored in the browser; seller keys belong only in encrypted server-side storage behind the server proxy.</p>
+                ? 'No server proxy configured — answers use a platform key in the browser build (readable in devtools). Configure gemini-proxy to move answers server-side.'
+                : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy). Until then, keyword matching.'
+      } Seller keys are stored encrypted server-side only, never in the browser.</p>
       <h3>Your own AI key (optional)</h3>
       <p className="muted">{
         !isSupabaseConfigured || p.demoMode
-          ? 'Demo mode — saving your own key needs the live server. Agents here use the platform setup above.'
+          ? 'Demo mode — own key needs the live server.'
           : ownKeyStatus?.set
-            ? `Your own AI key is saved on the server${ownKeyStatus.updatedAt ? ` (saved ${ownKeyStatus.updatedAt.slice(0, 10)})` : ''} and used for your signed-in AI answers. It is stored encrypted and is never shown again — paste a new key to replace it, or remove it to go back to the platform key.`
+            ? `Your key is saved encrypted on the server${ownKeyStatus.updatedAt ? ` (saved ${ownKeyStatus.updatedAt.slice(0, 10)})` : ''}, never shown again. Paste a new key to replace it.`
             : ownKeyStatus && !ownKeyStatus.configured
-              ? 'Setup pending — saving your own key is not enabled on the server yet. Your agents use the platform AI key meanwhile; nothing you type here is stored until the server setup is finished.'
-              : 'Using the platform AI key. Paste your own Gemini key (from Google AI Studio) to run your AI answers on your own quota — it is sent once to the server, stored encrypted, and never kept in this browser or shown again.'
+              ? 'Setup pending — saving your own key is not enabled on the server yet. Platform AI is used meanwhile.'
+              : 'Using platform AI. Paste your own Gemini key to use your own quota — stored encrypted on the server, never in this browser.'
       }</p>
       {isSupabaseConfigured && !p.demoMode && (
         <div className="form-grid">
@@ -1585,7 +1583,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </div>
       )}
       <h3>Payment details — shown on your payment links</h3>
-      <p className="muted">Clients pay to these details when they open your payment link, in US dollars (USD). Bank transfer first — card (Stripe) and PayPal checkout are Setup pending. JazzCash/Easypaisa stay last for Pakistan-based clients. Leave a field empty to hide it.</p>
+      <p className="muted">Shown on your payment links (USD). Bank transfer first; card (Stripe) and PayPal are Setup pending. Empty fields are hidden.</p>
       <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
       <div className="form-grid">
         <label>Bank name
@@ -1605,7 +1603,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         </label>
       </div>
       <h3>Google Calendar — bookings</h3>
-      <p className="muted">The calendar your agents&apos; bookings belong to. Bookings are saved in the app now; writing them to Google Calendar live needs Google sign-in — Setup pending.</p>
+      <p className="muted">Bookings are saved in the app. Live Google Calendar sync needs Google sign-in — Setup pending.</p>
       <div className="form-grid">
         <label>Google Calendar email
           <input value={calEmail} onChange={(e) => setCalEmail(e.target.value)} placeholder="you@gmail.com" aria-label="Google Calendar email" />
@@ -1613,7 +1611,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       </div>
       <h3>Custom domain</h3>
       <p className="muted">
-        Your own domain for your seller landing page. Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' || domainVerifiedNow ? 'Verified' : 'Pending verification'}</strong> — prove control with the DNS record below and the server marks it Verified on an exact match. Verified confirms DNS control only; page routing for the domain is switched on separately, so nothing here claims the domain serves your pages yet.
+        Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' || domainVerifiedNow ? 'Verified' : 'Pending verification'}</strong> — add the DNS record below to verify. Verified confirms DNS control only; the domain does not serve your pages yet.
       </p>
       <div className="form-grid">
         <label>Custom domain
@@ -1623,9 +1621,9 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       {dnsInstructions ? (
         <div>
           <p className="muted small">
-            To prove you control this domain, add this DNS record at your domain provider, then check it here:
+            Add this DNS record at your provider, then check:
             type <strong>{dnsInstructions.type}</strong>, host <strong>{dnsInstructions.hostField}</strong>, value <strong>{dnsInstructions.value}</strong>.
-            The server re-checks the record for your saved domain and marks it <strong>Verified</strong> on an exact match. If server verification is not switched on yet, the check runs in your browser only and the domain stays <strong>Pending platform activation</strong> — it does not serve your pages yet either way.
+            Exact match marks it <strong>Verified</strong>. If server verification is off, the check is browser-only and it stays <strong>Pending platform activation</strong> — not serving pages yet.
           </p>
           <div className="cta-row">
             <button className="btn small" disabled={domainCheckBusy} onClick={async () => {
@@ -1650,11 +1648,11 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
           </div>
         </div>
       ) : domain.trim() ? (
-        <p className="muted small">Save Settings first — then the exact DNS record to add and a Check button will appear here. The domain stays Pending until the server verifies the record; nothing here claims it serves your pages yet.</p>
+        <p className="muted small">Save Settings first — the DNS record and Check button appear here. Pending until the server verifies it.</p>
       ) : null}
       <h3>WhatsApp agent channel</h3>
       <p className="muted">
-        The WhatsApp number your agent answers on. Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number alone does not connect WhatsApp. The live WhatsApp Business API connection (Meta verification) is Setup pending.
+        Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number does not connect WhatsApp. Live connection (Meta verification): Setup pending.
       </p>
       <div className="form-grid">
         <label>WhatsApp number
@@ -1708,19 +1706,19 @@ function Phase2ConnectionsCard(p: Props) {
       name: 'AI proxy (Server & Supabase Edge Function)',
       status:
         proxyStatus === 'verified'
-          ? 'Connected — the server proxy answered this session, so those AI answers were served server-side. Seller keys are never handled in the browser; remove any old platform browser key once the proxy is live.'
+          ? 'Connected — AI answers are served server-side. Seller keys are never handled in the browser.'
           : serverReady
-            ? 'Platform browser key present, proxy not verified — answers may use the browser-key fallback, which is readable from devtools. Verify the gemini-proxy, then remove the browser key.'
+            ? 'Browser key present, proxy not verified — fallback is readable from devtools. Verify gemini-proxy, then remove the browser key.'
           : proxyStatus === 'configured'
-            ? 'Configured, not yet verified — the first AI answer this session confirms the connection. Until then agents use keyword matching.'
+            ? 'Configured, not yet verified — first AI answer confirms it. Keyword matching until then.'
             : proxyStatus === 'unavailable'
-              ? 'Proxy not responding this session — agents are using keyword matching. Set GEMINI_API_KEY in server secrets or Supabase Edge Function gemini-proxy, then reload.'
-              : 'Setup pending — set GEMINI_API_KEY in server secrets or deploy Supabase Edge Function gemini-proxy. Agents currently use keyword matching.',
+              ? 'Proxy not responding — keyword matching. Set GEMINI_API_KEY in server secrets (gemini-proxy), then reload.'
+              : 'Setup pending — set GEMINI_API_KEY in server secrets (gemini-proxy). Keyword matching for now.',
     },
     {
       name: 'Phone calls (Twilio)',
       status:
-        'Setup pending — connect once provider keys are added (Setup pending) (new number, forwarding or SIP). Browser test calls work now; real inbound and outbound phone calls are not live yet.',
+        'Setup pending — real calls are not live yet. Browser test calls work now.',
     },
     {
       name: 'WhatsApp Business',
@@ -1728,34 +1726,33 @@ function Phase2ConnectionsCard(p: Props) {
         brand.whatsappStatus === 'connected'
           ? 'Connected — your agent answers on WhatsApp.'
           : brand.whatsappNumber
-            ? 'Number saved, not connected yet — Setup pending: WhatsApp Business (Meta) verification connects once provider keys are added (Setup pending).'
-            : 'Setup pending — connect once provider keys are added (Setup pending). Add your WhatsApp number above to get started.',
+            ? 'Number saved, not connected — Setup pending (Meta verification).'
+            : 'Setup pending. Add your WhatsApp number above to get started.',
     },
     {
       name: 'Card payments (Stripe)',
       status: hasManualPayments
-        ? 'Setup pending — card payments connect once provider keys are added (Setup pending). Your payment links currently take bank, JazzCash and Easypaisa transfers.'
-        : 'Setup pending — card payments connect once provider keys are added (Setup pending). Add bank details above so payment links can take manual transfers meanwhile.',
+        ? 'Setup pending. Payment links take bank/JazzCash/Easypaisa transfers for now.'
+        : 'Setup pending. Add bank details above for manual transfers meanwhile.',
     },
     {
       name: 'Call recordings',
       status: hasRecordings
         ? 'Available — recordings are attached to recorded calls.'
-        : 'Setup pending — connect once provider keys are added (Setup pending) with live phone calls. Test-call transcripts are saved now; no call audio is recorded yet.',
+        : 'Setup pending with live phone calls. Test-call transcripts are saved; no audio yet.',
     },
     {
       name: 'Google Calendar',
       status: brand.googleCalendarEmail
-        ? 'Email saved, live sync not connected — Setup pending: Google sign-in connects once provider keys are added (Setup pending). Bookings are saved in the app meanwhile.'
-        : 'Setup pending — connect once provider keys are added (Setup pending). Add your Google Calendar email above; bookings are saved in the app meanwhile.',
+        ? 'Email saved, live sync Setup pending. Bookings are saved in the app.'
+        : 'Setup pending. Add your Google Calendar email above; bookings are saved in the app.',
     },
   ];
   return (
     <div className="card wide">
       <h2>Provider connections</h2>
       <p className="muted">
-        Live status for each integration. Anything not verified shows as Setup pending —
-        nothing here is marked connected until it really is.
+        Anything not verified shows as Setup pending.
       </p>
       {rows.map((row) => (
         <p className="muted" key={row.name}>
@@ -1806,7 +1803,7 @@ function WebhooksCard(p: Props) {
     } catch (e) {
       setPingResult((prev) => ({
         ...prev,
-        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. The endpoint may block browser requests (CORS) — live events are delivered server-side, so this ping can fail while real delivery still works.`,
+        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. Browser CORS may block this ping; live delivery is server-side.`,
       }));
     } finally {
       setPingBusy(null);
@@ -1817,8 +1814,7 @@ function WebhooksCard(p: Props) {
     <div className="card wide">
       <h2>Webhooks — send events to your own system (n8n / HTTP)</h2>
       <p className="muted">
-        Add your n8n or HTTP endpoint and pick the events it should receive. Live events are delivered
-        server-side when they happen; you can also test the endpoint with a real ping.
+        Add your endpoint and pick its events. Live events are delivered server-side.
       </p>
       <form
         onSubmit={(e) => {
@@ -1902,7 +1898,6 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
         <div className="agents-head">
           <div>
             <h1>AI Agents</h1>
-            <p className="muted">Manage your AI workforce.</p>
           </div>
           <div className="row-actions">
             <button className="btn" onClick={() => p.onOpenVideos?.()}>Watch the video guide</button>
@@ -2103,7 +2098,7 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
       </label>
       <button className="btn primary" type="submit">Create Agent (Draft)</button>
       {msg && <p className="ok">{msg}</p>}
-      <p className="muted small">The agent is created as a draft — configure it in Studio, then publish.</p>
+      <p className="muted small">Created as a draft — configure in Studio, then publish.</p>
     </form>
   );
 }
@@ -2248,28 +2243,25 @@ function NumbersTab(p: Props & { realMode: boolean }) {
     <>
       <div className="page-head">
         <h1>Phone Numbers</h1>
-        <p className="muted">Buy a number once, then pay per minute from your wallet.</p>
       </div>
+      <TutorialVideo id="phone-numbers" compact />
       <PhoneBillingPanel realMode={p.realMode} demoSample={!!p.demoMode} agents={p.state.agents} clients={p.state.clients} />
       <div className="card wide">
         <h2>Phone Numbers — connect a number to your agent</h2>
         <p className="muted">
-          Three ways to request a number for a client. Real telephony is Setup pending until provider keys are connected
-          (number price from platform settings: <strong>${p.state.settings.phonePriceUsd}/number/month</strong>),
-          so every request below is recorded as <strong>Setup pending</strong> — nothing is shown as
-          connected until telephony is live and a test call passes. Test each agent today with the test call.
+          Real telephony is Setup pending until provider keys are connected
+          (<strong>${p.state.settings.phonePriceUsd}/number/month</strong>). Requests below are
+          recorded as <strong>Setup pending</strong> — nothing is connected until telephony is live and a test call passes.
         </p>
         {unavailable && (
           <p className="err">
-            Number setup storage is not available yet (database update pending), so requests cannot be
-            saved right now. Nothing you enter here is stored until that update is run — please try again later.
+            Number setup storage is unavailable (database update pending) — requests cannot be saved yet.
           </p>
         )}
         {legacyCleared > 0 && (
           <p className="muted small">
-            {legacyCleared} old browser-saved number setup{legacyCleared === 1 ? '' : 's'} from before
-            account-based storage {legacyCleared === 1 ? 'was' : 'were'} found on this browser and cleared
-            without importing — saved setups now belong to your account only. Record the request again below if you still need it.
+            {legacyCleared} old browser-saved setup{legacyCleared === 1 ? '' : 's'} cleared without
+            importing. Re-record below if still needed.
           </p>
         )}
         <div className="cta-row" role="tablist" aria-label="Number setup path">
@@ -2291,19 +2283,19 @@ function NumbersTab(p: Props & { realMode: boolean }) {
           </label>
         </div>
         {p.state.agents.length === 0 && (
-          <p className="err">Create an agent first (AI Home or AI Agents) — a number request must belong to an agent, so saving is disabled until one exists.</p>
+          <p className="err">Create an agent first (AI Home or AI Agents) — saving needs an agent.</p>
         )}
         {p.state.agents.length > 0 && eligibleAgents.length === 0 && (
-          <p className="err">Your agent{chatOnlyAgents.length === 1 ? ' is' : 's are'} chatbot-only and cannot answer phone calls. Create a voice or voice + chatbot agent to request a number.</p>
+          <p className="err">Your agent{chatOnlyAgents.length === 1 ? ' is' : 's are'} chatbot-only — create a voice agent to request a number.</p>
         )}
         {chatOnlyAgents.length > 0 && eligibleAgents.length > 0 && (
-          <p className="muted small">Chatbot-only agent{chatOnlyAgents.length === 1 ? '' : 's'} ({chatOnlyAgents.map((a) => a.name).join(', ')}) cannot take a phone number and {chatOnlyAgents.length === 1 ? 'is' : 'are'} not listed above.</p>
+          <p className="muted small">Not listed (chatbot-only): {chatOnlyAgents.map((a) => a.name).join(', ')}.</p>
         )}
 
         {path === 'new' && (
           <>
             <h3>Get a new number</h3>
-            <p className="muted">Pick a country above and record a request for {agentName}. A fresh local number is assigned only when telephony provider keys are connected (Setup pending) — it will look like <strong>{agentNumber}</strong>. No number is bought, held or charged today.</p>
+            <p className="muted">Record a request for {agentName}. Number assigned when telephony connects (Setup pending) — like <strong>{agentNumber}</strong>. Nothing is bought or charged today.</p>
             <button type="button" className="btn primary" disabled={!canSave} onClick={() => void saveSetup('new')}>
               Record new-number request — Setup pending
             </button>
@@ -2313,7 +2305,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
         {path === 'existing' && (
           <>
             <h3>Connect your existing number (call forwarding)</h3>
-            <p className="muted">Keep the number your customers already know. When telephony is live, its calls forward to the agent number — no porting, no new SIM, and you can switch it off any time.</p>
+            <p className="muted">Keep your current number — calls forward to the agent when telephony is live. No porting, no new SIM.</p>
             <div className="form-grid">
               <label>Your existing number (international format)
                 <input value={existingNumber} onChange={(e) => setExistingNumber(e.target.value)} placeholder={`${dial} …`} aria-label="Existing number" />
@@ -2321,11 +2313,11 @@ function NumbersTab(p: Props & { realMode: boolean }) {
             </div>
             <ol className="muted">
               <li>Record this request — status stays <strong>Setup pending</strong> until telephony is live.</li>
-              <li>When your agent number is assigned once telephony is connected, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
-              <li>Call your existing number from another phone — {agentName} should answer. That test call is what marks it connected.</li>
+              <li>Once assigned, dial the forwarding code from your existing number: <strong>{forwardCode}</strong> ({country}).</li>
+              <li>Call your existing number from another phone — {agentName} should answer.</li>
               <li>To stop forwarding at any time, dial <strong>{cancelCode}</strong>.</li>
             </ol>
-            <p className="muted small">Forwarding codes vary by carrier — if the code above does not work, ask your carrier for “unconditional call forwarding” to the agent number, or use the SIP/BYON path.</p>
+            <p className="muted small">Codes vary by carrier — ask yours for “unconditional call forwarding”, or use SIP/BYON.</p>
             <button type="button" className="btn primary" disabled={!canSave || !existingNumber.trim()}
               onClick={() => void saveSetup('forwarding')}>
               Record existing-number request — Setup pending
@@ -2336,7 +2328,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
         {path === 'sip' && (
           <>
             <h3>SIP / BYON — bring your own number</h3>
-            <p className="muted">For businesses with a PBX or a VoIP provider. Record the SIP host, username and number; the trunk is verified once provider keys are connected — recording here does not connect anything yet. Never enter a SIP password: it is not asked for and never stored.</p>
+            <p className="muted">For PBX/VoIP businesses. Recording does not connect anything yet — verified when provider keys connect. Never enter a SIP password.</p>
             <div className="form-grid">
               <label>SIP host / domain<input value={sipHost} onChange={(e) => setSipHost(e.target.value)} placeholder="sip.yourprovider.com" aria-label="SIP host" /></label>
               <label>SIP username<input value={sipUser} onChange={(e) => setSipUser(e.target.value)} placeholder="username" aria-label="SIP username" /></label>
@@ -2378,8 +2370,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
           <>
             <h3>Old browser-saved setups (old format)</h3>
             <p className="muted small">
-              These were saved in this browser before account-based storage. They are not imported
-              automatically — record the request again above if you still need it, then delete the old entry.
+              Saved in this browser before account storage; not imported. Re-record above if needed, then delete.
             </p>
             <ul className="list">{legacy.map((item, i) => (
               <li key={i} className="client-row"><span>{item}</span>
@@ -2432,14 +2423,14 @@ function ProspectsTab(p: Props) {
     }
     p.onAddProspect({ businessName: businessName.trim(), email: email.trim(), whatsapp: whatsapp.trim() || undefined, city: city.trim() || undefined, industry, status: 'New' });
     setBusinessName(''); setEmail(''); setWhatsapp(''); setCity('');
-    setMsg('Prospect added. Now click "Create demo agent" — a test link will be generated.');
+    setMsg('Prospect added. Click "Create demo agent" for a test link.');
   }
 
   return (
     <>
       <form className="card wide" onSubmit={submit}>
         <h2>Prospects — Demo First, Pitch Later</h2>
-        <p className="muted">Create a free demo agent for each prospect, email them the test link, and let the prospect test the agent themselves. Everything is tracked here.</p>
+        <p className="muted">Create a demo agent per prospect and send the test link.</p>
         <div className="form-grid">
           <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
           <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
@@ -2493,7 +2484,7 @@ function ProspectsTab(p: Props) {
                   </td>
                   <td>
                     {!pr.testAgentId ? (
-                      <button className="btn small primary" onClick={() => { p.onCreateProspectDemo(pr.id); setMsg(`Demo agent created for ${pr.businessName}. Send the test link by email or WhatsApp — status becomes "Demo Sent" when you send it.`); }}>
+                      <button className="btn small primary" onClick={() => { p.onCreateProspectDemo(pr.id); setMsg(`Demo agent created for ${pr.businessName}. Send the test link by email or WhatsApp.`); }}>
                         Create demo agent
                       </button>
                     ) : (
@@ -2559,13 +2550,13 @@ function LandingTab(p: Props) {
   function onLogoFile(file: File | undefined) {
     if (!file) return;
     if (file.size > 500 * 1024) {
-      setMsg('Please keep the logo under 500KB (in the demo, the logo is saved in your browser).');
+      setMsg('Logo must be under 500KB.');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       setLogoUrl(String(reader.result));
-      setMsg('Logo applied. Click Save to display it in the header.');
+      setMsg('Logo applied — click Save.');
     };
     reader.readAsDataURL(file);
   }
@@ -2578,9 +2569,10 @@ function LandingTab(p: Props) {
     <>
       <div className="card wide">
         <h2>Seller landing page</h2>
+        <TutorialVideo id="landing-page" compact />
         <p className="muted">
-          Your landing page displays the platform fee of <strong>${effectiveYearlyFee(p.state.settings).toLocaleString('en-US')} USD/year</strong> (set by the platform owner), and a live demo agent explains the platform to visitors.
-          A custom domain connection is Setup pending (${p.state.settings.domainPriceUsd}/month, from settings).
+          Shows the platform fee <strong>${effectiveYearlyFee(p.state.settings).toLocaleString('en-US')} USD/year</strong> with a live demo agent.
+          Custom domain: Setup pending (${p.state.settings.domainPriceUsd}/month).
         </p>
         <div className="cta-row">
           {landingUrl ? (
@@ -2596,8 +2588,7 @@ function LandingTab(p: Props) {
       <div className="card wide">
         <h2>Seller branding</h2>
         <p className="muted">
-          The dashboard always uses a clean, professional black and white design — there is no colorful theme.
-          Sellers can set their own brand name and logo; the shade can only be chosen from black/grey options.
+          Black/white design only. Set your brand name, logo and black/grey shade.
         </p>
         <div className="form-grid">
           <label>Brand name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -2617,7 +2608,7 @@ function LandingTab(p: Props) {
         <div className="cta-row">
           <button
             className="btn primary"
-            onClick={() => { p.onSetBrand(name.trim() || p.state.brand.name, shade, logoUrl); clearBrandDraft(draftId); setMsg('Branding saved. Check the new name and logo in the header above.'); }}
+            onClick={() => { p.onSetBrand(name.trim() || p.state.brand.name, shade, logoUrl); clearBrandDraft(draftId); setMsg('Branding saved.'); }}
           >
             Save Branding
           </button>
@@ -2651,13 +2642,13 @@ function CalendarTab(p: Props) {
     <div className="card wide">
       <h2>Calendar — bookings</h2>
       <p className="muted">
-        Bookings the agent made, saved as real slots. Confirm or cancel each one here.
+        Agent bookings. Confirm or cancel here.
         {calEmail
-          ? ` Google Calendar: ${calEmail} — live calendar sync is Setup pending; until then bookings live here, and bookings with an exact date/time can be added to a calendar with the export buttons.`
-          : ' Connect your Google Calendar email in Settings so bookings know which calendar they belong to (live sync is Setup pending).'}
+          ? ` Google Calendar: ${calEmail} — live sync Setup pending; use export buttons meanwhile.`
+          : ' Add your Google Calendar email in Settings (live sync: Setup pending).'}
       </p>
       {bookings.length === 0 ? (
-        <p className="muted">No bookings yet. Make a booking in the widget demo or a test call — the appointment will appear here.</p>
+        <p className="muted">No bookings yet — they appear after a widget/test-call booking.</p>
       ) : (
         <ul className="list">
           {bookings.map((b) => {
@@ -2670,7 +2661,7 @@ function CalendarTab(p: Props) {
                   <strong>{exactWhen ?? b.appointment}</strong> — {b.name} · {b.phone} {b.demo && <span className="tag">Demo</span>}
                   {exactWhen
                     ? <div className="muted small">Visitor said: &ldquo;{b.appointment}&rdquo;</div>
-                    : <div className="muted small">Exact date/time was not captured — shown exactly as the visitor said it, so there is no calendar export for this one yet. Confirm the day and time with the customer.</div>}
+                    : <div className="muted small">No exact date/time captured — confirm with the customer. No calendar export for this one.</div>}
                   <div className="muted">{client?.businessName ?? '—'}{b.service ? ` · ${b.service}` : ''} · {b.source === 'test_call' ? 'Test call' : 'Chat widget'}</div>
                   <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {b.at}</div>
                 </div>
@@ -2688,12 +2679,12 @@ function CalendarTab(p: Props) {
                     return (<>
                       <button className="btn small" onClick={() => {
                         const ics = buildBookingIcs(cal);
-                        if (!ics) { setMsg('This booking has no exact date/time, so no calendar file can be made yet.'); return; }
+                        if (!ics) { setMsg('No exact date/time — no calendar file for this booking.'); return; }
                         const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
                         const a = document.createElement('a');
                         a.href = url; a.download = `booking-${b.id}.ics`; a.click();
                         URL.revokeObjectURL(url);
-                        setMsg('Calendar file downloaded — open it to add the booking to your calendar. This is an export, not live sync.');
+                        setMsg('Calendar file downloaded (export, not live sync).');
                       }}>Add to calendar (.ics)</button>
                       {gUrl && <a className="btn small" href={gUrl} target="_blank" rel="noreferrer">Add to Google Calendar</a>}
                     </>);
@@ -2791,7 +2782,7 @@ function LeadsTab(p: Props) {
   return (
     <div className="card wide">
       <h2>Leads ({p.state.leads.length})</h2>
-      <p className="muted">These leads come from clients' chatbot widgets and test calls. The data fields collected by the agent are shown here. Demo leads are tagged "Demo".</p>
+      <p className="muted">From chatbot widgets and test calls. Demo leads are tagged "Demo".</p>
       <div className="form-grid">
         <label>Search leads
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name, phone, business…" aria-label="Search leads" />
@@ -2887,7 +2878,6 @@ function PaymentsTab(p: Props) {
     <>
       <div className="page-head">
         <h1>Payments</h1>
-        <p className="muted">Payment records and payment links for your clients.</p>
       </div>
       <form
         className="card wide"
@@ -2900,7 +2890,7 @@ function PaymentsTab(p: Props) {
         }}
       >
         <h2>Payments — manual records</h2>
-        <p className="muted">Payments are recorded manually in US dollars (USD) — bank transfer first, card (Stripe) and PayPal are Setup pending. JazzCash/Easypaisa remain for Pakistan-based clients.</p>
+        <p className="muted">Manual records in USD — bank transfer first; card (Stripe) and PayPal are Setup pending.</p>
         <div className="form-grid">
           <label>Client
             <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
@@ -2933,16 +2923,15 @@ function PaymentsTab(p: Props) {
           if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
           const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), currency: linkCurrency, method: linkMethod });
           setLinkLabel('');
-          setLinkMsg(`Payment link created — copy it below and send it to the client. Link: ${paymentLinkFor(link.token)}`);
+          setLinkMsg(`Payment link created: ${paymentLinkFor(link.token)}`);
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
-        <p className="muted">The client opens the link and pays in US dollars (USD) by bank transfer using your payment details (Settings tab), then taps “I Have Paid”. You verify the payment below before it counts as received. Card (Stripe) and PayPal checkout are Setup pending — no card payment is taken until then.</p>
+        <TutorialVideo id="payments" compact />
+        <p className="muted">Client pays by bank transfer (your Settings details), then taps “I Have Paid”. You verify before it counts as received. Card/PayPal: Setup pending.</p>
         {!hasSellerPayDetails && (
           <p className="err">
-            You have not added your payment details in Settings yet. Clients who open your link will see
-            “The seller has not added payment details yet” and cannot tap “I Have Paid”. Add your
-            bank transfer details in Settings first, then send the link.
+            Add your bank details in Settings first — clients cannot pay until then.
           </p>
         )}
         <div className="form-grid">
@@ -3040,7 +3029,7 @@ function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
     <div className="card wide">
       <h2>Client Billing — monthly total {formatMoney(total, currency)}</h2>
       <div className="form-grid"><CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} label="Billing currency" /></div>
-      <p className="muted">Change a price and the total updates automatically. Client subscriptions from your billing records are shown when available.</p>
+      <p className="muted">Totals update as you change prices.</p>
       <ul className="list">
         {p.state.clients.map((c) => {
           const agent = p.state.agents.find((a) => a.clientId === c.id);
@@ -3075,10 +3064,7 @@ function ReferralsTab(p: Props & { sellerId: string }) {
       <div className="card wide">
         <h2>Referrals — invite other sellers</h2>
         <p className="muted">
-          Share your referral link. When another seller signs up through it and the platform owner verifies
-          their payment, the signup is recorded here under your name. Commission is $0 (USD) for now — the
-          owner sets the referral rate, and only then does any amount appear here. Nothing is shown as
-          earned before that.
+          Share your link. Verified signups are recorded here. Commission is $0 (USD) until the owner sets a rate.
         </p>
         {link ? (
           <div className="cta-row">
@@ -3093,7 +3079,7 @@ function ReferralsTab(p: Props & { sellerId: string }) {
       <div className="card wide">
         <h2>Your referrals ({referrals.length})</h2>
         {referrals.length === 0 ? (
-          <p className="muted">No referrals yet. Share your link with someone who wants to sell AI agents — their signup will appear here after the owner verifies their payment.</p>
+          <p className="muted">No referrals yet.</p>
         ) : (
           <ul className="list">
             {referrals.map((r) => (
@@ -3111,11 +3097,10 @@ function ReferralsTab(p: Props & { sellerId: string }) {
       <div className="card wide">
         <h2>Seller community</h2>
         <p className="muted">
-          Training, the full playbook and seller meetups. The community is Setup pending — join the
-          waitlist now and the owner will invite you when it opens.
+          Training, playbook and meetups — Setup pending. Join the waitlist.
         </p>
         {joined ? (
-          <p className="ok">You are on the waitlist. The owner will reach out when the community opens.</p>
+          <p className="ok">You are on the waitlist.</p>
         ) : (
           <button className="btn primary" type="button" onClick={() => { p.onJoinCommunity?.(); setJoined(true); }}>
             Join the community waitlist
@@ -3128,12 +3113,6 @@ function ReferralsTab(p: Props & { sellerId: string }) {
 }
 
 function VideosTab() {
-  const videos = [
-    'Creating an Agent — Your First Agent with the Guided Builder',
-    'Sending the Test Link to a Prospect and Closing the Demo',
-    'Setting Up Voice and Data Fields',
-    'Adding the Widget to a Client Website',
-  ];
   // Playbook: written step-by-step guides for the same flows, so a seller
   // is never blocked waiting for the videos (Phase 2).
   const guides: Array<{ title: string; steps: string[] }> = [
@@ -3200,16 +3179,10 @@ function VideosTab() {
   return (
     <div className="card wide">
       <h2>Help Videos</h2>
-      <p className="muted">Videos are Setup pending.</p>
-      <ul className="list">
-        {videos.map((v) => (
-          <li key={v} className="client-row">
-            <div className="client-main"><strong>{v}</strong></div>
-            <span className="tag">Coming Soon</span>
-          </li>
-        ))}
-      </ul>
-      <h3>Playbook — step-by-step guides</h3>
+      <div className="tutorial-grid">
+        {TUTORIAL_VIDEOS.map((v) => <TutorialVideo key={v.id} id={v.id} />)}
+      </div>
+      <h3>Playbook</h3>
       {guides.map((g) => (
         <div key={g.title}>
           <h4>{g.title}</h4>
@@ -3231,14 +3204,13 @@ function SupportTab(p: Props) {
   return (
     <div className="card wide support-card">
       <h2>Support inbox</h2>
-      <p className="muted">Messages from client portals appear here.</p>
       <div className="cta-row">
         {p.state.settings.supportEmail?.trim() ? (
           <a className="btn small primary" href={`mailto:${p.state.settings.supportEmail.trim()}?subject=${encodeURIComponent('Seller support — AW White Label Hub')}`}>Contact platform support (email)</a>
         ) : null}
         <a className="btn small" href={`https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent('Hello, I need seller support with AW White Label Hub.')}`} target="_blank" rel="noreferrer">Contact platform support (WhatsApp)</a>
       </div>
-      {byClient.length === 0 && <p className="muted">No support messages yet. Send a message from a client portal to test it.</p>}
+      {byClient.length === 0 && <p className="muted">No support messages yet.</p>}
       {byClient.map(({ client, msgs }) => (
         <div key={client.id} className="support-thread">
           <h3>{client.businessName}</h3>

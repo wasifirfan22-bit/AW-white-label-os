@@ -235,7 +235,7 @@ await check('wiring: every creation path parses in agent timezone and persists',
   assert.ok(dash.includes('sortBookings('));
   assert.ok(dash.includes('formatBookingAppointment(b, agent?.timezone)'));
   assert.ok(dash.includes('bookingCalendarInput(b, client?.businessName, agent?.timezone)'));
-  assert.ok(dash.includes('Exact date/time was not captured'));
+  assert.ok(dash.includes('No exact date/time captured'));
   const data = read('src/lib/data.ts');
   assert.ok(data.includes('appointment_at: booking.appointmentAt'));
   assert.ok(data.includes('appointmentAt,')); // loaded back in bookingFromRow

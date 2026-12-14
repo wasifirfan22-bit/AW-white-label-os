@@ -301,14 +301,13 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             </button>
             <div className="cine-agent-id">
               <span className="cine-agent-name">Ava</span>
-              <span className="cine-agent-role">AI assistant — here to help you get started</span>
+              <span className="cine-agent-role">AI assistant</span>
               <span className="cine-greet-2">Hi, I&rsquo;m Ava. Talk to me — I&rsquo;ll show you how it works.</span>
               <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
               <a className="cine-talk-btn cine-demo-link" href="#/demo">View live demo dashboard</a>
               <span className="cine-orb-state" role="status" aria-live="polite">
                 {orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
               </span>
-              <span className="cine-greet-hint">{orbListening ? 'Listening… tap Ava again to stop' : 'Tap the orb for mic on/off'}</span>
             </div>
             {orbError && <p className="voice-error" role="alert">{orbError}</p>}
           </div>
@@ -336,7 +335,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               {feeText}
               {settings.foundingFeePkr !== null && settings.foundingFeePkr > 0 && settings.foundingFeePkr <= 5000 ? ` · ${settings.foundingLabel}` : ''}
             </span>
-            <span>Unlimited agents and clients for a full year — sell to the US, UK, Dubai and worldwide, under your own brand.</span>
+            <span>Unlimited agents and clients for a full year, worldwide.</span>
           </p>
           <button type="button" className="cine-cta" onClick={goCheckout}>Become a Seller</button>
           <a className="cine-wa" href={WA} target="_blank" rel="noreferrer">Questions? WhatsApp us</a>
@@ -345,7 +344,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
         <article className="cine-card">
           <p className="cine-card-eyebrow">Seller community</p>
           <h2>Grow with other sellers.</h2>
-          <p>Questions, setup help and selling ideas — talk to us directly.</p>
+          <p>Setup help and selling ideas, direct from us.</p>
           <a className="cine-link" href={WA} target="_blank" rel="noreferrer">
             Join the conversation <span aria-hidden="true">→</span>
           </a>

@@ -50,7 +50,7 @@ function FaqBody({ settings }: { settings: PlatformSettings }) {
         <h1 className="pricing-headline">Questions, answered plainly.</h1>
         <p className="pricing-para">
           One yearly plan at ${fee.toLocaleString('en-US')} USD, unlimited agents and clients.
-          Anything not live yet is labelled Setup pending — here and everywhere else.
+          Anything not live yet is labelled Setup pending.
         </p>
       </section>
       <section className="faq-list" aria-label="Frequently asked questions">
@@ -86,10 +86,9 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
         <span className="eyebrow-pill">Income calculator</span>
         <h1 className="pricing-headline">What could your client book earn?</h1>
         <p className="pricing-para">
-          Example maths only — your prices and your market decide the real numbers.
-          Costs are included: the ${fee.toLocaleString('en-US')} USD yearly platform fee,
-          a ${settings.phonePriceUsd}/month number per client, your estimated usage,
-          and the optional ${settings.domainPriceUsd}/month domain.
+          Example maths only. Costs included: ${fee.toLocaleString('en-US')}/year platform fee,
+          ${settings.phonePriceUsd}/month number per client, usage, and the optional
+          ${settings.domainPriceUsd}/month domain.
         </p>
       </section>
       <section className="pricing-card calculator-card" aria-label="Income calculator">
@@ -118,7 +117,7 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
           <div><dt>Yearly profit</dt><dd>{formatUsd(Math.round(result.yearlyProfit))}</dd></div>
           <div><dt>Break-even</dt><dd>{result.breakEvenClients === null ? '—' : `${result.breakEvenClients} client${result.breakEvenClients === 1 ? '' : 's'}`}</dd></div>
         </dl>
-        <p className="muted small">Illustrative only, not a guarantee of income. Phone usage varies by call volume; set your client markup to cover it.</p>
+        <p className="muted small">Illustrative only — not a guarantee of income.</p>
       </section>
     </>
   );

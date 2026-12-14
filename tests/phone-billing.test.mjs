@@ -174,7 +174,7 @@ check('dashboard wallet panel wired, buy disabled Setup pending, no fake number'
   assert.ok(dashboard.includes('<PhoneBillingPanel'));
   assert.ok(panel.includes('Buy number — Setup pending'));
   assert.ok(panel.includes('disabled title="Telephony provider is not connected yet"'));
-  assert.ok(panel.includes('no number is bought, reserved or charged'));
+  assert.ok(panel.includes('Nothing is bought or charged until then'));
   assert.ok(panel.includes('Wallet balance'));
   assert.ok(panel.includes('Usage &amp; wallet history'));
   assert.ok(panel.includes('Your client pricing (markup)'));

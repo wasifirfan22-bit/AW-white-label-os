@@ -12,6 +12,7 @@ import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from '../lib/draft
 import { formatKnowledgeItems, parseKnowledgeItems } from '../lib/knowledge';
 import { contactsToCsv, parseContactsCsv } from '../lib/contactsCsv';
 import type { KnowledgeChannel } from '../lib/types';
+import { TutorialVideo } from './TutorialVideo';
 
 interface Props {
   agent: Agent;
@@ -620,10 +621,9 @@ export default function AgentStudio(p: Props) {
                 <textarea rows={3} value={chatbotGoal} onChange={(e) => setChatbotGoal(e.target.value)} aria-label="Chatbot Goal" />
               </label>
               <div className="cta-row">
-                <button className="btn small" onClick={() => { setVoiceGoal(suggestGoal(industry, businessName, 'voice')); setChatbotGoal(suggestGoal(industry, businessName, 'chat')); setMsg('Suggestion applied (from a local template — no API call was made). You can edit it if needed.'); }}>
+                <button className="btn small" onClick={() => { setVoiceGoal(suggestGoal(industry, businessName, 'voice')); setChatbotGoal(suggestGoal(industry, businessName, 'chat')); setMsg('Template suggestion applied (no API call) — edit as needed.'); }}>
                   Let AI Suggest
                 </button>
-                <span className="muted small">Suggestions are generated from the industry and business name, and can be edited.</span>
               </div>
             </div>
 
@@ -662,7 +662,6 @@ export default function AgentStudio(p: Props) {
                   <select value={llmModel} onChange={(e) => setLlmModel(resolveGeminiModel(e.target.value))} aria-label="LLM Model">
                     {LLM_MODELS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                   </select>
-                  <span className="muted small">This is the model your agent's answers really come from.</span>
                 </label>
               </div>
               <label className="block">Responsiveness: <strong>{responsivenessLabel(responsiveness)}</strong> (Fast ← → Thoughtful)
@@ -705,13 +704,12 @@ export default function AgentStudio(p: Props) {
                 ))}
                 {filteredVoices.length === 0 && <li className="muted">No voices match your search.</li>}
               </ul>
-              <p className="muted small">Preview uses your browser voice. The actual {voiceProvider} voice is Setup pending (seller voice key, server-side) — no provider API call is made at this stage.</p>
+              <p className="muted small">Preview uses your browser voice. Real {voiceProvider} voice: Setup pending.</p>
             </div>
 
             <div className="card wide">
               <h2>API Keys (seller's own)</h2>
-              <p className="muted">Platform AI is included. To use your own Gemini key, add it in Settings — it is stored encrypted on the server behind the server proxy, and this browser only ever sees “key set / not set”, never the key itself. Voice provider keys are Setup pending.</p>
-              <p className="muted small">Voice: spoken replies use your browser voice in this phase. The {voiceProvider} voice is Setup pending (seller voice key, server-side) — nothing here pretends otherwise.</p>
+              <p className="muted">Platform AI included. Own Gemini key: add in Settings — stored encrypted server-side, never shown in this browser. Voice keys: Setup pending.</p>
             </div>
           </>
         )}
@@ -719,7 +717,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'sms' && (
           <div className="card wide">
             <h2>Advanced Actions Configuration</h2>
-            <p className="muted">When a caller asks for a human, the agent offers to transfer the call. SMS actions send a message after a booking or order.</p>
+            <p className="muted">Transfer to a human on request; SMS after a booking/order.</p>
             <div className="grid2">
               <div className="card">
                 <h3>Call Transfer Actions</h3>
@@ -800,14 +798,14 @@ export default function AgentStudio(p: Props) {
               />
               Send confirmation to caller
             </label>
-            <p className="muted small">Live call transfer and SMS sending need real telephony, so they are Setup pending until telephony provider keys are connected. Until then, the actions above are saved with the agent and used by the test call simulation.</p>
+            <p className="muted small">Live transfer/SMS: Setup pending until telephony connects. Actions are saved and used in test calls.</p>
           </div>
         )}
 
         {studioTab === 'integrations' && (
           <div className="card wide">
             <h2>Connect your apps</h2>
-            <p className="muted">Connect the agent to the tools the business already uses, so it can check bookings and save leads where the business already works.</p>
+            <p className="muted">Connect the tools the business already uses.</p>
             <div className="grid2">
               <div className="card">
                 <h3>Caller details</h3>
@@ -824,12 +822,12 @@ export default function AgentStudio(p: Props) {
               </div>
               <div className="card">
                 <h3>Your connections</h3>
-                <p className="muted">No apps connected yet. Real app connections arrive in Phase 3 — nothing here is connected yet.</p>
+                <p className="muted">No apps connected yet — real connections arrive in Phase 3.</p>
                 <button className="btn small" onClick={() => setAppModal(true)}>+ Connect an app</button>
               </div>
             </div>
             <h3 style={{ marginTop: 18 }}>Give your agent access to your apps</h3>
-            <p className="muted">Pick an app and tell the agent what it should do with it — for example, check Calendly for open slots, or add every lead to a Google Sheet.</p>
+            <p className="muted">Pick an app and describe the task — e.g. check Calendly slots, add leads to a Google Sheet.</p>
             <div className="cta-row">
               <button className="btn" onClick={() => setAppModal(true)}>+ Browse all apps</button>
               <button className="btn" onClick={() => { if (p.onOpenVideos) p.onOpenVideos(); else setMsg('Help videos open from the dashboard Help section.'); }}>Watch the video guide</button>
@@ -843,14 +841,14 @@ export default function AgentStudio(p: Props) {
                 aria-label="What should your agent do?"
               />
             </label>
-            <p className="muted small">Saved with the agent. The agent will follow this instruction once the app is connected in Phase 3.</p>
+            <p className="muted small">Saved with the agent; active once the app connects (Phase 3).</p>
           </div>
         )}
 
         {studioTab === 'knowledge' && (
           <div className="card wide">
             <h2>Knowledge Base</h2>
-            <p className="muted">The chatbot answers using the base knowledge as well as enabled sources. Add a website URL and it is read now — its facts become part of the agent&apos;s knowledge straight away.</p>
+            <p className="muted">Answers use base knowledge + enabled sources. Website URLs are read immediately.</p>
             {(() => {
               const training = trainingChecklist({
                 knowledge,
@@ -861,7 +859,7 @@ export default function AgentStudio(p: Props) {
               return (
                 <div className="card" style={{ margin: '14px 0' }}>
                   <h3>Agent training — {training.score}% ready</h3>
-                  <p className="muted small">The calling agent and chatbot share this brain. It answers only from these facts and never invents a price or timing — complete the list so it can handle every caller.</p>
+                  <p className="muted small">Call agent and chatbot share this brain — answers only from these facts, never inventing prices/timings.</p>
                   <ul className="list">
                     {training.checks.map((c) => (
                       <li key={c.label}>
@@ -882,7 +880,7 @@ export default function AgentStudio(p: Props) {
             <div className="grid2" style={{ marginTop: 14 }}>
               <button className="card kb-add-card" onClick={() => setKbMode('url')}>
                 <h3>Add URL</h3>
-                <p className="muted">Add a page from the business website — it is read now and its facts are saved as knowledge.</p>
+                <p className="muted">Read a website page into knowledge.</p>
               </button>
               <button className="card kb-add-card" onClick={() => setKbMode('files')}>
                 <h3>Add Files</h3>
@@ -890,11 +888,11 @@ export default function AgentStudio(p: Props) {
               </button>
               <button className="card kb-add-card" onClick={() => setKbMode('text')}>
                 <h3>Create Text</h3>
-                <p className="muted">Write facts and Q&amp;A lines the agent can answer from right away.</p>
+                <p className="muted">Write facts and Q&amp;A lines.</p>
               </button>
               <button className="card kb-add-card" onClick={() => setKbMode('library')}>
                 <h3>Add from Library</h3>
-                <p className="muted">Start from a ready-made knowledge pack for this industry.</p>
+                <p className="muted">Ready-made pack for this industry.</p>
               </button>
             </div>
 
@@ -909,7 +907,7 @@ export default function AgentStudio(p: Props) {
                   <button className="btn small" disabled={readingUrl} onClick={readKbUrl}>{readingUrl ? 'Reading website…' : 'Read Website & Add Source'}</button>
                   <button className="btn small ghost" onClick={() => setKbMode('list')}>Cancel</button>
                 </div>
-                <p className="muted small">The page is read now (direct fetch, then a text reader if the site blocks it). If it cannot be read, a paste box appears here.</p>
+                <p className="muted small">Read now; if blocked, a paste box appears.</p>
                 {kbUrlError && (
                   <div className="kb-paste-fallback">
                     <p className="err">Could not read that page: {kbUrlError}</p>
@@ -917,7 +915,7 @@ export default function AgentStudio(p: Props) {
                       <textarea rows={5} value={kbPaste} onChange={(e) => setKbPaste(e.target.value)} placeholder="Paste services, prices, opening hours…" aria-label="Paste website text" />
                     </label>
                     <div className="cta-row">
-                      <button className="btn small" onClick={() => { if (!kbPaste.trim()) { setMsg('Paste some text first.'); return; } p.onAddSource({ agentId: a.id, kind: 'text', title: srcUrlTitle.trim() || 'Website (pasted)', content: kbPaste.trim(), url: srcUrl.trim(), enabled: true }); setKbPaste(''); setKbUrlError(''); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('Pasted website text added as knowledge — the chatbot can answer from it now.'); }}>Add Pasted Text as Knowledge</button>
+                      <button className="btn small" onClick={() => { if (!kbPaste.trim()) { setMsg('Paste some text first.'); return; } p.onAddSource({ agentId: a.id, kind: 'text', title: srcUrlTitle.trim() || 'Website (pasted)', content: kbPaste.trim(), url: srcUrl.trim(), enabled: true }); setKbPaste(''); setKbUrlError(''); setSrcUrl(''); setSrcUrlTitle(''); setKbMode('list'); setMsg('Pasted text added as knowledge.'); }}>Add Pasted Text as Knowledge</button>
                     </div>
                   </div>
                 )}
@@ -926,7 +924,7 @@ export default function AgentStudio(p: Props) {
             {kbMode === 'files' && (
               <div className="card" style={{ marginTop: 14 }}>
                 <h3>Add Files</h3>
-                <p className="muted">Choose a .txt or .md file. Its text becomes a knowledge source for this agent.</p>
+                <p className="muted">Choose a .txt or .md file.</p>
                 <label className="btn small file-btn">Choose file (.txt/.md)
                   <input type="file" accept=".txt,.md" hidden onChange={(e) => { onKnowledgeFile(e.target.files?.[0]); setKbMode('list'); }} />
                 </label>
@@ -951,7 +949,7 @@ export default function AgentStudio(p: Props) {
             {kbMode === 'library' && (
               <div className="card" style={{ marginTop: 14 }}>
                 <h3>Add from Library</h3>
-                <p className="muted">Ready-made knowledge packs built from the industry template. Add one and edit it afterwards.</p>
+                <p className="muted">Add a pack, then edit it.</p>
                 <div className="cta-row">
                   <button
                     className="btn small"
@@ -970,7 +968,7 @@ export default function AgentStudio(p: Props) {
             )}
 
             <h3 style={{ marginTop: 18 }}>BASE KNOWLEDGE ITEMS</h3>
-            <p className="muted small">Each item can serve voice calls, chat, or both. Edit in place, then Save Studio Settings.</p>
+            <p className="muted small">Voice, chat, or both. Edit, then Save Studio Settings.</p>
             <ul className="list">
               {parseKnowledgeItems(knowledge).map((item, idx) => (
                 <li key={idx} className="client-row">
@@ -1072,7 +1070,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'chatbot' && (
           <div className="card wide">
             <h2>Chatbot Builder</h2>
-            <p className="muted">This is the chatbot that will appear on the client website. The preview below shows the client&apos;s website with the chat widget on top — open it and send a test message, exactly as a visitor would. Changes made in Bot Builder show here immediately; click Save Studio Settings to keep them.</p>
+            <p className="muted">Preview of the client site with your widget — open it and test. Bot Builder changes show immediately; Save to keep them.</p>
             <div className="cta-row" style={{ marginBottom: 10 }}>
               <button className="btn primary" onClick={() => {
                 setBotSnapshot({
@@ -1112,7 +1110,7 @@ export default function AgentStudio(p: Props) {
               ) : (
                 <div className="preview-site">
                   {effectivePreviewSite === 'live' && siteBlocked && (
-                    <p className="muted small" style={{ margin: '0 0 10px' }}>This site blocks embedding, so the preview below is a sample of the same site built from its own facts — the chat widget on top is live either way.</p>
+                    <p className="muted small" style={{ margin: '0 0 10px' }}>Site blocks embedding — sample preview shown; the widget is live.</p>
                   )}
                   <header className="preview-site-head">
                     <strong>{previewBusinessName}</strong>
@@ -1129,7 +1127,7 @@ export default function AgentStudio(p: Props) {
                         <div key={f} className="card"><p className="small">{f}</p></div>
                       ))
                     ) : (
-                      <div className="card"><p className="muted small">Services, prices and opening hours appear here once the agent&apos;s knowledge is filled in — use &ldquo;Read website&rdquo; in AI Home or add knowledge in the Knowledge Base.</p></div>
+                      <div className="card"><p className="muted small">Services, prices and hours appear once knowledge is added (Knowledge Base).</p></div>
                     )}
                   </div>
                   <footer className="preview-site-foot muted small">
@@ -1149,16 +1147,16 @@ export default function AgentStudio(p: Props) {
               />
             </div>
             {previewNote && <p className="ok">{previewNote}</p>}
-            <p className="muted small">The widget in this preview is live: it greets with the agent&apos;s first message, answers from this agent&apos;s knowledge, and asks for booking details when a visitor types &ldquo;booking&rdquo;. Save your changes and open the &quot;Widget demo&quot; to see the same widget on a full page.</p>
+            <p className="muted small">Live widget: greets, answers from knowledge, takes bookings. Save, then open Widget demo for the full page.</p>
           </div>
         )}
 
         {studioTab === 'conversations' && (
           <div className="card wide">
             <h2>Conversations</h2>
-            <p className="muted">Chats and test calls for {businessName}. Saved chat transcripts and test-call transcripts are shown below; live call recordings are Setup pending until telephony provider keys are connected.</p>
+            <p className="muted">Chats and test calls for {businessName}. Live recordings: Setup pending.</p>
             {p.chats.length === 0 && p.calls.length === 0 && (
-              <p className="empty-state">No conversations yet. When visitors chat with the widget or a test call runs, the transcript appears here.</p>
+              <p className="empty-state">No conversations yet.</p>
             )}
             {p.calls.length > 0 && (
               <>
@@ -1175,7 +1173,7 @@ export default function AgentStudio(p: Props) {
                             Your browser cannot play this recording.
                           </audio>
                         ) : (
-                          <div className="muted small">Recording not available yet — audio recordings arrive with real phone calls (Setup pending — telephony provider keys).</div>
+                          <div className="muted small">Recording: Setup pending (real phone calls).</div>
                         )}
                         {c.transcript && c.transcript.length > 0 && (
                           <>
@@ -1228,10 +1226,10 @@ export default function AgentStudio(p: Props) {
             <h2>Leads ({p.leads.length})</h2>
             <p className="muted">Every lead this agent captured — from the chatbot, test calls, and the public test link.</p>
             {!p.client?.reviewUrl && (
-              <p className="muted small">Ask leads for a Google review: add the client\u2019s Google review link in Clients → Edit, and the button appears here.</p>
+              <p className="muted small">Google reviews: add the client\u2019s review link in Clients → Edit.</p>
             )}
             {p.leads.length === 0 ? (
-              <p className="empty-state">No leads yet. Leads appear here as soon as a visitor books, orders, or leaves their details with this agent.</p>
+              <p className="empty-state">No leads yet.</p>
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -1263,7 +1261,7 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'contacts' && (
           <div className="card wide">
             <h2>Contacts ({contacts.length})</h2>
-            <p className="muted">Contacts are built from the leads this agent captures — one entry per phone number.</p>
+            <p className="muted">Built from captured leads — one entry per phone.</p>
             <div className="card">
               <h3>{businessName}</h3>
               <p className="muted">
@@ -1310,10 +1308,10 @@ export default function AgentStudio(p: Props) {
                   }} />
                 </label>
               </div>
-              <p className="muted small">CSV columns: name, phone, note. Imported contacts become leads for this agent.</p>
+              <p className="muted small">CSV columns: name, phone, note.</p>
             </div>
             {contacts.length === 0 ? (
-              <p className="empty-state">No contacts yet — they appear here once the agent captures its first lead, or add one manually above.</p>
+              <p className="empty-state">No contacts yet — add one above.</p>
             ) : (
               <ul className="list">
                 {contacts.map((l) => (
@@ -1333,7 +1331,6 @@ export default function AgentStudio(p: Props) {
         {studioTab === 'analysis' && (
           <div className="card wide">
             <h2>Analysis</h2>
-            <p className="muted">Real totals for this agent — nothing estimated.</p>
             <div className="stat-row">
               <div className="stat-card"><span className="stat-num">{a.callsCount}</span><span>Calls</span></div>
               <div className="stat-card"><span className="stat-num">{a.chatsCount}</span><span>Chats</span></div>
@@ -1342,26 +1339,26 @@ export default function AgentStudio(p: Props) {
               <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / p.calls.length)}s` : '—'}</span><span>Avg call duration</span></div>
               <div className="stat-card"><span className="stat-num">{p.calls.length ? `${Math.round(p.calls.reduce((n, c) => n + c.durationSec, 0) / 60)} min` : '—'}</span><span>Total talk time</span></div>
             </div>
-            <p className="muted small">Detailed analytics — call outcomes, missed-call recovery and per-day trends — are Setup pending until telephony provider keys are connected. No estimated numbers are shown here.</p>
+            <p className="muted small">Detailed analytics: Setup pending until telephony connects.</p>
           </div>
         )}
 
         {studioTab === 'connect' && (
           <div className="card wide">
             <h2>Connect Your AI Agent</h2>
-            <p className="muted">Three ways to put this agent in front of customers — by phone, on the website, and in the client portal.</p>
+            <TutorialVideo id="connect-widget" compact />
             <div className="cta-row" style={{ marginBottom: 14 }}>
               <button className="btn" onClick={() => { if (p.onOpenVideos) p.onOpenVideos(); else setMsg('Help videos open from the dashboard Help section.'); }}>Watch the video guide</button>
             </div>
             <div className="grid3">
               <div className="card">
                 <h3>Connect with Phone Number</h3>
-                <p className="muted">A real number connection is Setup pending (with telephony). For now, test the agent using the test call simulation.</p>
+                <p className="muted">Real number: Setup pending. Test with the test call for now.</p>
                 <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Start Test Call</button>
               </div>
               <div className="card">
                 <h3>Connect Chatbot</h3>
-                <p className="muted">This snippet will be added to the client website. In the demo, it can be tested through the widget demo.</p>
+                <p className="muted">Snippet for the client website. Test via Widget demo.</p>
                 <textarea rows={4} readOnly value={embedSnippet} aria-label="Embed snippet" />
                 <button className="btn small" onClick={() => doCopy('Embed snippet', embedSnippet)}>Copy Snippet</button>
                 <button className="btn small" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
@@ -1373,7 +1370,7 @@ export default function AgentStudio(p: Props) {
                   <p className="err">This agent is {a.status === 'draft' ? 'a draft' : 'paused'} — publish it first so the client can open the portal and test the agent.</p>
                 )}
                 {p.client && !p.client.contactEmail && (
-                  <p className="muted">Add the client's contact email in the Clients tab first — portal access is sent to that email.</p>
+                  <p className="muted">Add the client's email in Clients first.</p>
                 )}
                 <div className="cta-row">
                   <button className="btn small" onClick={() => doCopy('Portal link', portalLinkFor(a.clientId))}>Copy Portal Link</button>
@@ -1409,9 +1406,9 @@ export default function AgentStudio(p: Props) {
           </div>
           <p className="muted">&ldquo;{firstMessage || a.greeting}&rdquo;</p>
           <h3>Live Testing</h3>
-          <p className="muted small">Call your agent now and hear how it greets callers, with the selected voice. This is a test call — no real phone number is used.</p>
+          <p className="muted small">Test call — no real number is used.</p>
           <button className="btn primary big" onClick={() => p.onOpenCall(a.clientId)}>Call Now</button>
-          <p className="muted small">Plays the first message using your browser voice. The real {voiceProvider} voice is Setup pending (seller voice key, server-side).</p>
+          <p className="muted small">Browser voice preview. Real {voiceProvider} voice: Setup pending.</p>
           <button className="btn" onClick={talkToAgent}>▶ Hear the greeting</button>
         </div>
       </aside>
@@ -1420,7 +1417,7 @@ export default function AgentStudio(p: Props) {
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="What to Collect During the Call">
           <div className="modal-card">
             <h2>What to Collect During the Call</h2>
-            <p className="muted">Fields that are ON will be asked by the agent during a booking or order, and saved with the lead.</p>
+            <p className="muted">ON fields are asked during bookings/orders and saved with the lead.</p>
             <div className="check-grid">
               {fields.map((f) => (
                 <label key={f.key} className="check-item">
@@ -1443,7 +1440,7 @@ export default function AgentStudio(p: Props) {
             </div>
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => { if (dataSnapshot) setFields(dataSnapshot); setShowDataModal(false); setMsg('Data field changes cancelled.'); }}>Cancel</button>
-              <button className="btn primary" onClick={() => { setDataSnapshot(null); setShowDataModal(false); setMsg('Data fields updated. Click Save Studio Settings to make them permanent.'); }}>Save</button>
+              <button className="btn primary" onClick={() => { setDataSnapshot(null); setShowDataModal(false); setMsg('Data fields updated — Save Studio Settings to keep.'); }}>Save</button>
             </div>
           </div>
         </div>
@@ -1473,7 +1470,7 @@ export default function AgentStudio(p: Props) {
                 <li className="muted">No apps match &ldquo;{appSearch}&rdquo;.</li>
               )}
             </ul>
-            <p className="muted small">Real app connections arrive in Phase 3 — for now, note the app in &ldquo;What should your agent do?&rdquo; on the Integrations tab.</p>
+            <p className="muted small">Real connections arrive in Phase 3 — note the app on the Integrations tab.</p>
             <div className="modal-actions">
               <button className="btn primary" onClick={() => setAppModal(false)}>Close</button>
             </div>
@@ -1491,7 +1488,7 @@ export default function AgentStudio(p: Props) {
                 onClick={() => {
                   if (!botGoal.trim()) setBotGoal(suggestGoal(industry, businessName, 'chat'));
                   if (!botPersonality.trim()) setBotPersonality(`A friendly, helpful assistant for ${businessName}. Polite, concise, and always helpful.`);
-                  setMsg('Auto-filled from the industry template — review and edit before saving.');
+                  setMsg('Template filled — review before saving.');
                 }}
               >
                 Auto-Fill with AI

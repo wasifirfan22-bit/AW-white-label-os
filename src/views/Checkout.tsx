@@ -308,13 +308,13 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         </button>
         <div className="checkout-brand-bottom">
           <h1>Build your AI agent business.</h1>
-          <p>Your brand. Your clients — US, UK, Dubai and worldwide. One yearly plan in USD, unlimited agents and clients.</p>
+          <p>Your brand, your clients — worldwide. One yearly USD plan, unlimited agents and clients.</p>
         </div>
       </aside>
 
       <main className="checkout-form">
         {referrerSellerId && step !== 3 && (
-          <p className="muted small">You came through a seller&apos;s referral link — your signup will be linked to them.</p>
+          <p className="muted small">Referral link — your signup will be linked to that seller.</p>
         )}
         {step === 1 && (
           <>
@@ -343,7 +343,6 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 <span>Total to pay</span>
                 <strong>${total.toLocaleString()} USD</strong>
               </div>
-              <p className="muted small">Billed annually. One payment for a full year.</p>
             </div>
 
             <div className="co-promo-row">
@@ -384,7 +383,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               />
             </label>
             {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
-            <p className="muted small">Use the email you will sign up with — your seller account is claimed with this same email after approval.</p>
+            <p className="muted small">Use your signup email — your account is claimed with it after approval.</p>
 
             <label className="co-field">Confirm email
               <input
@@ -423,7 +422,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
             >
               Continue to payment
             </button>
-            {!step1Valid && <p className="muted small">Fill in your name, matching emails and phone number, and tick the box to continue.</p>}
+            {!step1Valid && <p className="muted small">Complete all fields and tick the box to continue.</p>}
             {helpLine}
           </>
         )}
@@ -434,9 +433,9 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
             <p className="co-step">Step 2 of 2</p>
             <h2 className="co-title">Pay ${total.toLocaleString()}</h2>
             {totalZero ? (
-              <p className="muted">Your promo covers the full fee — nothing to pay and no receipt needed. Submit below and we will verify and activate your seller account.</p>
+              <p className="muted">Promo covers the full fee — nothing to pay. Submit and we will verify and activate your account.</p>
             ) : (
-              <p className="muted">Pay in USD using one method below, then upload your receipt. We verify it and activate your seller account. Card (Stripe) and PayPal checkout are Setup pending — they are not connected yet, so no card payment is taken here.</p>
+              <p className="muted">Pay in USD below, then upload your receipt. We verify and activate your account. Card (Stripe) and PayPal: Setup pending.</p>
             )}
 
             {totalZero ? (
@@ -450,7 +449,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
             ) : availableMethods.length === 0 ? (
               <div className="co-summary">
                 <p><strong>Payment details are not set yet.</strong></p>
-                <p className="muted">Please message us on WhatsApp and we will share payment details with you.</p>
+                <p className="muted">Message us on WhatsApp for payment details.</p>
                 <a className="pill-btn black" href={WA} target="_blank" rel="noreferrer">Message on WhatsApp</a>
               </div>
             ) : (
@@ -532,8 +531,8 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
             <span className="co-success-mark" aria-hidden="true">✓</span>
             <h2 className="co-title">Payment request received</h2>
             <p>
-              Your payment is received for verification. We verify it and activate your seller account.
-              Next step: after approval, sign up or sign in with the same email to claim your seller account.
+              We verify it and activate your account. After approval, sign up or sign in
+              with the same email to claim it.
             </p>
             <div className="co-summary">
               <div className="co-summary-row"><span>Email</span><strong>{email.trim().toLowerCase()}</strong></div>
@@ -544,7 +543,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               )}
             </div>
             {!isRealMode && (
-              <p className="muted small">Demo mode: this request is saved only in this browser and no real payment was sent.</p>
+              <p className="muted small">Demo mode: saved in this browser only — no real payment sent.</p>
             )}
             <button type="button" className="pill-btn black full" onClick={() => onSellerSignUp(email.trim().toLowerCase())}>Sign up with this email</button>
             <button type="button" className="pill-btn outline full" onClick={onHome}>Back to home</button>
