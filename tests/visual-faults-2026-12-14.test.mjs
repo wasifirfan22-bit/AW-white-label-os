@@ -1,0 +1,13 @@
+import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+let n=0; const ok=(c,m)=>{assert.ok(c,m);n++;};
+ok(css.includes('.studio-topbar { box-sizing: border-box; max-width: 100%; overflow: hidden; }'),'studio card contains actions');
+ok(css.includes('justify-content: flex-end; margin-left: auto;'),'actions wrap inside right');
+ok(css.includes('-webkit-mask-image: none; mask-image: none;'),'sidebar no clipped fade');
+ok(css.includes('.side-bottom { border-top:'),'sidebar clear divider');
+ok(css.includes('.link-row { flex-direction: column; align-items: stretch;'),'mobile link stacks');
+ok(css.includes('flex: none !important; width: 100%;'),'mobile URL full width');
+ok(css.includes('.studio-top-right {\n    flex: none; width: 100%;'),'mobile studio actions second row');
+ok(css.includes('overflow-x: visible;'),'mobile studio no h-scroll');
+console.log(`visual-faults: ${n} checks PASS`);

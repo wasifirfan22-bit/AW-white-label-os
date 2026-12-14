@@ -1952,3 +1952,33 @@ input:focus, select:focus, textarea:focus {
   .ai-home-side.nav-open .ai-history { display: block; max-height: 38dvh; }
   .ai-home-side.nav-open .ai-seller-pill { display: flex; }
 }
+
+/* ---- Last 4 visual faults 2026-12-14 (retest of d1f1b84) ---- */
+/* 1 Studio header: actions wrap inside card, never protrude */
+.studio-topbar { box-sizing: border-box; max-width: 100%; overflow: hidden; }
+.studio-top-right {
+  flex-wrap: wrap; flex: 1 1 320px; min-width: 0; max-width: 100%;
+  justify-content: flex-end; margin-left: auto;
+}
+/* 2 Sidebar: no fade mask (looked half-clipped at rest); clear divider */
+.side-scroll {
+  -webkit-mask-image: none; mask-image: none;
+  padding-bottom: 14px; scroll-padding-bottom: 14px; scrollbar-gutter: stable;
+}
+.side-bottom { border-top: 1px solid rgba(255,255,255,.12); padding-top: 10px; margin-top: 6px; }
+@media (max-width: 720px) {
+  /* 3 Clients link: full-width URL field, Copy stacked below */
+  .link-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .link-row input {
+    flex: none !important; width: 100%; box-sizing: border-box;
+    font-size: 12px; overflow-x: auto;
+  }
+  .link-row .btn { align-self: flex-start; }
+  /* 4 Studio header mobile: actions wrap to visible second row */
+  .studio-topbar { flex-direction: column; align-items: stretch; }
+  .studio-top-right {
+    flex: none; width: 100%; margin-left: 0; overflow-x: visible;
+    flex-wrap: wrap; justify-content: flex-start; gap: 8px;
+  }
+  .studio-top-right .btn { flex: 1 1 auto; }
+}

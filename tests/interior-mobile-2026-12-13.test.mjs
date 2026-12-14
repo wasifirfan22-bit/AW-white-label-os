@@ -14,12 +14,12 @@ ok(css.includes('.ai-home-side.nav-open .ai-history'), 'drawer shows history whe
 ok(css.includes('@media (min-width: 721px) and (max-width: 1024px)'), 'tablet breakpoint');
 ok(css.includes('flex: 0 0 216px'), 'slim sidebar at preview widths');
 // 4 nav fade + slim scrollbar
-ok(css.includes('mask-image: linear-gradient(180deg'), 'nav fade at divider');
+ok(css.includes('mask-image: none'), 'nav no fade mask (clipped look removed)');
 ok(css.includes('.side-scroll::-webkit-scrollbar { width: 4px; }'), 'slim scrollbar');
 // 5 signup URL readable
 ok(/\.link-row input \{[^}]*font-size: 12\.5px/.test(css), 'URL field smaller font');
 // 6 studio header one row + opens on Agent tab
-ok(css.includes('.studio-top-right { flex-wrap: nowrap;'), 'Pause stays on header row');
+ok(css.includes('flex-wrap: wrap; flex: 1 1 320px'), 'studio actions wrap inside card');
 ok(studio.includes("useState<StudioTab>('agent')"), 'Edit Agent opens on Agent tab');
 // 7 equal-height agent cards
 ok(css.includes('.agent-card { height: 100%;'), 'agent cards equal height');
