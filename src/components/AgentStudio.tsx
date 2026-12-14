@@ -158,7 +158,7 @@ export default function AgentStudio(p: Props) {
   const [savedDraft] = useState<Record<string, unknown> | null>(() => loadStudioDraft(a.id));
   const dv = <T,>(key: string, fallback: T): T =>
     savedDraft && savedDraft[key] !== undefined ? (savedDraft[key] as T) : fallback;
-  const [studioTab, setStudioTab] = useState<StudioTab>(() => dv<StudioTab>('studioTab', 'agent'));
+  const [studioTab, setStudioTab] = useState<StudioTab>('agent');
   const [expandedCall, setExpandedCall] = useState<string | null>(null);
   const [name, setName] = useState(() => dv('name', a.name));
   const [industry, setIndustry] = useState(() => dv('industry', a.industry));

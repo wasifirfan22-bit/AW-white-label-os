@@ -660,6 +660,7 @@ export default function AIHome(p: AIHomeProps) {
     saveAiHomeActiveChat(p.sellerId ?? 'demo', activeId);
   }, [activeId, p.sellerId]);
   const [prompt, setPrompt] = useState('');
+  const [navOpen, setNavOpen] = useState(false);
   const [initialType, setInitialType] = useState<AgentType>('both');
   const [seedPrompt, setSeedPrompt] = useState('');
   const [chatKey, setChatKey] = useState(0);
@@ -834,19 +835,22 @@ export default function AIHome(p: AIHomeProps) {
 
   return (
     <div className="ai-home-layout">
-      <aside className="ai-home-side" aria-label="Chat history">
+      <aside className={`ai-home-side${navOpen ? ' nav-open' : ''}`} aria-label="Chat history">
         <div className="ai-home-brand">
           <img src="/logo.svg" alt="" className="logo" />
           <strong>{p.brandName}</strong>
+          <button type="button" className="ai-hamburger" aria-label="Toggle chat menu" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
         </div>
-        <button className="ai-new-chat" onClick={newChat}>+ New Chat</button>
+        <button className="ai-new-chat" onClick={() => { setNavOpen(false); newChat(); }}>+ New Chat</button>
         <div className="ai-home-today">TODAY</div>
         <ul className="ai-history">
           {chats.map((c) => (
             <li key={c.id}>
               <button
                 className={`ai-history-item ${activeId === c.id ? 'active' : ''}`}
-                onClick={() => openChat(c)}
+                onClick={() => { setNavOpen(false); openChat(c); }}
                 title={c.title}
               >
                 {c.title}

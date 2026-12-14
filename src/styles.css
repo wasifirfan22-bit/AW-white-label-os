@@ -1848,3 +1848,107 @@ input:focus, select:focus, textarea:focus {
 .ai-seller-pill, .ai-logout { flex: none; }
 .agent-card-top .client-main { flex: 1 1 auto; min-width: 0; }
 .tab { padding: 11px 13px; font-size: 14px; }
+
+/* ---- Interior mobile/layout faults 2026-12-13 (retest of 6be29f6) ----
+   Root cause of the half-viewport black bar: .side-nav flex-basis:272px
+   became its HEIGHT once the shell turned column. Collapse now only
+   under 720px; tablet / AI Studio preview widths keep a slim sidebar. */
+/* 4 Sidebar nav: fade at pinned divider + slim scrollbar */
+.side-scroll {
+  padding-bottom: 30px;
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 34px), transparent);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 34px), transparent);
+}
+.side-scroll::-webkit-scrollbar { width: 4px; }
+.side-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); }
+.side-scroll::-webkit-scrollbar-track { background: transparent; }
+/* 5 Clients signup/landing URL: full URL readable */
+.link-row input {
+  font-size: 12.5px; letter-spacing: -0.01em;
+  white-space: nowrap; overflow-x: auto; text-overflow: clip;
+}
+/* 6 Studio header: actions (incl. Pause) stay on one row */
+.studio-topbar { flex-wrap: wrap; row-gap: 12px; }
+.studio-top-left { min-width: 0; flex: 1 1 220px; }
+.studio-top-right { flex-wrap: nowrap; flex: none; }
+.studio-top-right .btn { white-space: nowrap; }
+.studio-topbar > .ok { flex-basis: 100%; margin: 0; }
+/* 7 Agent cards equal height, actions pinned to bottom */
+.agent-grid { align-items: stretch; }
+.agent-card { height: 100%; box-sizing: border-box; }
+.agent-name-row { min-height: 42px; align-items: flex-start; }
+.agent-card .row-actions { margin-top: auto; padding-top: 8px; }
+.ai-hamburger {
+  display: none; margin-left: auto; flex: none; cursor: pointer;
+  background: rgba(255,255,255,.08); color: #fff;
+  border: 1px solid rgba(255,255,255,.18); border-radius: 12px;
+  padding: 8px 10px; line-height: 0;
+}
+/* 3 Tablet / preview-pane widths: slim sidebar, content visible */
+@media (min-width: 721px) and (max-width: 1024px) {
+  .dash-layout { flex-direction: row; }
+  .side-nav {
+    flex: 0 0 216px; width: 216px; height: 100dvh; position: sticky; top: 0;
+    padding: 20px 12px 14px; overflow: hidden;
+  }
+  .side-hamburger { display: none; }
+  .side-scroll { display: flex; }
+  .side-bottom { display: block; }
+  .side-group { flex-direction: column; flex-wrap: nowrap; }
+  .side-item { width: 100%; padding: 10px 14px; font-size: 14px; }
+  .dash-main { padding: 28px 22px 48px; }
+  .ai-home-layout { grid-template-columns: 208px minmax(0, 1fr); }
+  .ai-home-side { border-bottom: none; }
+  .ai-history { max-height: none; }
+  .studio-top-right .btn { padding: 9px 14px; font-size: 13.5px; }
+}
+/* 1+2 Mobile: compact top bar (brand + hamburger), content first */
+@media (max-width: 720px) {
+  .dash-layout { flex-direction: column; }
+  .side-nav {
+    flex: none; flex-basis: auto; width: 100%; height: auto; min-height: 0;
+    position: sticky; top: 0; z-index: 40; padding: 10px 14px;
+  }
+  .side-top { align-items: center; }
+  .side-brand { padding: 0; align-items: center; }
+  .side-brand .logo { width: 32px; height: 32px; border-radius: 9px; }
+  .side-brand-meta span { display: none; }
+  .side-brand-meta strong {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px;
+  }
+  .side-hamburger { display: inline-flex; }
+  .side-scroll, .side-bottom { display: none; }
+  .side-nav.nav-open .side-scroll {
+    display: flex; max-height: 62dvh; overflow-y: auto; margin-top: 12px;
+    -webkit-mask-image: none; mask-image: none;
+  }
+  .side-nav.nav-open .side-bottom { display: block; margin-top: 10px; }
+  .dash-main { padding: 20px 16px 44px; }
+  .link-row input { flex: 1 1 100%; }
+  .studio-top-right { overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+  .studio-top-right .btn { padding: 9px 13px; font-size: 13.5px; }
+  /* AI Home: compact bar + drawer, orb/greeting/input first */
+  .ai-home-layout { grid-template-columns: 1fr; min-height: 0; }
+  .ai-home-side {
+    padding: 10px 14px; gap: 0; border-bottom: 1px solid rgba(255,255,255,.08);
+    position: sticky; top: 0; z-index: 40;
+  }
+  .ai-home-brand { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+  .ai-home-brand .logo { width: 32px; height: 32px; }
+  .ai-home-brand strong {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ai-hamburger { display: inline-flex; }
+  .ai-home-side .ai-new-chat,
+  .ai-home-side .ai-home-today,
+  .ai-home-side .ai-history,
+  .ai-home-side .ai-seller-pill,
+  .ai-home-side .ai-logout { display: none; }
+  .ai-home-side.nav-open { gap: 12px; max-height: 78dvh; overflow-y: auto; }
+  .ai-home-side.nav-open .ai-new-chat,
+  .ai-home-side.nav-open .ai-home-today,
+  .ai-home-side.nav-open .ai-seller-pill,
+  .ai-home-side.nav-open .ai-logout { display: block; }
+  .ai-home-side.nav-open .ai-history { display: block; max-height: 38dvh; }
+  .ai-home-side.nav-open .ai-seller-pill { display: flex; }
+}
