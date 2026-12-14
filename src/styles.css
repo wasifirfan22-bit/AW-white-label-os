@@ -2140,3 +2140,26 @@ input:focus, select:focus, textarea:focus {
   .demo-banner-actions { width: 100%; }
   .demo-banner-actions .btn { flex: 1 1 auto; }
 }
+
+/* ---- Mobile landing hero CTA fix 2026-12-14 (demo retest 9f11b21) ----
+   Mobile hero buttons clipped at the right edge ("View live demo
+   dashboar…") with horizontal overflow: the CTAs sized to their text
+   inside a grid column that could not shrink below content width.
+   CTAs now stack full-width on mobile and every hero column can
+   shrink, so nothing overflows. Desktop look untouched. */
+@media (max-width: 720px) {
+  .cine-main { grid-template-columns: minmax(0, 1fr); }
+  .cine-main > * { min-width: 0; max-width: 100%; }
+  .cine-agent { width: 100%; max-width: 100%; min-width: 0; }
+  .cine-agent-id {
+    width: 100%; max-width: 100%; min-width: 0;
+    align-items: stretch; text-align: center;
+  }
+  .cine-agent-name, .cine-agent-role,
+  .cine-agent-id .cine-greet-2, .cine-greet-hint { align-self: center; max-width: 100%; }
+  .cine-talk-btn {
+    display: block; width: 100%; max-width: 100%;
+    padding: 13px 18px; text-align: center; white-space: normal;
+  }
+  .cine-orb-state { align-self: center; max-width: 100%; }
+}
