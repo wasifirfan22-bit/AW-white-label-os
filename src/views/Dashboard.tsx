@@ -136,6 +136,9 @@ interface Props {
   // call-count save fails) — shown under the KPI cards, never silent.
   callSyncError?: string;
   dataMode: string;
+  // Public demo dashboard sandbox (#/demo): sample data only, no server
+  // reads/writes beyond the rate-limited Gemini proxy for AI answers.
+  demoMode?: boolean;
   sellerName?: string;
   sellerEmail?: string;
 }
@@ -296,6 +299,7 @@ export default function Dashboard(p: Props) {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [dismissedAnnouncements, setDismissedAnnouncements] = useState<string[]>([]);
   useEffect(() => {
+    if (p.demoMode) return;
     let cancelled = false;
     loadActiveAnnouncements()
       .then(({ data, error }) => {
@@ -1484,7 +1488,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   const [ownKeyMsg, setOwnKeyMsg] = useState('');
   const [ownKeyBusy, setOwnKeyBusy] = useState(false);
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured || p.demoMode) return;
     let active = true;
     void getSellerKeyStatus().then((r) => { if (active && r.ok) setOwnKeyStatus(r.value); });
     return () => { active = false; };
@@ -1544,7 +1548,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       } A seller's own key is never entered or stored in the browser; seller keys belong only in encrypted server-side storage behind the server proxy.</p>
       <h3>Your own AI key (optional)</h3>
       <p className="muted">{
-        !isSupabaseConfigured
+        !isSupabaseConfigured || p.demoMode
           ? 'Demo mode — saving your own key needs the live server. Agents here use the platform setup above.'
           : ownKeyStatus?.set
             ? `Your own AI key is saved on the server${ownKeyStatus.updatedAt ? ` (saved ${ownKeyStatus.updatedAt.slice(0, 10)})` : ''} and used for your signed-in AI answers. It is stored encrypted and is never shown again — paste a new key to replace it, or remove it to go back to the platform key.`
@@ -1552,14 +1556,14 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
               ? 'Setup pending — saving your own key is not enabled on the server yet. Your agents use the platform AI key meanwhile; nothing you type here is stored until the server setup is finished.'
               : 'Using the platform AI key. Paste your own Gemini key (from Google AI Studio) to run your AI answers on your own quota — it is sent once to the server, stored encrypted, and never kept in this browser or shown again.'
       }</p>
-      {isSupabaseConfigured && (
+      {isSupabaseConfigured && !p.demoMode && (
         <div className="form-grid">
           <label>Gemini API key
             <input type="password" autoComplete="off" value={ownKey} onChange={(e) => setOwnKey(e.target.value)} placeholder="Paste key, then Save key" aria-label="Your Gemini API key" />
           </label>
         </div>
       )}
-      {isSupabaseConfigured && (
+      {isSupabaseConfigured && !p.demoMode && (
         <div className="cta-row">
           <button className="btn" disabled={ownKeyBusy || !ownKey.trim()} onClick={async () => {
             setOwnKeyBusy(true); setOwnKeyMsg('');
@@ -2246,7 +2250,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
         <h1>Phone Numbers</h1>
         <p className="muted">Buy a number once, then pay per minute from your wallet.</p>
       </div>
-      <PhoneBillingPanel realMode={p.realMode} agents={p.state.agents} clients={p.state.clients} />
+      <PhoneBillingPanel realMode={p.realMode} demoSample={!!p.demoMode} agents={p.state.agents} clients={p.state.clients} />
       <div className="card wide">
         <h2>Phone Numbers — connect a number to your agent</h2>
         <p className="muted">

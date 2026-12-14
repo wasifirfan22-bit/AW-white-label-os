@@ -304,6 +304,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               <span className="cine-agent-role">AI assistant — here to help you get started</span>
               <span className="cine-greet-2">Hi, I&rsquo;m Ava. Talk to me — I&rsquo;ll show you how it works.</span>
               <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
+              <a className="cine-talk-btn cine-demo-link" href="#/demo">View live demo dashboard</a>
               <span className="cine-orb-state" role="status" aria-live="polite">
                 {orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
               </span>

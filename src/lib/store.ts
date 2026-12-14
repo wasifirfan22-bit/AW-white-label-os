@@ -331,6 +331,11 @@ const seed: AppState = {
   ],
 };
 
+// Fresh clone of the labelled demo seed (public demo dashboard sandbox).
+export function demoSeedState(): AppState {
+  return structuredClone(seed);
+}
+
 // Real mode starts empty: no demo sellers, leads, clients, or agents.
 // Live data comes from Supabase (settings, owner lists, portal, test links).
 export function emptyState(): AppState {

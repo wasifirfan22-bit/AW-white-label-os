@@ -24,6 +24,7 @@ import {
   type PhoneBillingState,
 } from '../lib/phoneBillingData';
 import type { Agent, Client } from '../lib/types';
+import { DEMO_WALLET_BALANCE_CENTS, DEMO_WALLET_LEDGER } from '../lib/demoDashboard';
 
 // Phone billing UI (DELTA #19): wallet balance, top-up, buy-a-number
 // flow, usage history, seller markup. Honesty rules: the balance is
@@ -34,11 +35,13 @@ import type { Agent, Client } from '../lib/types';
 
 interface PanelProps {
   realMode: boolean;
+  // Public demo dashboard: show labelled sample balance/ledger.
+  demoSample?: boolean;
   agents: Agent[];
   clients: Client[];
 }
 
-export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
+export function PhoneBillingPanel({ realMode, demoSample, agents, clients }: PanelProps) {
   const [billing, setBilling] = useState<PhoneBillingState | null>(null);
   const [loadError, setLoadError] = useState('');
   const [country, setCountry] = useState(COUNTRIES[0].name);
@@ -80,7 +83,7 @@ export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
   }, [realMode]);
 
   const unavailable = realMode && (billing?.unavailable ?? false);
-  const balanceCents = realMode ? (billing?.balanceCents ?? 0) : 0;
+  const balanceCents = realMode ? (billing?.balanceCents ?? 0) : demoSample ? DEMO_WALLET_BALANCE_CENTS : 0;
   const rates: PhoneRate[] = realMode && billing && billing.rates.length > 0
     ? billing.rates
     : DEMO_PHONE_RATES;
@@ -196,7 +199,7 @@ export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
 
       <div className="form-grid">
         <div>
-          <div className="muted small">Wallet balance{realMode ? '' : ' (demo)'}</div>
+          <div className="muted small">Wallet balance{realMode ? '' : demoSample ? ' (sample)' : ' (demo)'}</div>
           <div style={{ fontSize: 28, fontWeight: 700 }}>{formatCents(balanceCents)}</div>
           {inbound && (
             <div className="muted small">
@@ -246,7 +249,7 @@ export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
         </div>
       ) : (
         <p className="muted">
-          Demo mode: top-ups are disabled and the balance stays {formatCents(0)}. In your live
+          Demo mode: top-ups are disabled{demoSample ? ' and the sample balance above is not real money' : ` and the balance stays ${formatCents(0)}`}. In your live
           account you top up by card or bank transfer and the wallet is credited after payment
           verification — never before.
         </p>
@@ -348,7 +351,19 @@ export function PhoneBillingPanel({ realMode, agents, clients }: PanelProps) {
       </button>
 
       <h3>Usage &amp; wallet history</h3>
-      {billing && billing.transactions.length > 0 ? (
+      {!realMode && demoSample ? (
+        <ul className="list">
+          {DEMO_WALLET_LEDGER.map((t) => (
+            <li key={t.id} className="client-row">
+              <div className="client-main">
+                <strong>{t.label}</strong>
+                <div className="muted small">{t.at} · balance after {formatCents(t.balanceAfterCents)}</div>
+              </div>
+              <span>{t.amountCents >= 0 ? '+' : ''}{formatCents(t.amountCents)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : billing && billing.transactions.length > 0 ? (
         <ul className="list">
           {billing.transactions.map((t) => (
             <li key={t.id} className="client-row">

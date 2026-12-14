@@ -2125,3 +2125,18 @@ input:focus, select:focus, textarea:focus {
 .side-brand-meta strong {
   white-space: nowrap; overflow: visible; text-overflow: clip;
 }
+
+/* Public demo dashboard banner */
+.demo-banner {
+  position: sticky; top: 0; z-index: 60;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+  padding: 10px 18px; background: #111827; color: #f9fafb; font-size: 14px; line-height: 1.45;
+}
+.demo-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.demo-banner .btn { white-space: nowrap; }
+.cine-demo-link { text-decoration: none; display: inline-block; text-align: center; }
+@media (max-width: 720px) {
+  .demo-banner { font-size: 13px; padding: 10px 12px; }
+  .demo-banner-actions { width: 100%; }
+  .demo-banner-actions .btn { flex: 1 1 auto; }
+}

@@ -7,6 +7,7 @@ import TestLinkPage from './views/TestLinkPage';
 import ClientPortal from './views/ClientPortal';
 import ClientSignup from './views/ClientSignup';
 import SellerLanding from './views/SellerLanding';
+import DemoDashboard from './views/DemoDashboard';
 import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
@@ -67,6 +68,7 @@ type Screen =
   | { kind: 'owner' }
   | { kind: 'login' }
   | { kind: 'dashboard' }
+  | { kind: 'demo' }
   | { kind: 'widget'; clientId: string }
   | { kind: 'call'; clientId: string }
   | { kind: 'portal'; clientId: string }
@@ -82,6 +84,7 @@ type Screen =
 //   '' / '#'              landing (null here; caller decides)
 //   #/pricing             pricing        #/checkout[?ref=<sellerId>]
 //   #/login               sign-in        #/dashboard  seller dashboard
+//   #/demo                public demo dashboard (sample data, no signup)
 //   #/owner               owner (unlisted, role-gated)
 //   #/join/<sellerId>     client self-signup
 //   #/s/<sellerId>        per-seller white-label landing page
@@ -114,6 +117,7 @@ export function parseHashRoute(rawHash: string): Screen | null {
   if (lower === '#/pricing') return { kind: 'pricing' };
   if (lower === '#/login') return { kind: 'login' };
   if (lower === '#/dashboard') return { kind: 'dashboard' };
+  if (lower === '#/demo') return { kind: 'demo' };
   if (lower === '#/checkout' || lower === '#/get-started' || lower === '#/signup') return { kind: 'checkout' };
   const marketingSlug = lower.replace('#/', '');
   // Inline list keeps parseHashRoute pure/self-contained for tests;
@@ -2141,6 +2145,10 @@ export default function App() {
         onDashboard={goDashboardByRole}
       />
     );
+  }
+
+  if (screen.kind === 'demo') {
+    return <DemoDashboard onGetStarted={goCheckout} onHome={goHome} />;
   }
 
   if (screen.kind === 'pricing') {
