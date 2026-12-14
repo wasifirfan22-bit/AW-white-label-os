@@ -910,6 +910,8 @@ export default function Dashboard(p: Props) {
                 {section.items.map(navButton)}
               </div>
             ))}
+            </div>
+            <div className="side-bottom">
             <button
               className={`side-item side-advanced${tab === 'overview' && !studioAgent ? ' active' : ''}`}
               aria-current={tab === 'overview' && !studioAgent ? 'page' : undefined}
@@ -917,8 +919,6 @@ export default function Dashboard(p: Props) {
             >
               <NavIcon name="overview" /><span>Advanced Dashboard</span>
             </button>
-            </div>
-            <div className="side-bottom">
               <button
                 className={`side-item${tab === 'settings' && !studioAgent ? ' active' : ''}`}
                 aria-current={tab === 'settings' && !studioAgent ? 'page' : undefined}

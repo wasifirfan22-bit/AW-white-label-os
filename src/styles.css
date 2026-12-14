@@ -2023,3 +2023,48 @@ input:focus, select:focus, textarea:focus {
   .link-row .link-url-field { flex: none; width: 100%; font-size: 12px; }
   .link-row .btn { align-self: flex-start; }
 }
+
+/* ---- Sidebar exact-fit 2026-12-14 (retest e2fe5da, 1920x806) ----
+   Element inventory (Dashboard.tsx): brand block; scroll = 11 items
+   (Dashboard, BUILD 2, MANAGE 3, FINANCE 3, HELP 2) + 4 section
+   labels; bottom block = Advanced Dashboard, Settings,
+   Notifications, Logout (4 items). Advanced moved into the bottom
+   block so the scroll area holds only grouped items.
+   Exact height from the values below (fixed 28px items, single-line
+   brand, no wrap growth):
+     nav padding 10+8 = 18
+     brand max(logo 28, name 14x1.2 + sub 11x1.2 = 30) + pad 6 = 36
+     nav gaps 2+2 = 4
+     scroll 11x28 + 4 labels x(6+9.5x1.2+3) + group gaps 6
+       + padding 2 = 397.6
+     bottom border 1 + pad 6 + margin 4 + 4x28 + gaps 3 = 126
+     TOTAL = 581.6px (target <=640, fits preview-pane heights too) */
+@media (min-width: 721px) {
+  .side-nav { padding: 10px 12px 8px; gap: 2px; }
+  .side-brand { padding: 0 4px 6px; gap: 10px; }
+  .side-brand .logo { width: 28px; height: 28px; border-radius: 8px; }
+  .side-brand-meta { line-height: 1.2; }
+  .side-brand-meta strong {
+    font-size: 14px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; overflow-wrap: normal;
+  }
+  .side-brand-meta span {
+    font-size: 11px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; overflow-wrap: normal;
+  }
+  .side-section { margin: 6px 12px 3px; font-size: 9.5px; line-height: 1.2; }
+  .side-scroll {
+    gap: 0; padding: 2px 0; scroll-padding-top: 2px;
+    scrollbar-width: none;
+  }
+  .side-scroll::-webkit-scrollbar { width: 0; display: none; }
+  .side-group { gap: 1px; }
+  .side-item {
+    height: 28px; min-height: 28px; padding: 5px 13px;
+    font-size: 13.5px; line-height: 1.2; gap: 10px;
+  }
+  .side-item .side-icon { width: 15px; height: 15px; }
+  .side-advanced { margin-top: 0; padding-top: 5px; }
+  .side-advanced::before { display: none; }
+  .side-bottom { padding-top: 6px; margin-top: 4px; gap: 1px; }
+}
