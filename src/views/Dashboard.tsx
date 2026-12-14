@@ -890,7 +890,12 @@ export default function Dashboard(p: Props) {
                 <img src={eff.state.brand.logoUrl || '/logo.svg'} alt="logo" className="logo" />
                 <div className="side-brand-meta">
                   <strong>{eff.state.brand.name}</strong>
-                  <span>Seller Dashboard · {realMode ? 'Connected' : 'Demo mode'}</span>
+                  <span
+                    className={`side-brand-dot${realMode ? ' on' : ''}`}
+                    role="img"
+                    aria-label={realMode ? 'Connected' : 'Demo mode'}
+                    title={realMode ? 'Connected' : 'Demo mode'}
+                  />
                 </div>
               </div>
               <button

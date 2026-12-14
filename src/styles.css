@@ -2110,3 +2110,18 @@ input:focus, select:focus, textarea:focus {
   .side-advanced { margin-top: 0; padding-top: 0; }
   .side-bottom { padding-top: 4px; margin-top: 2px; gap: 0; }
 }
+
+/* ---- Brand line fix 2026-12-14 (c296ab6 retest) ----
+   Brand row = logo + full brand name + status dot only. The old
+   "Seller Dashboard · Connected" subtitle text shared the row and
+   ellipsised both lines ("AW White Lab…" / "Seller Dashboard · Co…").
+   Same height budget: brand block stays 28px, sidebar total 469px. */
+.side-brand-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: rgba(255,255,255,.35);
+}
+.side-brand-dot.on { background: #34d399; }
+.side-brand-meta { flex-direction: row; align-items: center; gap: 7px; }
+.side-brand-meta strong {
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}

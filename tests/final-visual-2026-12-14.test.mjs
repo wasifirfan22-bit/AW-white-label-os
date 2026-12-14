@@ -53,4 +53,13 @@ ok(!dash.includes('<input value={p.signupLink}'),'no signup single-line input');
 ok(!dash.includes('<input value={p.landingLink}'),'no landing single-line input');
 ok(css.includes('overflow-wrap: anywhere; word-break: break-all;'),'URL wraps anywhere');
 ok(css.includes('.link-row .link-url-field { flex: none; width: 100%;'),'mobile URL full width, copy below');
+// Brand line (c296ab6 retest): logo + full name + status dot only,
+// no subtitle text, no ellipsis, same 28px brand / 469px budget
+ok(!dash.includes('Seller Dashboard ·'), 'brand subtitle text dropped');
+ok(dash.includes('className={`side-brand-dot'), 'status dot only');
+ok(css.includes('.side-brand-dot {'), 'dot styled');
+ok(css.includes('.side-brand-meta { flex-direction: row; align-items: center; gap: 7px; }'), 'brand meta single row');
+const brandTail = css.slice(css.indexOf('Brand line fix 2026-12-14'));
+ok(brandTail.includes('overflow: visible; text-overflow: clip;'), 'brand name no ellipsis');
+ok(!brandTail.includes('text-overflow: ellipsis'), 'no ellipsis in brand fix');
 console.log(`final-visual: ${n} checks PASS`);
