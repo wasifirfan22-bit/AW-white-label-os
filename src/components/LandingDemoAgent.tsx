@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { answerQuestionAsync } from '../lib/chatbot';
+import { chunkSpeechText } from '../lib/text';
 import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, saneUsdFee } from '../lib/config';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
 
 interface Props {
@@ -190,6 +190,9 @@ function MicIcon() {
   );
 }
 
+// Split TTS text into <=180-char sentence chunks (Chrome cuts long
+// single utterances). Exported for regression tests via source check.
+
 export default function LandingDemoAgent({
   settings,
   onPlatformLead,
@@ -215,7 +218,6 @@ export default function LandingDemoAgent({
   const [leadStage, setLeadStage] = useState<LeadStage>('idle');
   const [leadName, setLeadName] = useState('');
   const [leadDone, setLeadDone] = useState(false);
-  const [leadSubmitting, setLeadSubmitting] = useState(false);
   const [userCount, setUserCount] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
@@ -259,6 +261,7 @@ export default function LandingDemoAgent({
   // below against instant restart loops when the browser ends a session.
   const recStartedAtRef = useRef(0);
   const recRestartAttemptsRef = useRef(0);
+  const noSpeechCountRef = useRef(0);
   // One place for mic errors: panel line + landing hero (orb path).
   const reportMicError = useCallback((msg: string) => {
     setMicError(msg);
@@ -300,24 +303,19 @@ export default function LandingDemoAgent({
         .trim();
       if (!clean) return;
       synth.cancel();
-      const utter = new SpeechSynthesisUtterance(clean);
       const voices = synth.getVoices();
-      const voice =
-        voices.find((v) => v.lang.toLowerCase() === 'en-gb')
-        ?? voices.find((v) => v.lang.toLowerCase().startsWith('en-us'))
-        ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
-      if (voice) {
-        utter.voice = voice;
-        utter.lang = voice.lang;
-      } else {
-        utter.lang = 'en-US';
-      }
-      utter.rate = 1;
-      utter.pitch = 1.05;
-      utter.onstart = () => {
-        setSpeaking(true);
-        onSpeakingChange?.(true);
-      };
+      // Urdu replies need an Urdu voice: an English voice reading
+      // Urdu script / Roman Urdu is unintelligible. Detect Urdu
+      // script, the Urdu listening toggle, or Roman-Urdu wording.
+      const urduText = /[\u0600-\u06FF]/.test(clean)
+        || recLangRef.current === 'ur-PK'
+        || /\b(bata dein|kar dein|chahiye|theek hai|zaroor|shukriya|aap ka|mera naam)\b/i.test(clean);
+      const voice = urduText
+        ? voices.find((v) => v.lang.toLowerCase().startsWith('ur'))
+          ?? voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
+        : voices.find((v) => v.lang.toLowerCase() === 'en-gb')
+          ?? voices.find((v) => v.lang.toLowerCase().startsWith('en-us'))
+          ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
       const done = () => {
         setSpeaking(false);
         onSpeakingChange?.(false);
@@ -326,9 +324,32 @@ export default function LandingDemoAgent({
           window.setTimeout(() => startListeningLateRef.current(), 250);
         }
       };
-      utter.onend = done;
-      utter.onerror = done;
-      synth.speak(utter);
+      // Chunk long replies: one long utterance is cut off by Chrome
+      // (~15s) mid-sentence. Sentence chunks queue in order; only
+      // the last chunk finishes (and reopens the mic).
+      const chunks = chunkSpeechText(clean);
+      chunks.forEach((chunk, i) => {
+        const utter = new SpeechSynthesisUtterance(chunk);
+        if (voice) {
+          utter.voice = voice;
+          utter.lang = voice.lang;
+        } else {
+          utter.lang = urduText ? 'ur-PK' : 'en-US';
+        }
+        utter.rate = 1;
+        utter.pitch = 1.05;
+        if (i === 0) {
+          utter.onstart = () => {
+            setSpeaking(true);
+            onSpeakingChange?.(true);
+          };
+        }
+        if (i === chunks.length - 1) {
+          utter.onend = done;
+          utter.onerror = done;
+        }
+        synth.speak(utter);
+      });
     } catch { /* voice must never break text chat */ }
   }, [soundOn, onSpeakingChange]);
 
@@ -385,6 +406,13 @@ export default function LandingDemoAgent({
   const stopListening = useCallback(() => {
     resumeMicRef.current = false;
     listeningRef.current = false;
+    // Kill the pending final-transcript timer too: it used to fire
+    // after a manual stop, sending the buffered words and reopening
+    // the mic the visitor had just turned off.
+    window.clearTimeout(finalTimerRef.current);
+    finalTimerRef.current = undefined;
+    finalBufferRef.current = '';
+    setInterim('');
     try { recognitionRef.current?.stop(); } catch { /* ignore */ }
     recognitionRef.current = null;
     setListening(false);
@@ -472,7 +500,7 @@ export default function LandingDemoAgent({
   async function send(raw?: string) {
     const text = (raw ?? draft).trim();
     if (!text) return;
-    if (leadSubmitting) return;
+    if (leadDone && leadStage !== 'idle') return;
     setDraft('');
     const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
     setMessages(withUser);
@@ -491,35 +519,14 @@ export default function LandingDemoAgent({
         agentReply(withUser, 'That number does not look right. Please enter your mobile/WhatsApp number again, for example +44 20 7946 0958.');
         return;
       }
-      if (!isSupabaseConfigured || !supabase) {
-        // Demo mode (no Supabase env): local lead capture only, unchanged.
-        onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
-        setLeadStage('idle');
-        setLeadDone(true);
-        agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
-        return;
-      }
-      // Real mode: persist to Supabase first; success state only after insert.
-      setLeadSubmitting(true);
-      setTyping(true);
-      try {
-        const { error } = await supabase.from('platform_leads').insert({
-          name: leadName,
-          phone: text,
-          note: NOTE_LABELS[mode],
-          source: 'landing_demo',
-        });
-        if (error) throw error;
-        onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
-        setLeadStage('idle');
-        setLeadDone(true);
-        agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
-      } catch (err) {
-        console.error('Failed to save platform lead:', err);
-        agentReply(withUser, `Sorry, we could not save your details just now. Please try again, or message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP} and we will arrange your demo.`);
-      } finally {
-        setLeadSubmitting(false);
-      }
+      // ONE lead write only: onPlatformLead (App) inserts into
+      // platform_leads in real mode / local state in demo. This
+      // component used to ALSO insert directly, so every Ava lead
+      // landed twice in the owner's list.
+      onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
+      setLeadStage('idle');
+      setLeadDone(true);
+      agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
       return;
     }
 
@@ -571,6 +578,7 @@ export default function LandingDemoAgent({
       rec.continuous = true;
       rec.onresult = (event) => {
         recRestartAttemptsRef.current = 0;
+        noSpeechCountRef.current = 0;
         let interim = '';
         let finalText = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -602,9 +610,22 @@ export default function LandingDemoAgent({
         }
       };
       rec.onerror = (event) => {
-        setListening(false);
         const code = event?.error ?? '';
-        if (code === 'aborted' || code === 'no-speech') return;
+        if (code === 'aborted') return;
+        if (code === 'no-speech') {
+          // No speech is not silent forever: retry a capped number of
+          // times (onend restarts while listeningRef is true), then
+          // stop honestly with a visible hint instead of looping.
+          noSpeechCountRef.current += 1;
+          if (noSpeechCountRef.current >= 3) {
+            listeningRef.current = false;
+            setListening(false);
+            reportMicError('No speech heard — tap the mic and speak again.');
+          }
+          return;
+        }
+        listeningRef.current = false;
+        setListening(false);
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           reportMicError(`Microphone is blocked — allow mic access for this site, then tap the mic again. (error: ${code})`);
         } else if (code === 'audio-capture') {

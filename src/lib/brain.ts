@@ -167,17 +167,39 @@ export function directContactHint(businessName: string, transferPhone?: string):
  * The trained system prompt for one agent. Same brain on voice and chat;
  * only the speaking style changes (voice = short spoken lines).
  */
+// Fact budget inside the brain prompt: whole lines only, money facts
+// first (prices, timings, services, contact, other). The prompt is
+// capped downstream (proxy 8000 chars); truncating from the end used
+// to cut the BUSINESS FACTS block — the one part that must survive —
+// while keeping builder settings. Facts now come first and are
+// budgeted here so no downstream slice can silently drop them.
+export const BRAIN_FACT_BUDGET_CHARS = 4200;
+export function budgetedFactBlock(facts: BusinessFacts, budget = BRAIN_FACT_BUDGET_CHARS): string {
+  const groups: Array<[string, string[]]> = [
+    ['Prices (repeat exactly, never change a number)', facts.prices],
+    ['Opening hours and timings', facts.timings],
+    ['Services and offers', facts.services],
+    ['Contact and location', facts.contact],
+    ['Other business facts', facts.other],
+  ];
+  const out: string[] = [];
+  let used = 0;
+  for (const [title, lines] of groups) {
+    const kept: string[] = [];
+    for (const line of lines) {
+      const cost = line.length + 3;
+      if (used + cost > budget && kept.length + out.length > 0) continue;
+      kept.push(line.slice(0, 400));
+      used += Math.min(cost, 403);
+    }
+    if (kept.length) out.push(`${title}:\n${kept.map((l) => `- ${l}`).join('\n')}`);
+  }
+  return out.join('\n\n');
+}
+
 export function buildBrainPrompt(opts: BrainPromptOptions): string {
   const facts = extractBusinessFacts(opts.knowledge);
-  const group = (title: string, lines: string[]) =>
-    lines.length ? `${title}:\n${lines.map((l) => `- ${l}`).join('\n')}` : '';
-  const factBlock = [
-    group('Prices (repeat exactly, never change a number)', facts.prices),
-    group('Opening hours and timings', facts.timings),
-    group('Services and offers', facts.services),
-    group('Contact and location', facts.contact),
-    group('Other business facts', facts.other),
-  ].filter(Boolean).join('\n\n');
+  const factBlock = budgetedFactBlock(facts);
 
   const leadCapture = opts.leadCapture !== false;
   const lines = [
@@ -227,12 +249,14 @@ export function buildBrainPrompt(opts: BrainPromptOptions): string {
         : 'HUMAN ROUTE: when you cannot help or the visitor asks for a person, offer to take their name and phone number so the team calls them back. Never invent a phone number.')
       : `HUMAN ROUTE: when you cannot help or the visitor asks for a person, ${directContactHint(opts.businessName, opts.transferPhone)} Never ask for their name or phone number and never promise a callback. Never invent a phone number.`,
   ];
-  if (opts.builderSettings && opts.builderSettings.trim()) {
-    lines.push('', 'AGENT SETTINGS FROM ITS BUILDER (follow these inside the ground rules):', opts.builderSettings.trim());
-  }
+  // Facts BEFORE builder settings, and builder settings capped: any
+  // downstream length cap now trims settings, never the facts.
   lines.push('', 'BUSINESS FACTS:', factBlock || (leadCapture
     ? '(No business facts have been added yet. For every question, apologise, say the team has not added that information yet, and offer to take a name and phone number for a callback.)'
     : `(No business facts have been added yet. For every question, apologise, say the team has not added that information yet, and give the next step: ${directContactHint(opts.businessName, opts.transferPhone)} Never ask for a name or phone number.)`));
+  if (opts.builderSettings && opts.builderSettings.trim()) {
+    lines.push('', 'AGENT SETTINGS FROM ITS BUILDER (follow these inside the ground rules):', opts.builderSettings.trim().slice(0, 1500));
+  }
   return lines.join('\n');
 }
 

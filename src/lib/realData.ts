@@ -13,6 +13,8 @@ import {
   type SupportMessageRow,
 } from './supabase';
 import { resolveGeminiModel } from './gemini';
+import { escapeIlikePattern } from './text';
+export { escapeIlikePattern } from './text';
 import { bookingFromRow, isUuid, newUuid, type BookingRow } from './data';
 import { formatKnowledgeItems, normalizeChannel } from './knowledge';
 import { addYear, expiryStatus } from './expiry';
@@ -430,7 +432,7 @@ export async function addSeller(name: string, email: string, amountUsd?: number)
   const { data: existing, error: dupError } = await supabase
     .from('sellers')
     .select('id, status')
-    .ilike('email', cleanEmail)
+    .ilike('email', escapeIlikePattern(cleanEmail))
     .limit(1)
     .maybeSingle();
   if (dupError) return { error: dupError.message };
@@ -1037,19 +1039,23 @@ export async function getPaymentLink(
   };
 }
 
-// The client confirms they paid (with a reference). The link becomes 'paid';
-// the seller still verifies it in the Payments tab before it counts as a
-// verified payment — the same verify step as manual payment records.
+// The client confirms they paid (with a reference). The link becomes
+// 'claimed' (payer-claimed, unverified); the seller verifies it in
+// the Payments tab, which moves it to 'paid' — Stripe-confirmed links
+// go straight to 'paid' via the webhook.
 export async function confirmPaymentLink(
   token: string,
   reference: string,
 ): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.rpc('confirm_payment_link', {
+  const { data, error } = await supabase.rpc('confirm_payment_link', {
     p_token: token,
     p_reference: reference,
   });
-  return { error: error ? error.message : null };
+  if (error) return { error: error.message };
+  // RPC returns false when nothing was claimed (cancelled/expired/
+  // already paid) — that is NOT a recorded confirmation.
+  return { error: data === true ? null : 'This payment link could not be confirmed (it may be cancelled or expired).' };
 }
 
 // ---- Client portal (signed-in client) ----
@@ -1620,7 +1626,7 @@ export async function verifyPaymentRequest(
   const { data: existing, error: existingError } = await supabase
     .from('sellers')
     .select('id, phone, expires_at')
-    .ilike('email', req.email.trim())
+    .ilike('email', escapeIlikePattern(req.email.trim()))
     .maybeSingle();
   if (existingError) { await releaseClaim(); return { error: existingError.message }; }
   let sellerId = (existing as { id: string } | null)?.id ?? null;

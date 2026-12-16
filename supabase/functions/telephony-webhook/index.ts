@@ -222,7 +222,10 @@ async function loadKnowledge(db: DbConfig, agentId: string): Promise<string> {
   );
   if (qa.ok && Array.isArray(qa.data)) {
     for (const row of qa.data as Array<{ question?: string; answer?: string }>) {
+      // Plain fact lines are stored with question='' — include them;
+      // requiring a question dropped every plain fact from calls.
       if (row.question && row.answer) parts.push(`Q: ${row.question}\nA: ${row.answer}`);
+      else if (row.answer?.trim()) parts.push(row.answer.trim());
     }
   }
   const sources = await dbFetch(
@@ -244,10 +247,13 @@ async function loadKnowledge(db: DbConfig, agentId: string): Promise<string> {
 async function walletBalanceCents(db: DbConfig, sellerId: string): Promise<number | null> {
   const { ok, data } = await dbFetch(
     db,
-    `wallets?seller_id=eq.${encodeURIComponent(sellerId)}&select=balance_cents&limit=1`,
+    `wallets?seller_id=eq.${encodeURIComponent(sellerId)}&select=*&limit=1`,
   );
   if (!ok || !Array.isArray(data)) return null;
   if (data.length === 0) return 0; // no wallet row = never topped up = $0
+  // Frozen wallet (disputed/refunded top-up, DELTA #22): spendable
+  // balance is zero until the owner unfreezes it.
+  if ((data[0] as { frozen_at?: string | null }).frozen_at) return 0;
   const cents = Number((data[0] as { balance_cents?: number }).balance_cents);
   return Number.isFinite(cents) ? cents : null;
 }
@@ -349,6 +355,7 @@ async function askGemini(
   knowledge: string,
   businessName: string,
   agent: AgentRow,
+  history: Array<{ role: string; text: string }> = [],
 ): Promise<string | null> {
   const sellerKey = await resolveSellerGeminiKey(db, agent.seller_id);
   if (sellerKey.kind === 'failed') {
@@ -382,7 +389,15 @@ async function askGemini(
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: question.slice(0, 2000) }] }],
+          contents: [
+            // Conversation history: the caller must not repeat
+            // themselves every turn (name/time already given).
+            ...history.slice(-6).map((t) => ({
+              role: t.role === 'agent' ? 'model' : 'user',
+              parts: [{ text: String(t.text ?? '').slice(0, 1000) }],
+            })),
+            { role: 'user', parts: [{ text: question.slice(0, 2000) }] },
+          ],
           generationConfig: { temperature: 0.3, maxOutputTokens: 200 },
         }),
         signal: controller.signal,
@@ -466,6 +481,45 @@ async function recordTurns(
   }
 }
 
+// One lead per finished call where the caller actually spoke,
+// deduped by provider call sid in collected_data (status callbacks
+// replay). Name is unknown on a phone call — phone + first words
+// are the honest lead; never an invented name.
+async function saveCallLead(
+  db: DbConfig,
+  phone: PhoneRow | null,
+  params: Record<string, string>,
+  transcript: unknown,
+): Promise<void> {
+  const callSid = params.CallSid ?? '';
+  const from = (params.From ?? '').trim();
+  if (!callSid || !from || !phone?.agent) return;
+  const turns = Array.isArray(transcript) ? transcript as Array<{ role?: string; text?: string }> : [];
+  const callerTurns = turns.filter((t) => t?.role === 'caller' && t?.text?.trim());
+  if (callerTurns.length === 0) return;
+  const clientId = phone.client_id ?? phone.agent.client_id;
+  if (!clientId) return;
+  const existing = await dbFetch(
+    db,
+    `leads?collected_data->>call_sid=eq.${encodeURIComponent(callSid)}&select=id&limit=1`,
+  );
+  if (existing.ok && Array.isArray(existing.data) && existing.data.length > 0) return;
+  await dbFetch(db, 'leads', {
+    method: 'POST',
+    body: {
+      seller_id: phone.seller_id,
+      client_id: clientId,
+      agent_id: phone.agent.id,
+      name: 'Phone caller',
+      phone: from,
+      note: `Lead from phone call: ${callerTurns.map((t) => t.text).join(' | ').slice(0, 500)}`,
+      source: 'phone',
+      collected_data: { call_sid: callSid },
+    },
+    prefer: 'return=minimal',
+  });
+}
+
 async function finaliseCall(
   db: DbConfig,
   phone: PhoneRow | null,
@@ -489,6 +543,7 @@ async function finaliseCall(
         body: patch,
         prefer: 'return=minimal',
       });
+      await saveCallLead(db, phone, params, existing.transcript);
       return existing.id;
     }
     // No turn was recorded (e.g. caller hung up during the greeting, or this
@@ -801,16 +856,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return sayGather(greeting, actionUrl, language);
   }
 
-  // Turn cap: a single call cannot loop the agent (and the provider
-  // bill) forever. Counted from the stored transcript, so it holds
-  // across isolates.
+  // Turn cap, balance-aware: a call may not run far beyond what the
+  // wallet can pay for. Affordable minutes = balance / inbound rate;
+  // ~4 caller turns per billed minute, hard cap MAX_CALL_TURNS.
+  // Counted from the stored transcript, so it holds across isolates.
+  let history: Array<{ role: string; text: string }> = [];
   if (callSid) {
     const existingCall = await findCallRow(db, callSid);
     const transcript = Array.isArray(existingCall?.transcript) ? existingCall.transcript : [];
-    const callerTurns = transcript.filter(
-      (t) => t && typeof t === 'object' && (t as { role?: string }).role === 'caller',
-    ).length;
-    if (callerTurns >= MAX_CALL_TURNS) {
+    history = transcript
+      .filter((t) => t && typeof t === 'object')
+      .map((t) => ({
+        role: (t as { role?: string }).role === 'caller' ? 'caller' : 'agent',
+        text: String((t as { text?: string }).text ?? ''),
+      }))
+      .filter((t) => t.text.trim());
+    const callerTurns = history.filter((t) => t.role === 'caller').length;
+    const affordableMinutes = firstMinuteCents > 0
+      ? Math.floor(balanceCents / firstMinuteCents)
+      : MAX_CALL_TURNS;
+    const turnCap = Math.min(MAX_CALL_TURNS, Math.max(1, affordableMinutes * 4));
+    if (callerTurns >= turnCap) {
       return twiml(
         '<Say>Thank you for calling. We have reached the limit for this call, so please contact the business directly for anything else. Goodbye.</Say><Hangup/>',
       );
@@ -819,7 +885,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const knowledge = await loadKnowledge(db, agent.id);
   const answer =
-    (await askGemini(db, speech, knowledge, businessName, agent)) ??
+    (await askGemini(db, speech, knowledge, businessName, agent, history)) ??
     'I am sorry, I cannot answer that just yet. Please try asking in another way, or contact the business directly. Is there anything else I can help with?';
   await recordTurns(db, phone, callSid, from, [
     { role: 'caller', text: speech.slice(0, 2000) },

@@ -302,7 +302,9 @@ export interface PaymentLink {
   amountPkr: number; // amount in `currency` (DB column name kept)
   currency?: string;
   method: 'Card' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
-  status: 'active' | 'paid' | 'cancelled';
+  // 'claimed' = payer tapped "I Have Paid" (unverified); 'paid' =
+  // seller-verified or Stripe-confirmed. Never conflate the two.
+  status: 'active' | 'claimed' | 'paid' | 'cancelled' | 'refunded' | 'disputed';
   reference?: string; // client-entered payment reference
   paidAt?: string;
   createdAt: string;

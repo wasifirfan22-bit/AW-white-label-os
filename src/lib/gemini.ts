@@ -10,13 +10,9 @@
 // is unavailable, callers fall back to the keyword matcher in
 // chatbot.ts, so the chat always answers.
 //
-// Legacy note: getPlatformGeminiKey below still reads a browser env
-// key if an old build happens to carry one, purely so those builds
-// keep answering during migration. Do not set it in new builds.
-// That fallback is NEVER used after a terminal proxy refusal
-// (seller_expired / seller_key_failed / not_a_seller): an expired
-// seller or a broken seller key must not quietly burn a platform
-// browser key.
+// There is NO browser-key path: a Gemini key in any VITE_* variable
+// would ship to every visitor. If the proxy cannot answer, callers
+// fall back to the keyword matcher — never to a browser key.
 
 // Only models this app can actually call (Gemini API). Legacy stored names
 // such as "GPT-4.1" or "Claude Sonnet" are normalised to the default below
@@ -44,8 +40,7 @@ function readEnv(key: string): string {
     // dynamic lookup can miss a secret that is Applied in the build.
     const viteEnv = import.meta.env as Record<string, string | undefined> | undefined;
     const staticValue =
-      key === 'VITE_GEMINI_API_KEY' ? import.meta.env?.VITE_GEMINI_API_KEY
-      : key === 'VITE_SUPABASE_URL' ? import.meta.env?.VITE_SUPABASE_URL
+      key === 'VITE_SUPABASE_URL' ? import.meta.env?.VITE_SUPABASE_URL
       : key === 'VITE_SUPABASE_ANON_KEY' ? import.meta.env?.VITE_SUPABASE_ANON_KEY
       : undefined;
     if (staticValue) return staticValue;
@@ -58,27 +53,9 @@ function readEnv(key: string): string {
   return '';
 }
 
-/** The platform (fallback) Gemini key from the environment, or '' when unset. */
-export function getPlatformGeminiKey(): string {
-  // Secrets pasted with surrounding quotes are common; strip one pair.
-  return readEnv('VITE_GEMINI_API_KEY').trim().replace(/^["']|["']$/g, '');
-}
-
-/**
- * True when the value plausibly is a Gemini API key. Older keys start
- * with "AIza"; current Google AI Studio keys use a different prefix
- * (e.g. "AQ."), so a prefix-only check wrongly rejected a valid Applied
- * key, read as "AI not connected" and blocked the direct fallback.
- * Accept any single token of plausible key length; the API itself is
- * the real validator, and a rejected key still falls back honestly.
- */
-export function isGeminiApiKey(value: string): boolean {
-  const v = value.trim().replace(/^["']|["']$/g, '');
-  return v.length >= 20 && !/\s/.test(v);
-}
-
+/** AI is configured only via the server proxy (Supabase env present). */
 export function isGeminiConfigured(): boolean {
-  return Boolean(getPlatformGeminiKey());
+  return isGeminiProxyConfigured();
 }
 
 // ---- Phase 2 server proxy (gemini-proxy Edge Function) ----
@@ -87,8 +64,7 @@ export function isGeminiConfigured(): boolean {
 // body {question, knowledge, businessName, model, temperature, history,
 // brainPrompt}. A 200 reply is {text, model}. Anything else — 503/404, a
 // `not_configured` error body, a network error, an empty answer — means
-// "proxy unavailable": the caller falls back to the direct browser-key
-// path, and the proxy is not tried again this session (one failure is
+// "proxy unavailable": the caller falls back to keyword answers.
 // enough; retrying every message would add a slow failed request to every
 // answer). Reloading the app resets the flag.
 export function getGeminiProxyConfig(): { url: string; anonKey: string } | null {
@@ -119,8 +95,6 @@ let proxyRetryAfterMs = 0;
 // "AI connected" when the proxy has not answered. A key merely present
 // in the build is 'unverified' — the live retest showed a present key
 // whose call was blocked upstream while the pill claimed connected.
-let directVerified = false;
-let directFailedThisSession = false;
 // Cached connection status, initialised by initGeminiStatus below and
 // upgraded to 'ready' the moment the proxy actually answers.
 let cachedGeminiStatus: GeminiConnectionStatus | null = null;
@@ -152,8 +126,6 @@ export function resetGeminiProxySession(): void {
   proxyVerified = false;
   proxyFailedThisSession = false;
   proxyRetryAfterMs = 0;
-  directVerified = false;
-  directFailedThisSession = false;
   cachedGeminiStatus = null;
   lastGeminiFailure = null;
   proxyTerminalFailure = false;
@@ -167,6 +139,25 @@ interface GeminiProxyPayload {
   temperature: number;
   history: ChatTurn[];
   brainPrompt: string;
+  /** Real agent id: the proxy binds the answer to that agent's own
+   *  server-loaded knowledge instead of trusting caller prompt text. */
+  agentId?: string;
+  channel?: 'voice' | 'chat';
+}
+
+/**
+ * Cap a brain prompt without losing the BUSINESS FACTS block: a plain
+ * slice(0, cap) used to keep instructions/settings and cut the facts
+ * at the end. Keep the head (rules) + the facts section.
+ */
+export function capBrainPrompt(prompt: string, cap = 8000): string {
+  if (prompt.length <= cap) return prompt;
+  const factsAt = prompt.indexOf('BUSINESS FACTS:');
+  if (factsAt === -1) return prompt.slice(0, cap);
+  const facts = prompt.slice(factsAt);
+  const headBudget = Math.max(1000, cap - facts.length);
+  if (facts.length >= cap - 1000) return prompt.slice(0, 1000) + '\n' + facts.slice(0, cap - 1001);
+  return prompt.slice(0, headBudget) + '\n' + facts;
 }
 
 /**
@@ -181,7 +172,7 @@ export function capProxyPayload(payload: GeminiProxyPayload): GeminiProxyPayload
     ...payload,
     question: payload.question.slice(0, 2000),
     knowledge: payload.knowledge.slice(0, 8000),
-    brainPrompt: payload.brainPrompt.slice(0, 8000),
+    brainPrompt: capBrainPrompt(payload.brainPrompt, 8000),
     businessName: payload.businessName.slice(0, 200),
     history: (payload.history ?? [])
       .slice(-6)
@@ -286,7 +277,7 @@ async function tryGeminiProxy(
         return tryGeminiProxy(payload, timeoutMs, { ...opts, attempt: 1 });
       }
       proxyFailedThisSession = true;
-      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
+      if (!proxyVerified) cachedGeminiStatus = 'failed';
       proxyRetryAfterMs = Date.now() + proxyCooldownMs(providerStatus === 429 ? 429 : res.status, retryAfter);
       proxyTerminalFailure = isTerminalProxyFailureCode(code);
       lastGeminiFailure = {
@@ -304,7 +295,7 @@ async function tryGeminiProxy(
     const text = typeof data?.text === 'string' ? data.text.trim() : '';
     if (!text) {
       proxyFailedThisSession = true;
-      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
+      if (!proxyVerified) cachedGeminiStatus = 'failed';
       proxyRetryAfterMs = Date.now() + proxyCooldownMs(502);
       console.warn('[Gemini] server proxy returned no answer — will retry after a short cooldown');
       return null;
@@ -319,7 +310,7 @@ async function tryGeminiProxy(
     return { text, model: resolveGeminiModel(data?.model ?? payload.model) };
   } catch {
     proxyFailedThisSession = true;
-    if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
+    if (!proxyVerified) cachedGeminiStatus = 'failed';
     proxyRetryAfterMs = Date.now() + proxyCooldownMs(0);
     console.warn('[Gemini] server proxy request error — will retry after a short cooldown');
     return null;
@@ -337,10 +328,9 @@ export interface AskGeminiOptions {
   /** Trained brain system prompt (brain.ts buildBrainPrompt). When set it
    *  is sent as Gemini's systemInstruction — the agent's real training. */
   brainPrompt?: string;
-  /** Caller's key. Batch 9 (secure): only the platform env key is ever
-   *  passed here. A seller's own key must come from a server proxy in
-   *  Phase 2 — never pass a raw seller key from the browser. */
-  apiKey?: string;
+  /** Real agent id for server-side agent binding (see payload). */
+  agentId?: string;
+  channel?: 'voice' | 'chat';
   /** Gemini model to call — resolved through resolveGeminiModel. */
   model?: string;
   /** The agent's own system prompt / objective / personality (Batch 9). */
@@ -364,109 +354,6 @@ interface GeminiPart {
 
 interface GeminiResponse {
   candidates?: { content?: { parts?: GeminiPart[] } }[];
-}
-
-function buildContents(
-  question: string,
-  knowledge: string,
-  businessName: string,
-  opts: AskGeminiOptions,
-): { systemInstruction: { parts: Array<{ text: string }> }; contents: Array<{ role: string; parts: Array<{ text: string }> }> } {
-  // Brain prompt (trained, grounded) wins; the short fallback below only
-  // covers callers that have no agent/brain context yet.
-  const system = opts.brainPrompt && opts.brainPrompt.trim()
-    ? opts.brainPrompt.trim()
-    : [
-        `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
-        'Keep the answer short (1-3 sentences), professional English, friendly and natural.',
-        'If the knowledge does not contain the answer, say you do not have that information yet and offer to take a name and phone number for a callback.',
-        'Never invent prices, timings, addresses, phone numbers, services or offers.',
-        '',
-        'Business knowledge:',
-        knowledge.trim() || '(No business knowledge has been added yet.)',
-      ].join('\n');
-  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
-  for (const turn of (opts.history ?? []).slice(-8)) {
-    const text = (turn.text ?? '').trim();
-    if (!text) continue;
-    contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
-  }
-  contents.push({ role: 'user', parts: [{ text: question }] });
-  return { systemInstruction: { parts: [{ text: system }] }, contents };
-}
-
-
-interface DirectContents {
-  systemInstruction: { parts: Array<{ text: string }> };
-  contents: Array<{ role: string; parts: Array<{ text: string }> }>;
-}
-
-/**
- * Direct browser-key call. First the exact generateContent request that
- * live-passed on 2026-12-12 (same endpoint, model, x-goog-api-key
- * header). If that is blocked upstream — the AI Studio preview can
- * intercept generateContent and answer PROXY_GENERATION_DISABLED even
- * though the key is valid — retry once through Gemini's
- * OpenAI-compatible chat endpoint with the same key and model, which
- * does not go through that interception. Returns answer text or null;
- * sets the honest session status either way. Key is never logged.
- */
-async function directGeminiText(
-  key: string,
-  model: GeminiModel,
-  built: DirectContents,
-  temperature: number,
-  maxOutputTokens: number,
-  timeoutMs: number,
-): Promise<string | null> {
-  const attempt = async (url: string, headers: Record<string, string>, body: unknown): Promise<unknown | null> => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
-      if (!res.ok) {
-        console.warn('[Gemini] direct request failed with status', res.status);
-        return null;
-      }
-      return await res.json().catch(() => null);
-    } catch {
-      console.warn('[Gemini] direct request error');
-      return null;
-    } finally {
-      clearTimeout(timeout);
-    }
-  };
-  const data = (await attempt(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    { ...built, generationConfig: { temperature, maxOutputTokens } },
-  )) as GeminiResponse | null;
-  let text = (data?.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').trim();
-  if (!text) {
-    const messages = [
-      { role: 'system', content: built.systemInstruction.parts.map((part) => part.text).join('\n') },
-      ...built.contents.map((c) => ({
-        role: c.role === 'model' ? 'assistant' : 'user',
-        content: c.parts.map((part) => part.text).join(''),
-      })),
-    ];
-    const compat = (await attempt(
-      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      { model, messages, temperature, max_tokens: maxOutputTokens },
-    )) as { choices?: { message?: { content?: string } }[] } | null;
-    text = (compat?.choices?.[0]?.message?.content ?? '').trim();
-    if (text) console.info('[Gemini] AI answer received via compatible endpoint');
-  }
-  if (!text) {
-    directFailedThisSession = true;
-    if (!proxyVerified) cachedGeminiStatus = 'failed';
-    return null;
-  }
-  directVerified = true;
-  directFailedThisSession = false;
-  cachedGeminiStatus = 'ready';
-  return text;
 }
 
 /**
@@ -496,6 +383,8 @@ export async function askGeminiDetailed(
       temperature,
       history: opts.history ?? [],
       brainPrompt: opts.brainPrompt ?? '',
+      agentId: opts.agentId,
+      channel: opts.channel,
     },
     // Server allows the provider 20s; a shorter client timeout aborted
     // slow-but-good answers (cold start) and read as "AI not connected".
@@ -503,27 +392,10 @@ export async function askGeminiDetailed(
     { forceAnon: opts.forceAnon },
   );
   if (proxied) return proxied;
-  if (proxyTerminalFailure) {
-    // Expired seller / broken seller key / non-seller: no browser-key
-    // fallback — the keyword matcher answers honestly instead.
-    console.info('[Gemini] terminal proxy refusal — no direct fallback');
-    return null;
-  }
-  const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
-  if (!key) {
-    // Visible in the AI Studio debug panel: distinguishes "no proxy answer
-    // and no key in this build" from "key present but the call failed".
-    // Never log the key.
-    console.info('[Gemini] no server proxy answer and no API key configured — keyword answers will be used');
-    return null;
-  }
-  const text = await directGeminiText(key, model, buildContents(question, knowledge, businessName, opts), temperature, 240, 10000);
-  if (!text) {
-    console.info('[Gemini] no direct answer — keyword answers will be used');
-    return null;
-  }
-  console.info('[Gemini] AI answer received');
-  return { text, model };
+  // No browser-key fallback exists: the keyword matcher answers
+  // honestly instead (terminal refusals included).
+  console.info('[Gemini] no server proxy answer — keyword answers will be used');
+  return null;
 }
 
 /** Backwards-compatible wrapper: answer text only, or null on fallback. */
@@ -548,21 +420,11 @@ export type GeminiConnectionStatus = 'ready' | 'unverified' | 'failed' | 'missin
  * reads 'failed' until a real answer lands.
  */
 export function geminiConnectionStatus(): GeminiConnectionStatus {
-  // 'ready' only after a real answer this session (proxy or direct).
-  if (proxyVerified || directVerified) return 'ready';
-  // Server proxy configured (Supabase env present) is a real AI path
-  // even with no browser key in the build — the platform key lives in
-  // the Edge Function secret. Reading that as 'missing-key' made the
-  // pill say "AI not connected" on every reload while Gemini was live.
+  if (proxyVerified) return 'ready';
   if (isGeminiProxyConfigured()) {
     return proxyFailedThisSession && Date.now() < proxyRetryAfterMs ? 'failed' : 'unverified';
   }
-  const key = getPlatformGeminiKey();
-  if (!key) return 'missing-key';
-  if (!isGeminiApiKey(key)) return 'invalid-key';
-  // Key present but no answer yet, or the last direct call failed:
-  // never claim connected.
-  return directFailedThisSession ? 'failed' : 'unverified';
+  return 'missing-key';
 }
 
 // Cached status, initialised once at app start. AI Studio's server-backed
@@ -608,8 +470,7 @@ export async function askSellerAssistant(
     'Never invent features, prices, phone numbers or results. If you do not know, say so plainly. Never mention API keys or how you work.',
   ].join('\n');
   // Phase 2: server proxy first, same contract as askGeminiDetailed — the
-  // seller-assistant system prompt travels as brainPrompt. On any proxy
-  // failure the direct browser-key path below runs unchanged.
+  // seller-assistant system prompt travels as brainPrompt. On any proxy failure the caller shows its honest offline answer.
   const proxied = await tryGeminiProxy(
     {
       question,
@@ -624,27 +485,6 @@ export async function askSellerAssistant(
     { forceAnon: context.forceAnon },
   );
   if (proxied) return proxied;
-  if (proxyTerminalFailure) {
-    console.info('[Gemini] AI Home: terminal proxy refusal — no direct fallback');
-    return null;
-  }
-  const key = getPlatformGeminiKey();
-  if (!key || !isGeminiApiKey(key)) {
-    console.info('[Gemini] AI Home: no server proxy answer and no usable API key — offline answer will be shown');
-    return null;
-  }
-  const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
-  for (const turn of history.slice(-6)) {
-    const text = (turn.text ?? '').trim();
-    if (text) contents.push({ role: turn.role === 'agent' ? 'model' : 'user', parts: [{ text }] });
-  }
-  contents.push({ role: 'user', parts: [{ text: question }] });
-  const text = await directGeminiText(
-    key, model,
-    { systemInstruction: { parts: [{ text: system }] }, contents },
-    0.4, 500, 15000,
-  );
-  if (!text) return null;
-  console.info('[Gemini] AI Home answer received');
-  return { text, model };
+  console.info('[Gemini] AI Home: no server proxy answer — offline answer will be shown');
+  return null;
 }

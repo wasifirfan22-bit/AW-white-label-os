@@ -208,7 +208,9 @@ async function loadAgentKnowledge(
   );
   if (qa.ok && Array.isArray(qa.data)) {
     for (const row of qa.data as Array<{ question?: string; answer?: string }>) {
+      // Plain fact lines (question='') must reach the agent too.
       if (row.question && row.answer) parts.push(`Q: ${row.question}\nA: ${row.answer}`);
+      else if (row.answer?.trim()) parts.push(row.answer.trim());
     }
   }
   const sources = await dbFetch(
@@ -228,6 +230,28 @@ async function loadAgentKnowledge(
   };
 }
 
+// Recent chat history for this client/agent so follow-ups ("aur
+// kal?") keep context instead of restarting every message.
+async function loadChatHistory(
+  db: DbConfig,
+  clientId: string,
+  agentId: string | null,
+): Promise<Array<{ role: string; text: string }>> {
+  const filter = agentId
+    ? `chats?client_id=eq.${encodeURIComponent(clientId)}&agent_id=eq.${encodeURIComponent(agentId)}`
+    : `chats?client_id=eq.${encodeURIComponent(clientId)}`;
+  const res = await dbFetch(db, `${filter}&select=messages&order=created_at.desc&limit=3`);
+  if (!res.ok || !Array.isArray(res.data)) return [];
+  const turns: Array<{ role: string; text: string }> = [];
+  for (const row of [...(res.data as Array<{ messages?: unknown }>)].reverse()) {
+    if (!Array.isArray(row.messages)) continue;
+    for (const m of row.messages as Array<{ role?: string; text?: string }>) {
+      if (m?.text?.trim()) turns.push({ role: m.role === 'agent' ? 'agent' : 'user', text: m.text });
+    }
+  }
+  return turns.slice(-6);
+}
+
 const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
 
 async function askGemini(
@@ -236,6 +260,7 @@ async function askGemini(
   businessName: string,
   systemPrompt: string,
   modelRaw: string,
+  history: Array<{ role: string; text: string }> = [],
 ): Promise<string | null> {
   const apiKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
   if (!apiKey) return null;
@@ -262,7 +287,13 @@ async function askGemini(
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: question.slice(0, 2000) }] }],
+          contents: [
+            ...history.slice(-6).map((t) => ({
+              role: t.role === 'agent' ? 'model' : 'user',
+              parts: [{ text: String(t.text ?? '').slice(0, 1000) }],
+            })),
+            { role: 'user', parts: [{ text: question.slice(0, 2000) }] },
+          ],
           generationConfig: { temperature: 0.3, maxOutputTokens: 300 },
         }),
         signal: controller.signal,
@@ -425,6 +456,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
         let replyText: string | null = null;
         let replySent = false;
         if (replyConfigured && sender && text && branding) {
+          const history = client
+            ? await loadChatHistory(db, client.id, agentInfo?.agentId ?? null)
+            : [];
           replyText =
             (agentInfo
               ? await askGemini(
@@ -433,6 +467,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
                   client?.business_name ?? branding.brand_name,
                   agentInfo.systemPrompt,
                   agentInfo.model,
+                  history,
                 )
               : null) ??
             `Thanks for messaging ${client?.business_name ?? branding.brand_name}. We have received your message.`;
@@ -479,20 +514,34 @@ Deno.serve(async (req: Request): Promise<Response> => {
             },
             prefer: 'return=minimal',
           });
-          await dbFetch(db, 'leads', {
-            method: 'POST',
-            body: {
-              seller_id: branding.seller_id,
-              client_id: client.id,
-              agent_id: agentInfo?.agentId ?? null,
-              name: contactName,
-              phone: sender.startsWith('+') ? sender : `+${digitsOnly(sender)}`,
-              note: text || null,
-              source: 'whatsapp',
-              collected_data: { wa_message_id: message.id ?? null, display_phone_number: displayNumber || null },
-            },
-            prefer: 'return=minimal',
-          });
+          // One lead per sender per day: every message used to insert
+          // a fresh lead, flooding the seller's list with duplicates
+          // of the same conversation.
+          const leadPhone = sender.startsWith('+') ? sender : `+${digitsOnly(sender)}`;
+          const recentLead = await dbFetch(
+            db,
+            `leads?client_id=eq.${encodeURIComponent(client.id)}&phone=eq.${encodeURIComponent(leadPhone)}&source=eq.whatsapp&select=id,created_at&order=created_at.desc&limit=1`,
+          );
+          const recentRows = recentLead.data as Array<{ created_at?: string }> | null;
+          const recentAt = recentLead.ok && Array.isArray(recentRows) && recentRows[0]?.created_at
+            ? new Date(recentRows[0].created_at).getTime()
+            : 0;
+          if (Date.now() - recentAt > 24 * 60 * 60 * 1000) {
+            await dbFetch(db, 'leads', {
+              method: 'POST',
+              body: {
+                seller_id: branding.seller_id,
+                client_id: client.id,
+                agent_id: agentInfo?.agentId ?? null,
+                name: contactName,
+                phone: leadPhone,
+                note: text || null,
+                source: 'whatsapp',
+                collected_data: { wa_message_id: message.id ?? null, display_phone_number: displayNumber || null },
+              },
+              prefer: 'return=minimal',
+            });
+          }
         }
       }
     }

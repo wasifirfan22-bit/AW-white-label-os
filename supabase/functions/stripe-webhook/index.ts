@@ -184,8 +184,15 @@ function paymentIntentId(obj: ChargeLike): string {
 }
 
 // Mark refund/dispute on the matching row (stored Stripe reference
-// first, metadata ids as fallback) + owner-audit row. Mark only:
-// access/wallet reversal stays an owner decision.
+// first, metadata ids as fallback) + owner-audit row, AND apply the
+// protective side effect immediately (audit 2026-12-16: marking
+// alone left a refunded seller fully active and a disputed top-up
+// spendable):
+//   payment_request refund/dispute -> seller suspended
+//   topup refund/dispute           -> wallet frozen (frozen_at)
+//   dispute won (restored)         -> seller reactivated / unfrozen
+//   payment_link                   -> mark only (seller owes the
+//                                     client; owner follows up)
 async function markRefundOrDispute(
   db: DbConfig,
   kind: 'refunded' | 'disputed' | 'restored',
@@ -214,48 +221,75 @@ async function markRefundOrDispute(
     to: string,
     patch: Record<string, unknown>,
     targetType: string,
-  ): Promise<boolean> => {
-    if (!filter) return false;
+  ): Promise<Record<string, unknown> | null> => {
+    if (!filter) return null;
     const { ok, data } = await dbFetch(
       db,
-      `${table}?${filter}&status=eq.${from}&select=id`,
+      `${table}?${filter}&status=eq.${from}&select=*`,
       { method: 'PATCH', body: { status: to, ...patch }, prefer: 'return=representation' },
     );
-    const rows = data as Array<{ id?: string }> | null;
+    const rows = data as Array<Record<string, unknown>> | null;
     if (ok && Array.isArray(rows) && rows[0]?.id) {
-      await audit(targetType, rows[0].id);
-      return true;
+      await audit(targetType, String(rows[0].id));
+      return rows[0];
     }
-    return false;
+    return null;
+  };
+  const suspendSellerByEmail = async (email: unknown, suspend: boolean) => {
+    if (typeof email !== 'string' || !email.trim()) return;
+    await dbFetch(
+      db,
+      `sellers?email=ilike.${encodeURIComponent(email.trim().replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_'))}`,
+      { method: 'PATCH', body: { status: suspend ? 'suspended' : 'active' }, prefer: 'return=minimal' },
+    );
+  };
+  const freezeWallet = async (sellerId: unknown, freeze: boolean) => {
+    if (typeof sellerId !== 'string' || !sellerId) return;
+    // frozen_at arrives with DELTA #22; before it runs this PATCH
+    // fails and is ignored (marking + audit still applied).
+    await dbFetch(db, `wallets?seller_id=eq.${encodeURIComponent(sellerId)}`, {
+      method: 'PATCH',
+      body: { frozen_at: freeze ? now : null },
+      prefer: 'return=minimal',
+    });
   };
   const requestId = (metadata.payment_request_id ?? '').trim();
   const linkId = (metadata.payment_link_id ?? '').trim();
   const topupId = (metadata.topup_request_id ?? '').trim();
   const enc = encodeURIComponent;
-  if (await attempt(
+  const requestRow = await attempt(
     'payment_requests',
     reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(requestId) ? `id=eq.${enc(requestId)}` : '',
     kind === 'restored' ? 'disputed' : 'verified',
     kind === 'restored' ? 'verified' : kind,
     kind === 'refunded' ? { refunded_at: now } : kind === 'disputed' ? { disputed_at: now } : {},
     'payment_request',
-  )) return `payment_request_${kind}`;
-  if (await attempt(
+  );
+  if (requestRow) {
+    await suspendSellerByEmail(requestRow.email, kind !== 'restored');
+    return `payment_request_${kind}`;
+  }
+  const linkRow = await attempt(
     'payment_links',
     reference ? `reference=eq.${enc(reference)}` : UUID_RE.test(linkId) ? `id=eq.${enc(linkId)}` : '',
     kind === 'restored' ? 'disputed' : 'paid',
     kind === 'restored' ? 'paid' : kind,
     {},
     'payment_link',
-  )) return `payment_link_${kind}`;
-  if (await attempt(
+  );
+  if (linkRow) return `payment_link_${kind}`;
+  const topupRow = await attempt(
     'topup_requests',
     reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(topupId) ? `id=eq.${enc(topupId)}` : '',
     kind === 'restored' ? 'disputed' : 'paid',
     kind === 'restored' ? 'paid' : kind,
     {},
     'topup_request',
-  )) return `topup_request_${kind}`;
+  );
+  if (topupRow) {
+    await freezeWallet(topupRow.seller_id, kind !== 'restored');
+    return `topup_request_${kind}`;
+  }
   return `${kind}_unmatched`;
 }
 

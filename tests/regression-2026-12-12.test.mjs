@@ -1,6 +1,6 @@
 // Regression tests 2026-12-12 (live screen fails after proxy-first):
-// 1. A current-format Gemini key (not "AIza…") must read as connected
-//    and the direct fallback must run when the proxy is not deployed.
+// 1. Proxy-only (browser-key path removed 2026-12-16): an undeployed
+//    proxy returns null honestly; status never reads connected.
 // 3/4/5. Static guards: Settings/Advanced active highlight, AI Home
 //    chat-history persistence, Supabase proxy text.
 // Run: node tests/regression-2026-12-12.test.mjs
@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   askSellerAssistant, geminiConnectionStatus, getGeminiStatus,
-  initGeminiStatus, isGeminiApiKey, resetGeminiProxySession,
+  initGeminiStatus, resetGeminiProxySession,
 } from '../src/lib/gemini.ts';
 
 let passed = 0;
@@ -29,28 +29,26 @@ process.env.VITE_SUPABASE_ANON_KEY = 'anon-test-key';
 process.env.VITE_GEMINI_API_KEY = 'AQ.Ab8RN6test-current-format-key-value';
 resetGeminiProxySession();
 
-await check('current-format key is accepted as a Gemini key', () => {
-  assert.equal(isGeminiApiKey(process.env.VITE_GEMINI_API_KEY), true);
-  assert.equal(isGeminiApiKey('"AQ.Ab8RN6quoted-key-value-here"'), true);
-  assert.equal(isGeminiApiKey('short'), false);
-  assert.equal(isGeminiApiKey('has spaces in it ..........'), false);
+await check('no browser-key path remains in the client', () => {
+  const gemini = readFileSync(new URL('../src/lib/gemini.ts', import.meta.url), 'utf8');
+  assert.ok(!gemini.includes('VITE_GEMINI'));
+  assert.ok(!gemini.includes('generativelanguage.googleapis.com'));
 });
 
-await check('status honest: key present but no answer yet reads unverified, never connected', async () => {
+await check('status honest: proxy configured but no answer yet reads unverified, never connected', async () => {
   assert.equal(geminiConnectionStatus(), 'unverified');
   assert.equal(await initGeminiStatus(), 'unverified');
 });
 
-await check('proxy 404 falls back to direct Gemini for AI Home', async () => {
+await check('proxy 404 returns null for AI Home — no direct fallback', async () => {
   const answer = await askSellerAssistant(
     'How do I price this?',
     { sellerName: 'Seller', brandName: 'AW Tech Solutions', agentCount: 1, clientCount: 0, leadCount: 0 },
   );
-  assert.equal(answer.text, 'Direct Gemini answer');
-  assert.equal(calls.length, 2, 'proxy tried once, then direct fallback');
+  assert.equal(answer, null);
+  assert.equal(calls.length, 1, 'proxy tried once, nothing else');
   assert.ok(calls[0].includes('/functions/v1/gemini-proxy'));
-  assert.ok(calls[1].includes('generativelanguage.googleapis.com'));
-  assert.equal(getGeminiStatus(), 'ready');
+  assert.notEqual(getGeminiStatus(), 'ready');
 });
 
 const dashboard = readFileSync(new URL('../src/views/Dashboard.tsx', import.meta.url), 'utf8');

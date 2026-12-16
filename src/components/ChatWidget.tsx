@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   answerQuestionDetailed, answerSourceLabel, buildKnowledge, enabledFields,
   clampCustomWidth, fieldPlaceholder, fieldPrompt, isLeadIntent, leadCaptureEnabled,
-  offlineState, validateField, waitTimeMs,
+  offlineState, validateField, validPrefilled, waitTimeMs,
 } from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
-import { ackFor, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
+import { ackFor, classifyIntent, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
 import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
 interface Props {
@@ -325,7 +325,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
 
       // Data-collection flow: ask each enabled field in turn.
       if (collectingNow && currentField) {
-        const err = validateField(currentField, text);
+        const err = validateField(currentField, text, { timezone: agent.timezone });
         if (err) {
           await agentReply(withUser, err, startedAt);
           return;
@@ -347,11 +347,15 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       // direct-contact route — no name/phone is asked for, no callback or
       // captured booking is promised. Whole-word matching, so "facebook"
       // and "border" never trigger this.
-      if (leadCapture && isLeadIntent(text)) {
+      // Cancel/change/escalation first: "cancel my booking" contains a
+      // lead word but is NOT a new booking — it must reach the brain
+      // (change reply + name/phone for the team), never start a fresh
+      // booking collection that hijacks the request.
+      const intentNow = classifyIntent(text);
+      if (leadCapture && isLeadIntent(text) && intentNow !== 'change' && intentNow !== 'escalation') {
         const given = extractGivenDetails(text);
         const lang = detectLanguageStyle(text);
-        const prefilled: Record<string, string> = {};
-        for (const f of fields) if (given[f.key]) prefilled[f.key] = given[f.key];
+        const prefilled = validPrefilled(fields, given, { timezone: agent.timezone });
         const firstMissing = fields.findIndex((f) => !prefilled[f.key]);
         setLeadOnly(false);
         setLeadNote(`Lead from widget: "${text}"`);
@@ -363,7 +367,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         setCollecting(true);
         setFieldIdx(firstMissing);
         setCollected(prefilled);
-        const heard = Object.values(given).filter(Boolean).join(', ');
+        const heard = Object.values(prefilled).filter(Boolean).join(', ');
         await agentReply(
           withUser,
           lang === 'roman-urdu'

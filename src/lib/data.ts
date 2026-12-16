@@ -1291,7 +1291,7 @@ function paymentLinkRowToUi(r: PaymentLinkRow): PaymentLink {
     label: r.label,
     amountPkr: r.amount_pkr ?? 0,
     method: paymentLinkMethodToUi(r.method),
-    status: (['active', 'paid', 'cancelled'].includes(r.status) ? r.status : 'active') as PaymentLink['status'],
+    status: (['active', 'claimed', 'paid', 'cancelled', 'refunded', 'disputed'].includes(r.status) ? r.status : 'active') as PaymentLink['status'],
     reference: r.reference ?? undefined,
     paidAt: r.paid_at ?? undefined,
     createdAt: dateOnly(r.created_at),

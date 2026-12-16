@@ -7,9 +7,11 @@ import {
   fieldPrompt,
   isBookingIntent,
   validateField,
+  validPrefilled,
 } from '../lib/chatbot';
 import { ackFor, bookingSummary, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
 import type { Agent, CallDoneResult, Client, DataField, KnowledgeSource } from '../lib/types';
+import { isSelfEcho } from '../lib/text';
 
 interface Props {
   client: Client;
@@ -74,6 +76,9 @@ interface Collecting {
 // If the visitor says they want to book, the agent asks for the enabled
 // booking fields one by one and records the visitor's actual spoken
 // answers. If nobody speaks, no answers appear — nothing is scripted.
+// True when a transcript is the agent's own last line coming back
+// through the speakers (normalised containment / high word overlap).
+
 export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel, demoMode }: Props) {
   const [stage, setStage] = useState<'ringing' | 'live' | 'ended'>('ringing');
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -102,6 +107,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   const collectedRef = useRef<Record<string, string>>({});
   const turnsRef = useRef<Turn[]>([]);
   const doneRef = useRef(false);
+  const selfEchoCountRef = useRef(0);
 
   useEffect(() => {
     voiceOnRef.current = voiceOn;
@@ -278,6 +284,22 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
 
   async function handleCaller(text: string) {
     if (stageRef.current !== 'live') return;
+    // Self-hearing guard: the mic can catch the agent's own TTS tail
+    // (safety timer reopening the mic while speech still plays). A
+    // transcript that is (mostly) the agent's last line is echo, not
+    // the caller — ignore it and listen again, capped so a real
+    // repeat-back cannot loop forever.
+    const lastAgent = [...turnsRef.current].reverse().find((t) => t.who === 'agent')?.text ?? '';
+    if (isSelfEcho(text, lastAgent)) {
+      selfEchoCountRef.current += 1;
+      if (selfEchoCountRef.current <= 3) {
+        scheduleRestart(400);
+        return;
+      }
+      setMicErrorMsg('The mic keeps hearing the agent voice — please use headphones or lower the speaker volume, then tap “Try mic again”.');
+      return;
+    }
+    selfEchoCountRef.current = 0;
     pushTurn('caller', text);
     const knowledge = buildKnowledge(agent, sources, 'voice');
     const collecting = collectingRef.current;
@@ -294,7 +316,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     }
     if (collecting) {
       const field = collecting.fields[collecting.index];
-      const problem = validateField(field, text);
+      const problem = validateField(field, text, { timezone: agent.timezone });
       if (problem) {
         agentSay(`${problem} ${fieldPrompt(field)}`);
         return;
@@ -330,7 +352,9 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       const fields = enabledFields(agent);
       const given = extractGivenDetails(text);
       const lang = detectLanguageStyle(text);
-      for (const f of fields) if (given[f.key]) collectedRef.current[f.key] = given[f.key];
+      // Fresh collection: never carry a previous booking's name/phone
+      // into this one. Prefill only values passing validation.
+      collectedRef.current = validPrefilled(fields, given, { timezone: agent.timezone });
       const firstMissing = fields.findIndex((f) => !collectedRef.current[f.key]);
       if (firstMissing === -1) {
         const summary = bookingSummary(fields, collectedRef.current);
@@ -340,7 +364,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
         return;
       }
       collectingRef.current = { fields, index: firstMissing, purpose: 'booking' };
-      const heard = Object.values(given).filter(Boolean).join(', ');
+      const heard = Object.values(collectedRef.current).filter(Boolean).join(', ');
       agentSay(lang === 'roman-urdu'
         ? `Zaroor, booking kar deta hoon.${heard ? ` ${heard} note kar liya.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`
         : `Of course, let's get you booked.${heard ? ` I've noted ${heard}.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`);
@@ -357,6 +381,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       // Unknown answer or upset caller: apologise (result.text) and take
       // name + phone so a human follows up — never leave them stranded.
       const leadFields = enabledFields(agent).filter((f) => f.key === 'name' || f.key === 'phone');
+      collectedRef.current = {};
       collectingRef.current = { fields: leadFields, index: 0, purpose: 'lead' };
       agentSay(`${result.text} ${fieldPrompt(leadFields[0])}`);
       return;
@@ -369,6 +394,9 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     stageRef.current = 'live';
     setStage('live');
     setSeconds(0);
+    collectedRef.current = {};
+    collectingRef.current = null;
+    selfEchoCountRef.current = 0;
     // The greeting is the ONLY scripted agent line: speak it, then open
     // the mic. Everything after that is the visitor's real speech.
     const greeting = agent.firstMessage || agent.greeting;
@@ -383,6 +411,9 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   function finishCall() {
     if (doneRef.current) return;
     doneRef.current = true;
+    // Empty call (answered, nobody spoke): no lead, no call record —
+    // a greeting-only transcript must not become a fake lead.
+    if (!turnsRef.current.some((t) => t.who === 'caller')) return;
     onCallDone?.({ collected: collectedRef.current, transcript: turnsRef.current, durationSec: seconds });
   }
 

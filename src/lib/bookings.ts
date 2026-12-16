@@ -44,6 +44,12 @@ export function buildBookingFromCollected(args: {
     timezone: args.timezone,
     now: args.now,
   });
+  // Past booking reject: a parsed instant that has already passed is
+  // not a booking (the lead still saves; collection validation asks
+  // for a future time before it gets here).
+  if (parsed && new Date(parsed.appointmentAt).getTime() <= (args.now ?? new Date()).getTime()) {
+    return null;
+  }
   return {
     leadId: args.leadId,
     clientId: args.clientId,
@@ -447,10 +453,11 @@ function parseAppointment(
   // appointment being booked, kal is tomorrow (a past qualifier was
   // rejected above), so it always lands on a future date like
   // "tomorrow"; aaj earlier today stays structured, like "today".
-  for (const m of text.matchAll(/\b(day after tomorrow|tomorrow|today|aaj|kal|parson)\b/gi)) {
+  for (const m of text.matchAll(/\b(day after tomorrow|tomorrow|today|yesterday|aaj|kal|parson)\b/gi)) {
     const word = m[1].toLowerCase();
-    const offset = word === 'today' || word === 'aaj' ? 0
-      : word === 'tomorrow' || word === 'kal' ? 1 : 2;
+    const offset = word === 'yesterday' ? -1
+      : word === 'today' || word === 'aaj' ? 0
+        : word === 'tomorrow' || word === 'kal' ? 1 : 2;
     candidates.push({ ymd: addDays(today, offset), explicitYear: false });
   }
   for (const m of text.matchAll(/\bin\s+(\d{1,3})\s+days?\b/gi)) {

@@ -240,7 +240,10 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
               <p className="err">This payment link was cancelled by the seller. Please ask for a new link.</p>
             )}
             {status === 'paid' && !done && (
-              <p className="ok">Payment already confirmed for this link. The seller will verify it shortly.</p>
+              <p className="ok">Payment confirmed for this link.</p>
+            )}
+            {status === 'claimed' && !done && (
+              <p className="ok">You already told the seller you paid — they will verify it shortly. Please do not pay again.</p>
             )}
             {status === 'active' && !done && (
               <>

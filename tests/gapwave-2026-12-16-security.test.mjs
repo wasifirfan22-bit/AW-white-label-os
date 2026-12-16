@@ -46,13 +46,15 @@ await checkAsync('websiteDemo body read is capped', async () => {
 const { isTerminalProxyFailureCode, capProxyPayload } =
   await import('../src/lib/gemini.ts');
 
-check('terminal proxy codes never fall back to a browser key', () => {
+check('terminal proxy codes never fall back — no browser key path exists', () => {
   assert.equal(isTerminalProxyFailureCode('seller_expired'), true);
   assert.equal(isTerminalProxyFailureCode('seller_key_failed'), true);
   assert.equal(isTerminalProxyFailureCode('not_a_seller'), true);
   assert.equal(isTerminalProxyFailureCode('provider_error'), false);
   const gemini = read('src/lib/gemini.ts');
-  assert.ok(gemini.includes('if (proxyTerminalFailure)'));
+  assert.ok(gemini.includes('terminal refusals included'));
+  assert.ok(!gemini.includes('VITE_GEMINI'));
+  assert.ok(!gemini.includes('generativelanguage.googleapis.com'));
   assert.ok(!gemini.includes('set in\n// AI Studio env vars'));
 });
 
@@ -193,7 +195,7 @@ check('telephony first-minute balance, max turns, seller key', () => {
   for (const needle of [
     'MAX_CALL_TURNS = 20', 'firstMinuteCents', 'balanceCents < firstMinuteCents',
     'resolveSellerGeminiKey', 'channel=in.(voice,both)',
-    'callerTurns >= MAX_CALL_TURNS',
+    'callerTurns >= turnCap', 'Math.min(MAX_CALL_TURNS, Math.max(1, affordableMinutes * 4))',
   ]) assert.ok(src.includes(needle), needle);
 });
 

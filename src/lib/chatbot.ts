@@ -10,6 +10,7 @@ import {
   type BrainChannel, type BrainIntent,
 } from './brain.ts';
 import { knowledgeForChannel } from './knowledge.ts';
+import { parseAppointmentDateTime } from './bookings.ts';
 
 const STOP = new Set([
   'the', 'a', 'an', 'is', 'are', 'what', 'how', 'much', 'do', 'does', 'did',
@@ -27,6 +28,8 @@ const STOP = new Set([
 // Shared booking-intent check (test call + chatbot): does this message ask
 // to book, reserve or place an order?
 export function isBookingIntent(text: string): boolean {
+  // classifyIntent checks change/escalation before booking, so
+  // "cancel my booking" is never a new booking intent.
   return classifyIntent(text) === 'booking';
 }
 
@@ -346,6 +349,20 @@ export function buildAgentSystemPrompt(agent: Agent): string {
 // can tell at a glance whether this build has a Gemini key at all.
 let loggedGeminiConfig: boolean | null = null;
 
+/**
+ * Should the caller start name+phone collection after an AI answer?
+ * Gemini answers used to always return needsLead:false, so a change /
+ * cancel request (or an honest "I don't have that — leave your number")
+ * never collected anything and the lead was lost. Booking intent is
+ * collected by the call/chat flows themselves before the brain runs.
+ */
+export function needsLeadForAiAnswer(intent: BrainIntent, aiText: string, leadCapture: boolean): boolean {
+  if (!leadCapture) return false;
+  if (intent === 'change' || intent === 'escalation') return true;
+  const t = (aiText || '').toLowerCase();
+  return /leave (your|a) (name|number|phone)|share your (name|phone|number)|your name and (phone|number)|naam aur (phone|number)|don't have that information|do not have that information|maloomat mere paas (abhi )?nahi/.test(t);
+}
+
 export async function answerQuestionDetailed(
   question: string,
   knowledge: string,
@@ -398,9 +415,13 @@ export async function answerQuestionDetailed(
         history: ctx.history,
         temperature,
         forceAnon: ctx.forceAnon,
+        // Real (uuid) agents bind server-side; demo/local agents have
+        // no DB row, so the caller prompt path stays for them.
+        agentId: agent && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agent.id) ? agent.id : undefined,
+        channel: ctx.channel ?? 'chat',
       });
       if (ai && !looksLikePromptLeak(ai.text)) {
-        return { text: ai.text, source: 'ai-platform', model: ai.model, intent, needsLead: false };
+        return { text: ai.text, source: 'ai-platform', model: ai.model, intent, needsLead: needsLeadForAiAnswer(intent, ai.text, leadCapture) };
       }
       if (ai) console.info('[Gemini] answer looked like an instruction leak — using keyword answers');
       console.info('[Gemini] no AI answer — using keyword answers');
@@ -458,19 +479,62 @@ export function fieldPlaceholder(field: DataField): string {
 }
 
 // Returns an error message when the answer does not look valid, else null.
-export function validateField(field: DataField, value: string): string | null {
+export function validateField(
+  field: DataField,
+  value: string,
+  opts: { timezone?: string; now?: Date } = {},
+): string | null {
   const v = value.trim();
   if (!v) return 'This information is required. Please enter it again.';
-  if (field.key === 'phone' && v.replace(/\D/g, '').length < 7) {
-    return 'That number does not look right. Please enter your mobile number again, for example +44 20 7946 0958.';
+  if (field.key === 'phone') {
+    const digits = v.replace(/\D/g, '').length;
+    if (digits < 7 || digits > 15) {
+      return 'That number does not look right. Please enter your mobile number again, for example +44 20 7946 0958.';
+    }
   }
   if (field.key === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
     return 'That email does not look right. Please enter it again, for example name@example.com.';
   }
-  if (field.key === 'partySize' && !/\d/.test(v)) {
-    return 'Please enter the number of guests as a number, for example 4.';
+  if (field.key === 'partySize') {
+    const n = Number(v.replace(/[^\d]/g, ''));
+    if (!Number.isFinite(n) || n < 1 || n > 100) {
+      return 'Please enter the number of guests as a number, for example 4.';
+    }
+  }
+  if (field.key === 'name' && (v.length < 2 || /\d/.test(v) || /\?/.test(v))) {
+    return 'Please share your name so the team knows who to ask for.';
+  }
+  if (field.key === 'appointment' || field.key === 'reservation') {
+    // A parsed appointment in the past is never a booking: reject it
+    // here so the visitor picks a future day/time instead of the team
+    // receiving a booking for yesterday.
+    const parsed = parseAppointmentDateTime(v, { timezone: opts.timezone, now: opts.now });
+    const now = opts.now ?? new Date();
+    if (parsed && new Date(parsed.appointmentAt).getTime() <= now.getTime()) {
+      return 'That day and time has already passed. Please share a future day and time, for example tomorrow at 4 pm.';
+    }
   }
   return null;
+}
+
+/**
+ * Prefilled details (extracted from the visitor's first message) that
+ * actually pass the same validation as typed answers. Extraction is
+ * fuzzy — a date's digits can look like a phone, a greeting like a
+ * name — so an invalid prefill is dropped and asked for properly
+ * instead of being saved as-is.
+ */
+export function validPrefilled(
+  fields: DataField[],
+  given: Record<string, string>,
+  opts: { timezone?: string; now?: Date } = {},
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    const v = given[f.key];
+    if (v && !validateField(f, v, opts)) out[f.key] = v;
+  }
+  return out;
 }
 
 // Enabled fields in a sensible asking order (name first, phone near the end).

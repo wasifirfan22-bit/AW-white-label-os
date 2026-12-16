@@ -155,6 +155,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   // Wallet top-up: amount comes from the server-side request row only.
   let topup: { requestId: string; sellerId: string } | null = null;
+  // Durable duplicate-session guard (DELTA #22 columns): a still-open
+  // checkout session for this exact row is reused, never duplicated.
+  let existingSession: { id: string; url: string } | null = null;
+  let sessionTable = '';
+  const readExistingSession = (row: Record<string, unknown> | undefined) => {
+    const sid = typeof row?.checkout_session_id === 'string' ? row.checkout_session_id : '';
+    const surl = typeof row?.checkout_url === 'string' ? row.checkout_url : '';
+    const created = typeof row?.checkout_created_at === 'string'
+      ? new Date(row.checkout_created_at).getTime() : 0;
+    // Stripe sessions expire within 24h; reuse only while fresh.
+    if (sid && surl && created && Date.now() - created < 23 * 60 * 60 * 1000) {
+      existingSession = { id: sid, url: surl };
+    }
+  };
   let amountCents =
     typeof body.amountCents === 'number'
       ? body.amountCents
@@ -205,7 +219,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
     }
     const reqRes = await fetch(
-      `${supabaseUrl}/rest/v1/topup_requests?id=eq.${encodeURIComponent(requestId)}&select=id,seller_id,amount_cents,status&limit=1`,
+      `${supabaseUrl}/rest/v1/topup_requests?id=eq.${encodeURIComponent(requestId)}&select=*&limit=1`,
       { headers: dbHeaders },
     ).catch(() => null);
     const reqRows = reqRes?.ok
@@ -228,6 +242,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     amountCents = Number(row.amount_cents);
     topup = { requestId, sellerId };
+    sessionTable = 'topup_requests';
+    readExistingSession(row as unknown as Record<string, unknown>);
   }
   // Non-topup: amount + metadata come from the unpaid DB row only.
   let derived: { label: string; metadata: Record<string, string>; referenceId: string } | null = null;
@@ -257,10 +273,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     const dbHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
     const path = requestId
-      ? `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`
+      ? `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=*&limit=1`
       : linkToken
-        ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=id,token,seller_id,label,amount_pkr,status,expires_at&limit=1`
-        : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=id,token,seller_id,label,amount_pkr,status,expires_at&limit=1`;
+        ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=*&limit=1`
+        : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=*&limit=1`;
     const rowRes = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers: dbHeaders }).catch(() => null);
     const rows = rowRes?.ok ? ((await rowRes.json().catch(() => null)) as Array<Record<string, unknown>> | null) : null;
     const row = Array.isArray(rows) ? rows[0] : undefined;
@@ -298,6 +314,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
         }
       }
     }
+    sessionTable = requestId ? 'payment_requests' : 'payment_links';
+    readExistingSession(row);
     const rowAmountCents = Math.round(Number(row.amount_pkr)) * 100;
     if (!Number.isInteger(rowAmountCents) || rowAmountCents <= 0) {
       return json({ error: 'This payment has no payable amount.', code: 'bad_request' }, 400);
@@ -358,6 +376,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       : '';
 
   const targetId = topup ? topup.requestId : derived!.referenceId;
+  if (existingSession) return json(existingSession);
   if (!checkRate(`target:${targetId}`, 5)) return rateLimited();
 
   const form = new URLSearchParams();
@@ -394,10 +413,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  const suppliedKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
-  const idempotencyKey = /^[A-Za-z0-9._-]{8,128}$/.test(suppliedKey)
-    ? suppliedKey
-    : `aw-checkout-${targetId}-${amountCents}-${Math.floor(Date.now() / 3600000)}`;
+  // Caller-supplied idempotency keys are IGNORED: varying the key
+  // per click minted duplicate payable sessions for one row. The
+  // derived key is stable for the row+amount (Stripe retains keys
+  // 24h, matching session lifetime) — no hour bucket, which used to
+  // allow a second live session an hour later.
+  const idempotencyKey = `aw-checkout-${targetId}-${amountCents}`;
 
   try {
     const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
@@ -416,6 +437,29 @@ Deno.serve(async (req: Request): Promise<Response> => {
         { error: 'The payment provider could not create a checkout session.', code: 'provider_error', status: res.status },
         502,
       );
+    }
+    // Record the session on the row (DELTA #22) so the next click
+    // reuses it durably; pre-delta this PATCH fails and is ignored —
+    // the stable idempotency key still guards duplicates.
+    {
+      const supabaseUrl2 = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+      const serviceKey2 = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+      if (supabaseUrl2 && serviceKey2 && sessionTable) {
+        await fetch(`${supabaseUrl2}/rest/v1/${sessionTable}?id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'PATCH',
+          headers: {
+            apikey: serviceKey2,
+            Authorization: `Bearer ${serviceKey2}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify({
+            checkout_session_id: data.id,
+            checkout_url: data.url,
+            checkout_created_at: new Date().toISOString(),
+          }),
+        }).catch(() => null);
+      }
     }
     return json({ id: data.id, url: data.url });
   } catch {

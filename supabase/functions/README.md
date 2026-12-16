@@ -238,8 +238,12 @@ recorded in `webhook_events`. The event `livemode` must match this
 deployment (`STRIPE_LIVEMODE=true/false`, else the `STRIPE_SECRET_KEY`
 prefix; unconfigured = `503` fail-closed). Refunds/disputes mark the
 matching row `refunded`/`disputed` (won dispute restores) with an
-owner-audit row; access is not auto-revoked. Run
-`../delta21_gapwave.sql` before redeploying this function.
+owner-audit row AND apply the protective side effect: a refunded/
+disputed payment request suspends the seller, a refunded/disputed
+top-up freezes the wallet (`wallets.frozen_at`, DELTA #22 — frozen
+wallets are $0 spendable for calls/SMS); a won dispute restores
+both. Payment links are mark-only (seller owes the client). Run
+`../delta22_bugs_audit.sql` (after delta21) before redeploying.
 
 - Secrets: `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVEMODE` (or
   `STRIPE_SECRET_KEY` for mode derivation).
@@ -394,10 +398,24 @@ is not claimed live by this function or the Settings UI.
   each one becomes live only after deploy + secrets + provider setup, and
   answers `503 not_configured` until then.
 - **Database:** deltas must be run in order in the SQL Editor; the
-  latest is DELTA #21 (`../delta21_gapwave.sql`, after delta20) —
-  run it before redeploying the functions above.
+  latest is DELTA #22 (`../delta22_bugs_audit.sql`, after delta21) —
+  payment-link `claimed` status, wallet freeze, checkout-session
+  reuse columns, durable proxy rate cap. Run it before redeploying
+  the functions above.
+- **JWT verification** is pinned per function in `../config.toml`
+  (webhooks OFF — they verify provider signatures; the rest ON).
+  Dashboard deploys must set the same toggle manually.
+- **Payment links:** payer "I Have Paid" = `claimed` (unverified);
+  `paid` means seller-verified or Stripe-confirmed only.
+- **gemini-proxy agent binding:** a request naming a real agent id
+  gets its system prompt built server-side from that agent's DB
+  knowledge (caller prompt text ignored); no-agent calls (Ava,
+  AI Home, demo) stay caller-prompt, capped + rate-limited.
 - **Frontend:** proxy-first for Gemini answers. No Gemini key in any
   `VITE_*` browser variable, ever — server secret only.
 - **Rate limits** in these functions are in-memory and per-isolate
   unless a section says otherwise: they blunt abuse, they are not a
-  durable/global quota guarantee.
+  durable/global quota guarantee. Exception: gemini-proxy also calls
+  the DELTA #22 `proxy_rate_check` RPC (durable, shared across
+  isolates) — best effort: before delta22 runs it logs once and the
+  in-memory cap alone applies.

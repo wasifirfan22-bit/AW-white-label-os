@@ -36,20 +36,18 @@ process.env.VITE_GEMINI_API_KEY = 'AQ.Ab8RN6test-current-format-key-value';
 resetGeminiProxySession();
 const ctx = { sellerName: 'Seller', brandName: 'AW Tech Solutions', agentCount: 1, clientCount: 0, leadCount: 0 };
 
-await check('key present, no answer yet: unverified, not connected', () => {
+await check('proxy configured, no answer yet: unverified, not connected', () => {
   assert.equal(geminiConnectionStatus(), 'unverified');
 });
 
-await check('generateContent blocked -> compatible endpoint answers, then ready', async () => {
+await check('proxy down: null answer, browser never calls Gemini directly', async () => {
   const answer = await askSellerAssistant('How do I price this?', ctx);
-  assert.equal(answer.text, 'Compatible endpoint answer');
-  assert.ok(calls.some((u) => u.includes(':generateContent')), 'working path tried first');
-  assert.ok(calls.some((u) => u.includes('/openai/chat/completions')), 'compatible retry ran');
-  assert.equal(geminiConnectionStatus(), 'ready');
-  assert.equal(getGeminiStatus(), 'ready');
+  assert.equal(answer, null);
+  assert.ok(calls.every((u) => u.includes('/functions/v1/gemini-proxy')), 'proxy only');
+  assert.notEqual(geminiConnectionStatus(), 'ready');
 });
 
-await check('both direct paths blocked: null answer and failed status, never ready', async () => {
+await check('proxy blocked: null answer and failed status, never ready', async () => {
   mode = 'all-blocked';
   resetGeminiProxySession();
   const answer = await askSellerAssistant('How do I price this?', ctx);

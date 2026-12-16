@@ -681,8 +681,14 @@ export default function Dashboard(p: Props) {
     // createInvoice upserts by record id, so even a retried write cannot
     // duplicate the invoice.
     const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), linkId: link.id, demo: false };
-    setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
+    const paidLink: PaymentLink = { ...link, status: 'paid', paidAt: todayStr() };
+    setRealState((s) => ({
+      ...s,
+      payments: [...s.payments, record],
+      paymentLinks: s.paymentLinks.map((l) => (l.id === link.id ? paidLink : l)),
+    }));
     enqueue('Payment record', async () => {
+      await updatePaymentLinkRow(paidLink);
       await createInvoice(record);
       void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amountUsd: link.amountPkr, method: link.method });
       // Subscription record: only when this link is clearly the client's
@@ -1531,7 +1537,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   // because anything in the browser can be stolen from devtools. Seller-key
   // storage arrives in Phase 2 as encrypted server-side storage behind a
   // server proxy; the browser will only ever see "key set / not set".
-  const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean>(() => isGeminiConfigured());
+  const [, setAiKeyConfigured] = useState<boolean>(() => isGeminiConfigured());
   useEffect(() => {
     let active = true;
     void initGeminiStatus().then(() => {
@@ -1614,12 +1620,10 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
         aiProxyStatus === 'verified'
           ? 'Server proxy verified — AI answers are served server-side; the platform key stays on the server.'
           : aiProxyStatus === 'configured'
-            ? 'Server proxy configured — the first AI answer this session verifies it. Until then a browser-key fallback may answer.'
+            ? 'Server proxy configured — the first AI answer this session verifies it. Keyword matching until then.'
             : aiProxyStatus === 'unavailable'
-              ? 'Server proxy not responding — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. A fallback may answer meanwhile.'
-              : aiKeyConfigured
-                ? 'No server proxy configured — answers use a platform key in the browser build (readable in devtools). Configure gemini-proxy to move answers server-side.'
-                : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy). Until then, keyword matching.'
+              ? 'Server proxy not responding — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. Keyword matching meanwhile.'
+              : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy). Until then, keyword matching.'
       } Seller keys are stored encrypted server-side only, never in the browser.</p>
       <h3>Your own AI key (optional)</h3>
       <p className="muted">{
@@ -1763,7 +1767,7 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
 // "Setup pending", never dressed up.
 function Phase2ConnectionsCard(p: Props) {
   const brand = p.state.brand;
-  const [serverReady, setServerReady] = useState<boolean>(() => isGeminiConfigured());
+  const [, setServerReady] = useState<boolean>(() => isGeminiConfigured());
   useEffect(() => {
     let active = true;
     void initGeminiStatus().then(() => {
@@ -1784,8 +1788,6 @@ function Phase2ConnectionsCard(p: Props) {
       status:
         proxyStatus === 'verified'
           ? 'Connected — AI answers are served server-side. Seller keys are never handled in the browser.'
-          : serverReady
-            ? 'Browser key present, proxy not verified — fallback is readable from devtools. Verify gemini-proxy, then remove the browser key.'
           : proxyStatus === 'configured'
             ? 'Configured, not yet verified — first AI answer confirms it. Keyword matching until then.'
             : proxyStatus === 'unavailable'
@@ -3000,7 +3002,13 @@ function PaymentsTab(p: Props) {
           e.preventDefault();
           if (!linkLabel.trim()) { setLinkMsg('A label is required, e.g. "December monthly".'); return; }
           if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
-          const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), currency: linkCurrency, method: linkMethod });
+          const amountValue = Number(linkAmount);
+          if (!Number.isFinite(amountValue) || amountValue < 1) {
+            // Never silently turn a blank/0 amount into a $1 link.
+            setLinkMsg('Enter an amount of at least $1 — the link was not created.');
+            return;
+          }
+          const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.round(amountValue), currency: linkCurrency, method: linkMethod });
           setLinkLabel('');
           setLinkMsg(`Payment link created: ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
         }}
@@ -3062,7 +3070,7 @@ function PaymentsTab(p: Props) {
                   {client?.contactEmail && (
                     <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`}>Send by Email</a>
                   )}
-                  {link.status === 'paid' && !alreadyVerified && (
+                  {(link.status === 'claimed' || link.status === 'paid') && !alreadyVerified && (
                     <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={() => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
                   )}
                   {link.status === 'active' && (

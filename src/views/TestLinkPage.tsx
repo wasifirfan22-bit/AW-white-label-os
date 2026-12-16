@@ -70,13 +70,15 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
       return;
     }
     if (isRealMode && bundle) {
+      // No contact details collected: call record only, no fake lead.
+      const hasLeadDetails = Boolean(data.name?.trim() && data.phone?.trim());
       const summary = Object.entries(data).map(([k, v]) => `${k}: ${v}`).join(' · ');
       const appointment = appointmentFromCollected(data);
       setSaveNotice({ ok: true, text: 'Saving your details…' });
       void (async () => {
         const failed: string[] = [];
         // Lead first: the booking carries the DB lead id.
-        const leadRes = await insertPublicLead({
+        const leadRes = hasLeadDetails ? await insertPublicLead({
           sellerId: bundle.sellerId,
           clientId: bundle.client.id,
           agentId: bundle.agent.id,
@@ -85,9 +87,9 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
           note: `Lead from test call: ${summary}`,
           source: 'test_call',
           collectedData: data,
-        });
+        }) : { error: null, leadId: null };
         const leadJob = { label: 'your contact details' };
-        if (leadRes.error || !leadRes.leadId) failed.push(leadJob.label);
+        if (hasLeadDetails && (leadRes.error || !leadRes.leadId)) failed.push(leadJob.label);
         else void fireWebhookEvent('lead_captured', { leadId: leadRes.leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: data.name || 'Test Call Visitor', phone: data.phone || '—', note: `Lead from test call: ${summary}`, collectedData: data });
         const jobs: Array<Promise<{ error: string | null }>> = [
           insertPublicCall({

@@ -291,6 +291,11 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
   // until DELTA #16 runs the save fails, is logged, and the chat
   // carries on; nothing on screen claims the transcript was saved.
   const chatSessionRef = useRef<{ agentId: string; sessionId: string } | null>(null);
+  // Retry-safe lead save (see handleLead). This hook MUST stay with
+  // the other hooks at the top: it used to sit after the loading /
+  // missing / paused early returns, so the hook count changed
+  // between renders and React crashed the embed page.
+  const savedLeadRef = useRef<{ key: string; leadId: string } | null>(null);
 
   function handleMessages(msgs: ChatMessage[]) {
     setMessages(msgs);
@@ -365,7 +370,6 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
     );
   }
 
-  const savedLeadRef = useRef<{ key: string; leadId: string } | null>(null);
   async function handleLead(name: string, phone: string, note: string, collectedData: Record<string, string>): Promise<boolean> {
     if (!isRealMode || !bundle) {
       return onDemoLead(client!.id, agent!.id, name, phone, note, collectedData);
@@ -472,6 +476,10 @@ export default function App() {
   // reopening the widget continues the same session row; after a
   // page reload a new session row starts and the old one remains.
   const chatSessionIdsRef = useRef<Map<string, string>>(new Map());
+  // Retry-safe addLead: key -> {localId, dbLeadId, bookingDone}. A
+  // widget retry after a booking failure reuses the saved lead
+  // instead of inserting a duplicate lead + duplicate local row.
+  const savedWidgetLeadRef = useRef<Map<string, { localId: string; dbLeadId: string | null; bookingDone: boolean }>>(new Map());
   const effState = isRealMode && sellerState ? sellerState : state;
   const [screen, setScreen] = useState<Screen>(() =>
     initialAuthCallback ? { kind: 'login' } : screenFromHash() ?? { kind: 'landing' },
@@ -733,7 +741,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [screen.kind, session, role]);
+    // screen.clientId: switching portal links must reload, not show
+    // the previous client's bundle.
+  }, [screen.kind, screen.kind === 'portal' ? screen.clientId : '', session, role]);
 
   const portalClientIds = [portalBundle?.client.id, previewBundle?.client.id]
     .filter((x, i, arr): x is string => Boolean(x) && arr.indexOf(x) === i)
@@ -778,6 +788,7 @@ export default function App() {
     // dropping to landing under a cleared hash.
     window.location.hash = '#/login';
     if (prefillEmail) setEmail(prefillEmail);
+    setPassword('');
     setLoginMode(mode);
     setAuthError('');
     setScreen({ kind: 'login' });
@@ -824,6 +835,7 @@ export default function App() {
     setPortalChats({});
     setSellerState(null);
     await signOut();
+    setPassword('');
     setSession(null);
     setAuthError('');
     setAuthNotice('');
@@ -836,6 +848,7 @@ export default function App() {
     setAuthError('');
     setAuthNotice('');
     const { error } = await signIn(email, password);
+    setPassword('');
     setAuthBusy(false);
     if (error) {
       setAuthError(friendlyAuthError(error));
@@ -850,6 +863,7 @@ export default function App() {
     setAuthError('');
     setAuthNotice('');
     const { error, needsConfirmation } = await signUp(email, password);
+    setPassword('');
     setAuthBusy(false);
     if (error) {
       setAuthError(friendlyAuthError(error));
@@ -970,45 +984,62 @@ export default function App() {
   }
 
   async function addLead(clientId: string, agentId: string | undefined, name: string, phone: string, note: string, collectedData?: Record<string, string>): Promise<boolean> {
-    const lead: Lead = {
-      id: uid(),
-      clientId,
-      agentId,
-      name,
-      phone,
-      note,
-      collectedData,
-      at: new Date().toISOString(),
-      demo: false,
-    };
-    setState((s) => ({ ...s, leads: [...s.leads, lead] }));
+    // Retry-safe: the widget keeps a failed lead for one-tap retry.
+    // The same key reuses the local row + DB lead id and only retries
+    // the part that failed (booking), never a duplicate lead.
+    const key = `${clientId}|${agentId ?? ''}|${name}|${phone}|${JSON.stringify(collectedData ?? {})}`;
+    const prior = savedWidgetLeadRef.current.get(key);
+    if (prior?.bookingDone) return true;
+    const localId = prior?.localId ?? uid();
+    if (!prior) {
+      const lead: Lead = {
+        id: localId,
+        clientId,
+        agentId,
+        name,
+        phone,
+        note,
+        collectedData,
+        at: new Date().toISOString(),
+        demo: false,
+      };
+      setState((s) => ({ ...s, leads: [...s.leads, lead] }));
+      savedWidgetLeadRef.current.set(key, { localId, dbLeadId: null, bookingDone: false });
+    }
     if (!isRealMode) {
-      maybeBookFromCollected(clientId, agentId, lead.id, name, phone, collectedData, 'chat_widget');
-      return true;
+      const booked = await maybeBookFromCollected(clientId, agentId, localId, name, phone, collectedData, 'chat_widget');
+      if (booked) savedWidgetLeadRef.current.set(key, { localId, dbLeadId: null, bookingDone: true });
+      return booked;
     }
     // Real mode: save the lead FIRST and use the DB lead id for the
     // booking — a local uid() in bookings.lead_id fails the uuid/FK
     // column and the booking was silently lost.
     const agent = agentId ? effState.agents.find((a) => a.id === agentId) : undefined;
     if (!agent?.sellerId || !agentId) return false;
-    const { error, leadId } = await insertPublicLead({
-      sellerId: agent.sellerId,
-      clientId,
-      agentId,
-      name,
-      phone,
-      note,
-      source: 'chat_widget',
-      collectedData: collectedData ?? {},
-    });
-    if (error || !leadId) {
-      console.error('Lead insert failed:', error);
-      return false;
+    let leadId = prior?.dbLeadId ?? null;
+    if (!leadId) {
+      const res = await insertPublicLead({
+        sellerId: agent.sellerId,
+        clientId,
+        agentId,
+        name,
+        phone,
+        note,
+        source: 'chat_widget',
+        collectedData: collectedData ?? {},
+      });
+      if (res.error || !res.leadId) {
+        console.error('Lead insert failed:', res.error);
+        return false;
+      }
+      leadId = res.leadId;
+      savedWidgetLeadRef.current.set(key, { localId, dbLeadId: leadId, bookingDone: false });
+      setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === localId ? { ...l, id: leadId as string } : l)) }));
+      void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note, collectedData: collectedData ?? {} });
     }
-    setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === lead.id ? { ...l, id: leadId } : l)) }));
-    void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note, collectedData: collectedData ?? {} });
-    maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'chat_widget');
-    return true;
+    const booked = await maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'chat_widget');
+    if (booked) savedWidgetLeadRef.current.set(key, { localId, dbLeadId: leadId, bookingDone: true });
+    return booked;
   }
 
   // Demo-mode phone setup requests: structured records in local app
@@ -1221,7 +1252,7 @@ export default function App() {
   // the agent collected becomes a real booking row. Demo state always;
   // real mode also persists via the public insert (ownership checked
   // server-side) and mirrors into the dashboard-reported state.
-  function addBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {
+  async function addBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>): Promise<boolean> {
     // Structured datetime safety net: paths that already parsed pass
     // appointmentAt (null = tried, ambiguous — never re-read later,
     // "tomorrow" would shift). Only an untouched record is parsed now,
@@ -1244,8 +1275,9 @@ export default function App() {
     setState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
     if (isRealMode) {
       const agent = b.agentId ? effState.agents.find((a) => a.id === b.agentId) : undefined;
-      if (agent?.sellerId && b.agentId) {
-        insertPublicBooking({
+      if (!agent?.sellerId || !b.agentId) return false;
+      {
+        const { error, bookingId } = await insertPublicBooking({
           id: booking.id,
           sellerId: agent.sellerId,
           clientId: b.clientId,
@@ -1258,20 +1290,23 @@ export default function App() {
           appointmentAt: booking.appointmentAt,
           appointmentTimezone: booking.appointmentTimezone,
           source: b.source,
-        }).then(({ error, bookingId }) => {
-          if (error) {
-            console.error('Booking insert failed:', error);
-            return;
-          }
-          void fireWebhookEvent('booking_created', { bookingId: bookingId ?? booking.id, leadId: b.leadId ?? null, clientId: b.clientId, agentId: b.agentId, name: b.name, phone: b.phone, service: b.service, appointment: b.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
         });
+        if (error) {
+          // Honest failure: remove the optimistic local booking and
+          // tell the caller, so the visitor can retry instead of
+          // hearing "all done" for a booking that never saved.
+          console.error('Booking insert failed:', error);
+          setState((s) => ({ ...s, bookings: s.bookings.filter((x) => x.id !== booking.id) }));
+          return false;
+        }
+        void fireWebhookEvent('booking_created', { bookingId: bookingId ?? booking.id, leadId: b.leadId ?? null, clientId: b.clientId, agentId: b.agentId, name: b.name, phone: b.phone, service: b.service, appointment: b.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
       }
       setSellerState((prev) => (prev ? { ...prev, bookings: [...prev.bookings, booking] } : prev));
     }
-    return booking.id;
+    return true;
   }
 
-  function maybeBookFromCollected(
+  async function maybeBookFromCollected(
     clientId: string,
     agentId: string | undefined,
     leadId: string,
@@ -1279,16 +1314,20 @@ export default function App() {
     phone: string,
     collected: Record<string, string> | undefined,
     source: 'chat_widget' | 'test_call',
-  ) {
-    if (!agentId) return;
+  ): Promise<boolean> {
+    if (!agentId) return true;
     const agent = effState.agents.find((a) => a.id === agentId)
       ?? state.agents.find((a) => a.id === agentId);
     const booking = buildBookingFromCollected({
       leadId, clientId, agentId, name, phone, collected, source,
       timezone: agent?.timezone,
     });
-    if (!booking) return;
-    addBooking(booking);
+    if (!booking) {
+      // Appointment was given but rejected (e.g. in the past): honest
+      // failure, not a silent "booked". No appointment = lead only.
+      return !(collected?.appointment || collected?.reservation);
+    }
+    return addBooking(booking);
   }
 
   function setChats(clientId: string, msgs: ChatMessage[], agentId?: string) {
@@ -1459,6 +1498,9 @@ export default function App() {
 
   function callDone(clientId: string, agentId: string, result: CallDoneResult) {
     const collectedData = result.collected;
+    // Empty/details-free call: record the call, but never invent a
+    // lead named "Test Call Visitor" with phone "—".
+    const hasLeadDetails = Boolean(collectedData.name?.trim() && collectedData.phone?.trim());
     const name = collectedData.name || 'Test Call Visitor';
     const phone = collectedData.phone || '—';
     const summary = Object.entries(collectedData).map(([k, v]) => `${k}: ${v}`).join(' · ');
@@ -1488,10 +1530,10 @@ export default function App() {
       ...s,
       agents: s.agents.map((a) => (a.id === agentId ? { ...a, callsCount: a.callsCount + 1 } : a)),
       calls: [...s.calls, callRecord],
-      leads: [...s.leads, leadRecord],
+      leads: hasLeadDetails ? [...s.leads, leadRecord] : s.leads,
     }));
-    if (!isRealMode) {
-      maybeBookFromCollected(clientId, agentId, leadRecord.id, name, phone, collectedData, 'test_call');
+    if (!isRealMode && hasLeadDetails) {
+      void maybeBookFromCollected(clientId, agentId, leadRecord.id, name, phone, collectedData, 'test_call');
     }
     // Batch 3 fix: in real mode the dashboard reads sellerState (the
     // Supabase snapshot reported up by Dashboard), NOT App-level state.
@@ -1508,7 +1550,7 @@ export default function App() {
                 a.id === agentId ? { ...a, callsCount: a.callsCount + 1 } : a,
               ),
               calls: [...prev.calls, callRecord],
-              leads: [...prev.leads, leadRecord],
+              leads: hasLeadDetails ? [...prev.leads, leadRecord] : prev.leads,
             }
           : prev,
       );
@@ -1553,7 +1595,7 @@ export default function App() {
       }).catch((e) => {
         console.error('Call record save failed:', e);
       });
-      if (agent?.sellerId) {
+      if (agent?.sellerId && hasLeadDetails) {
         // Lead first, booking with the DB lead id (never the local id).
         insertPublicLead({
           sellerId: agent.sellerId,
@@ -1572,7 +1614,7 @@ export default function App() {
           setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) }));
           setSellerState((prev) => (prev ? { ...prev, leads: prev.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) } : prev));
           void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note: leadRecord.note, collectedData });
-          maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'test_call');
+          void maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'test_call');
         });
       }
     }
@@ -1693,6 +1735,10 @@ export default function App() {
   // The seller verifies a payment that arrived through a link: it becomes
   // a normal Paid payment record; the link stays 'paid' as its receipt.
   function verifyPaymentLink(link: PaymentLink) {
+    setState((s) => ({
+      ...s,
+      paymentLinks: s.paymentLinks.map((l) => (l.id === link.id ? { ...l, status: 'paid' as const, paidAt: new Date().toISOString().slice(0, 10) } : l)),
+    }));
     // Batch 9: linkId ties the record to this link — the Payments tab
     // hides Verify once a record with this linkId exists, so a link can
     // never be verified (and counted) twice.
@@ -1716,11 +1762,12 @@ export default function App() {
     }
     const link = effState.paymentLinks.find((l) => l.token === token);
     if (!link) return false;
-    if (link.status === 'paid') return true;
+    if (link.status === 'claimed' || link.status === 'paid') return true;
+    if (link.status !== 'active') return false;
     setState((s) => ({
       ...s,
       paymentLinks: s.paymentLinks.map((l) =>
-        l.token === token ? { ...l, status: 'paid', reference: reference || undefined, paidAt: new Date().toISOString().slice(0, 10) } : l,
+        l.token === token ? { ...l, status: 'claimed' as const, reference: reference || undefined } : l,
       ),
     }));
     addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Pending' });
@@ -1823,7 +1870,7 @@ export default function App() {
           onPassword={setPassword}
           onSubmit={handleSignUp}
         >
-          <button className="btn ghost" type="button" onClick={() => { setLoginMode('signin'); setAuthError(''); }}>Already have an account? Sign in</button>
+          <button className="btn ghost" type="button" onClick={() => { setLoginMode('signin'); setPassword(''); setAuthError(''); }}>Already have an account? Sign in</button>
           <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
         </AuthForm>
       );
@@ -1844,7 +1891,7 @@ export default function App() {
         onSubmit={handleSignIn}
       >
         <button className="btn ghost" type="button" disabled={authBusy} onClick={() => void handleForgotPassword()}>Forgot password?</button>
-        <button className="btn ghost" type="button" onClick={() => { setLoginMode('signup'); setAuthError(''); setAuthNotice(''); }}>New here? Create an account</button>
+        <button className="btn ghost" type="button" onClick={() => { setLoginMode('signup'); setPassword(''); setAuthError(''); setAuthNotice(''); }}>New here? Create an account</button>
         <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
       </AuthForm>
     );
@@ -2128,7 +2175,7 @@ export default function App() {
   }
 
   if (screen.kind === 'join') {
-    return <ClientSignup sellerId={screen.sellerId} demoBrand={state.brand} />;
+    return <ClientSignup key={screen.sellerId} sellerId={screen.sellerId} demoBrand={state.brand} />;
   }
 
   if (screen.kind === 'sellerLanding') {
@@ -2159,6 +2206,7 @@ export default function App() {
     }
     return (
       <TestLinkPage
+        key={screen.snapshot}
         agentId={snap.agent.id}
         agent={snap.agent}
         client={snap.client}
@@ -2186,6 +2234,7 @@ export default function App() {
     }
     return (
       <PayPage
+        key={screen.snapshot}
         token=""
         state={effState}
         demoSnapshot={snap}
@@ -2198,6 +2247,7 @@ export default function App() {
   if (screen.kind === 'pay') {
     return (
       <PayPage
+        key={screen.token}
         token={screen.token}
         state={effState}
         onConfirmPaid={confirmPaymentLinkPaid}
@@ -2211,6 +2261,7 @@ export default function App() {
     const client = agent ? state.clients.find((c) => c.id === agent.clientId) : undefined;
     return (
       <EmbedPage
+        key={screen.agentId}
         agentId={screen.agentId}
         demoAgent={agent}
         demoClient={client}
@@ -2228,6 +2279,7 @@ export default function App() {
     const client = agent ? state.clients.find((c) => c.id === agent.clientId) : undefined;
     return (
       <TestLinkPage
+        key={screen.agentId}
         agentId={screen.agentId}
         agent={agent}
         client={client}
@@ -2276,6 +2328,7 @@ export default function App() {
   if (screen.kind === 'marketing') {
     return (
       <Marketing
+        key={screen.slug}
         slug={screen.slug}
         settings={state.settings}
         onHome={goHome}
@@ -2356,6 +2409,7 @@ export default function App() {
     }
     return (
       <ClientPortal
+        key={screen.clientId}
         client={client}
         agent={agent}
         agents={state.agents.filter((a) => a.clientId === client.id)}
@@ -2392,6 +2446,7 @@ export default function App() {
     if (screen.kind === 'widget') {
       return (
         <WidgetDemo
+          key={agent.id}
           client={client}
           agent={agent}
           sources={effState.knowledgeSources}
@@ -2405,6 +2460,7 @@ export default function App() {
     }
     return (
       <TestCall
+        key={agent.id}
         client={client}
         agent={agent}
         sources={effState.knowledgeSources}

@@ -1,6 +1,7 @@
-// Phase 2 Gemini server-proxy tests (2026-12-12): proxy-first order and
-// contract, not_configured/404 fallback to the direct browser-key path,
-// the one-failure-per-session flag, and honest connection status (a
+// Gemini server-proxy tests: proxy-only order and contract (the
+// browser-key direct path was removed in the 2026-12-16 bugs audit —
+// proxy failure returns null for the keyword fallback upstream),
+// the failure cooldown, and honest connection status (a
 // configured-but-unverified proxy never reads as 'ready').
 // Run: node tests/phase2-proxy.test.mjs
 import assert from 'node:assert/strict';
@@ -39,9 +40,9 @@ const proxyCalls = () => calls.filter((c) => c.url.includes('/functions/v1/gemin
 const directCalls = () => calls.filter((c) => c.url.includes('generativelanguage.googleapis.com'));
 
 // ---- env control (readEnv falls back to process.env under node) ----
-const ENV_KEYS = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_GEMINI_API_KEY'];
+const ENV_KEYS = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
-function setEnv({ supabase = true, browserKey = true } = {}) {
+function setEnv({ supabase = true } = {}) {
   if (supabase) {
     process.env.VITE_SUPABASE_URL = 'https://example.supabase.co/';
     process.env.VITE_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -49,9 +50,7 @@ function setEnv({ supabase = true, browserKey = true } = {}) {
     delete process.env.VITE_SUPABASE_URL;
     delete process.env.VITE_SUPABASE_ANON_KEY;
   }
-  if (browserKey) process.env.VITE_GEMINI_API_KEY = 'AIza-test-browser-key';
-  else delete process.env.VITE_GEMINI_API_KEY;
-  resetGeminiProxySession();
+    resetGeminiProxySession();
   installFetch();
 }
 
@@ -80,15 +79,13 @@ await check('proxy first: contract URL, anon headers, body fields, answer used',
   assert.equal(getGeminiProxyStatus(), 'verified');
 });
 
-await check('not_configured (503) falls back to the direct browser-key path', async () => {
+await check('not_configured (503) returns null — no browser-key fallback exists', async () => {
   setEnv();
   proxyReply = { status: 503, body: { error: 'not_configured' } };
   const answer = await askGeminiDetailed('Haircut price?', 'Haircut $25', 'Glow Salon');
-  assert.equal(answer.text, 'Direct answer');
-  assert.equal(calls.length, 2);
-  assert.ok(calls[0].url.includes('/functions/v1/gemini-proxy'), 'proxy attempted first');
-  assert.ok(calls[1].url.includes('generativelanguage.googleapis.com'), 'direct fallback second');
-  assert.equal(directCalls()[0].headers['x-goog-api-key'], 'AIza-test-browser-key');
+  assert.equal(answer, null);
+  assert.equal(calls.length, 1, 'only the proxy was called');
+  assert.equal(directCalls().length, 0, 'browser never calls Gemini directly');
   assert.equal(getGeminiProxyStatus(), 'unavailable');
 });
 
@@ -99,11 +96,11 @@ await check('cooldown: 404 proxy failure is not retried immediately', async () =
   await askGeminiDetailed('Two?', 'k', 'Biz');
   await askSellerAssistant('Three?', { sellerName: 'S', brandName: 'B', agentCount: 1, clientCount: 0, leadCount: 0 });
   assert.equal(proxyCalls().length, 1, 'proxy tried exactly once this session');
-  assert.equal(directCalls().length, 3, 'every answer came from the fallback');
+  assert.equal(directCalls().length, 0, 'no direct browser-key calls');
 });
 
 await check('status honesty: configured-but-unverified proxy is not ready', async () => {
-  setEnv({ browserKey: false });
+  setEnv();
   assert.equal(isGeminiProxyConfigured(), true);
   assert.equal(getGeminiProxyStatus(), 'configured');
   assert.notEqual(geminiConnectionStatus(), 'ready');
@@ -119,7 +116,7 @@ await check('status honesty: configured-but-unverified proxy is not ready', asyn
 });
 
 await check('proxy-only build (no browser key): seller assistant answers via proxy', async () => {
-  setEnv({ browserKey: false });
+  setEnv();
   proxyReply = { status: 200, body: { text: 'Assistant via proxy', model: 'gemini-3.5-flash-lite' } };
   const answer = await askSellerAssistant(
     'How do I price this?',
@@ -132,29 +129,30 @@ await check('proxy-only build (no browser key): seller assistant answers via pro
   assert.ok(call.body.brainPrompt.includes('AW Tech Solutions'), 'system prompt travels as brainPrompt');
 });
 
-await check('proxy failure with no browser key returns null (keyword fallback upstream)', async () => {
-  setEnv({ browserKey: false });
+await check('proxy failure returns null (keyword fallback upstream)', async () => {
+  setEnv();
   proxyReply = 'throw';
   assert.equal(await askGeminiDetailed('Hi?', 'k', 'Biz'), null);
   assert.equal(getGeminiProxyStatus(), 'unavailable');
   assert.notEqual(geminiConnectionStatus(), 'ready');
 });
 
-await check('no Supabase env: proxy skipped, direct path unchanged', async () => {
+await check('no Supabase env: proxy skipped, honest null (no browser key)', async () => {
   setEnv({ supabase: false });
   assert.equal(isGeminiProxyConfigured(), false);
   assert.equal(getGeminiProxyStatus(), 'not-configured');
   const answer = await askGeminiDetailed('Hi?', 'k', 'Biz');
-  assert.equal(answer.text, 'Direct answer');
-  assert.equal(proxyCalls().length, 0);
-  assert.equal(geminiConnectionStatus(), 'ready', 'ready only after the real direct answer');
+  assert.equal(answer, null);
+  assert.equal(calls.length, 0, 'no network call without the proxy');
+  assert.equal(geminiConnectionStatus(), 'missing-key');
 });
 
-await check('empty proxy answer counts as failure and falls back', async () => {
+await check('empty proxy answer counts as failure and returns null', async () => {
   setEnv();
   proxyReply = { status: 200, body: { text: '   ', model: 'gemini-3.5-flash-lite' } };
   const answer = await askGeminiDetailed('Hi?', 'k', 'Biz');
-  assert.equal(answer.text, 'Direct answer');
+  assert.equal(answer, null);
+  assert.equal(directCalls().length, 0);
   assert.equal(getGeminiProxyStatus(), 'unavailable');
 });
 

@@ -703,7 +703,19 @@ function loadChatHistory(sellerId?: string): ChatRecord[] {
 
 export default function AIHome(p: AIHomeProps) {
   const [chats, setChats] = useState<ChatRecord[]>(() => loadChatHistory(p.sellerId));
+  // Which seller the in-memory chats belong to. When sellerId changes
+  // (demo -> signed-in, account switch) reload that seller's history
+  // instead of writing the previous seller's chats over theirs.
+  const chatsOwnerRef = useRef(p.sellerId);
   useEffect(() => {
+    if (chatsOwnerRef.current !== p.sellerId) {
+      chatsOwnerRef.current = p.sellerId;
+      const loaded = loadChatHistory(p.sellerId);
+      setChats(loaded);
+      const saved = loadAiHomeActiveChat(p.sellerId ?? 'demo');
+      setActiveId(saved && loaded.some((c) => c.id === saved) ? saved : null);
+      return;
+    }
     try {
       window.localStorage.setItem(chatHistoryKey(p.sellerId), JSON.stringify(chats.slice(0, 30)));
     } catch { /* storage full/blocked — history stays in memory */ }
@@ -816,7 +828,7 @@ export default function AIHome(p: AIHomeProps) {
     const reply: AskMessage = ai
       ? { role: 'agent', text: ai.text, source: 'ai' }
       : { role: 'agent', source: 'offline', text: offlineText };
-    setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...withUser, reply] } : c)));
+    setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...(c.messages ?? withUser), reply] } : c)));
     setAsking(false);
   }
 

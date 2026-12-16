@@ -1,0 +1,31 @@
+# Supabase Edge Functions JWT verification — pinned in the repo so a
+# CLI deploy can never silently flip a webhook to JWT-on (providers
+# would break) or an authenticated function to JWT-off.
+# Dashboard deploys: set the same values in each function's
+# Details -> Enforce JWT Verification toggle (see functions/README.md).
+
+[functions.gemini-proxy]
+verify_jwt = true
+
+[functions.create-checkout]
+verify_jwt = true
+
+[functions.webhook-deliver]
+verify_jwt = true
+
+[functions.seller-keys]
+verify_jwt = true
+
+[functions.domain-verify]
+verify_jwt = true
+
+# Providers send no Supabase JWT; each verifies its own signature
+# (Twilio HMAC-SHA1 / Meta X-Hub-Signature-256 / Stripe signature).
+[functions.telephony-webhook]
+verify_jwt = false
+
+[functions.whatsapp-webhook]
+verify_jwt = false
+
+[functions.stripe-webhook]
+verify_jwt = false

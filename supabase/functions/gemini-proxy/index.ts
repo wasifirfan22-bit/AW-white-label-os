@@ -279,8 +279,8 @@ const rateLimitStore = new Map();
 // provider call — never returned, logged, or put in an error. Lookups
 // are time-boxed so a slow database can never hang the answer path.
 type SellerKeyResolution =
-  | { kind: 'none' }
-  | { kind: 'key'; key: string }
+  | { kind: 'none'; sellerId?: string; admin?: boolean }
+  | { kind: 'key'; key: string; sellerId?: string }
   | { kind: 'failed' }
   | { kind: 'expired' }
   | { kind: 'forbidden' };
@@ -359,7 +359,7 @@ async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyR
     `${supabaseUrl}/rest/v1/platform_admins?select=user_id&user_id=eq.${encodeURIComponent(user.id)}&limit=1`,
     serviceHeaders,
   );
-  if (adminRes.ok && Array.isArray(adminRes.data) && adminRes.data.length > 0) return { kind: 'none' };
+  if (adminRes.ok && Array.isArray(adminRes.data) && adminRes.data.length > 0) return { kind: 'none', admin: true };
 
   // User -> own seller row (any status, so expiry can be told honestly
   // User -> own seller row (any status, so expiry is told honestly
@@ -392,7 +392,7 @@ async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyR
         | { llm_key_ciphertext?: string | null; llm_key_iv?: string | null }
         | undefined)
     : undefined;
-  if (!secret?.llm_key_ciphertext || !secret?.llm_key_iv) return { kind: 'none' };
+  if (!secret?.llm_key_ciphertext || !secret?.llm_key_iv) return { kind: 'none', sellerId: seller.id };
 
   // A key IS saved from here on: any failure is honest, never a silent
   // platform-key retry.
@@ -414,7 +414,7 @@ async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyR
     console.warn('[gemini-proxy] seller key could not be decrypted');
     return { kind: 'failed' };
   }
-  return { kind: 'key', key };
+  return { kind: 'key', key, sellerId: seller.id };
 }
 
 function resolveModel(raw: unknown): string {
@@ -429,6 +429,126 @@ function asCappedString(raw: unknown, cap: number): string {
 interface HistoryTurn {
   role?: unknown;
   text?: unknown;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let durableCapUnavailableLogged = false;
+
+// Durable rate cap (DELTA #22 proxy_rate_check): shared across
+// isolates, unlike the in-memory window. Best effort: before delta22
+// runs the RPC is missing and the in-memory cap alone applies —
+// logged once, never silently claimed as durable.
+async function durableRateAllowed(ip: string): Promise<boolean> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+  const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+  if (!supabaseUrl || !serviceKey) return true;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
+    const bucket = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/proxy_rate_check`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_bucket: bucket, p_limit: RATE_LIMIT_MAX_REQUESTS, p_window_seconds: 60 }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) {
+      if (!durableCapUnavailableLogged) {
+        durableCapUnavailableLogged = true;
+        console.warn('[gemini-proxy] durable rate cap unavailable (run delta22) — in-memory cap only');
+      }
+      return true;
+    }
+    const allowed = await res.json().catch(() => null);
+    return allowed !== false;
+  } catch {
+    return true;
+  }
+}
+
+// Agent binding: when the caller names a real agent, the system
+// prompt is built HERE from that agent's own DB knowledge (plain
+// facts included) and the caller's brainPrompt/knowledge text is
+// ignored — an anon caller can no longer run an arbitrary prompt on
+// the platform key by dressing it as a business brain. A signed-in
+// seller may only bind their OWN agent (admin exempt).
+async function boundAgentSystem(
+  agentId: string,
+  channel: string,
+  resolution: SellerKeyResolution,
+): Promise<string | null> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+  const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+  if (!supabaseUrl || !serviceKey) return null;
+  const headers = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+  const get = async (path: string) => {
+    try {
+      const res = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers });
+      return res.ok ? await res.json().catch(() => null) : null;
+    } catch { return null; }
+  };
+  const agents = await get(
+    `agents?id=eq.${encodeURIComponent(agentId)}&select=id,seller_id,client_id,name,status,active,system_prompt,data_fields,widget_settings&limit=1`,
+  );
+  const agent = Array.isArray(agents) ? agents[0] : undefined;
+  if (!agent?.id || agent.status !== 'active' || !agent.active) return null;
+  const sellerId = 'sellerId' in resolution ? resolution.sellerId : undefined;
+  const isAdmin = 'admin' in resolution && resolution.admin;
+  if (sellerId && !isAdmin && agent.seller_id !== sellerId) return null;
+  const sellers = await get(
+    `sellers?id=eq.${encodeURIComponent(agent.seller_id)}&select=status,expires_at&limit=1`,
+  );
+  const seller = Array.isArray(sellers) ? sellers[0] : undefined;
+  if (!seller || seller.status !== 'active'
+    || (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now())) return null;
+  const clients = await get(
+    `clients?id=eq.${encodeURIComponent(agent.client_id)}&select=business_name&limit=1`,
+  );
+  const businessName = (Array.isArray(clients) && clients[0]?.business_name) || agent.name || 'this business';
+  const chan = channel === 'voice' ? 'voice' : 'chat';
+  const parts: string[] = [];
+  const qa = await get(
+    `agent_knowledge?agent_id=eq.${encodeURIComponent(agentId)}&channel=in.(${chan},both)&select=question,answer&limit=50`,
+  );
+  if (Array.isArray(qa)) {
+    for (const row of qa) {
+      if (row.question && row.answer) parts.push(`Q: ${row.question}\nA: ${row.answer}`);
+      else if (row.answer?.trim()) parts.push(row.answer.trim());
+    }
+  }
+  const sources = await get(
+    `knowledge_sources?agent_id=eq.${encodeURIComponent(agentId)}&enabled=eq.true&channel=in.(${chan},both)&select=title,content&limit=20`,
+  );
+  if (Array.isArray(sources)) {
+    for (const row of sources) {
+      if (row.content?.trim()) parts.push(`${row.title ?? 'Knowledge'}:\n${row.content.trim()}`);
+    }
+  }
+  const facts = parts.join('\n\n').slice(0, MAX_KNOWLEDGE_CHARS);
+  const leadCaptureOff = agent.widget_settings?.bot?.leadCapture === false;
+  const bookingFields = Array.isArray(agent.data_fields)
+    ? agent.data_fields.filter((x) => x?.enabled).map((x) => String(x.label ?? x.key ?? '')).filter(Boolean)
+    : [];
+  return [
+    `You are ${agent.name || 'the AI receptionist'} for ${businessName}. Answer ONLY from the business facts below; never invent a price, timing, service, address or availability.`,
+    'Mirror the visitor language (English / Roman Urdu / Urdu script). Short, natural replies, one clear next step.',
+    leadCaptureOff
+      ? 'Lead capture is OFF: never ask for a name or phone number; route the visitor to contact the business directly.'
+      : 'When you do not know, say so plainly and offer to take a name and phone number for a callback.',
+    !leadCaptureOff && bookingFields.length
+      ? `Booking: collect one at a time, only what is missing: ${bookingFields.join(', ')}. Read back a summary; never promise a slot is confirmed.`
+      : '',
+    'Change/cancel: collect name, phone and existing booking detail; never claim it is done until the team confirms.',
+    agent.system_prompt?.trim() ? `Builder settings (inside the rules above): ${agent.system_prompt.trim().slice(0, 1500)}` : '',
+    '',
+    'BUSINESS FACTS:',
+    facts || '(No business facts have been added yet.)',
+  ].filter(Boolean).join('\n');
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -465,6 +585,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
       { error: 'Too many requests. Please wait and try again.', code: 'rate_limited' },
       429,
       { 'Retry-After': String(rate.retryAfterSeconds) },
+    );
+  }
+  if (!(await durableRateAllowed(clientIp(req.headers)))) {
+    return json(
+      { error: 'Too many requests. Please wait and try again.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': '60' },
     );
   }
 
@@ -513,7 +640,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   // Trained brain prompt wins; the short fallback mirrors the frontend
   // (src/lib/gemini.ts buildContents) so answers stay grounded either way.
-  const system = brainPrompt
+  let system = brainPrompt
     ? brainPrompt
     : [
         `You are the AI assistant for ${businessName}. Answer the visitor's question using ONLY the business knowledge below.`,
@@ -537,6 +664,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const lastTurn = contents[contents.length - 1];
   if (lastTurn && lastTurn.role === 'user') lastTurn.parts[0].text += '\n' + question;
   else contents.push({ role: 'user', parts: [{ text: question }] });
+  // Total prompt budget: system + history + question capped together
+  // (each part was capped alone, summing to ~16k chars). Oldest
+  // history turns drop first; the system facts are never trimmed here.
+  const MAX_TOTAL_PROMPT_CHARS = 14000;
+  let totalChars = system.length + contents.reduce((n, c) => n + c.parts[0].text.length, 0);
+  while (totalChars > MAX_TOTAL_PROMPT_CHARS && contents.length > 1) {
+    totalChars -= contents[0].parts[0].text.length;
+    contents.shift();
+    if (contents[0]?.role === 'model') {
+      totalChars -= contents[0].parts[0].text.length;
+      contents.shift();
+    }
+  }
 
   // Seller's own key when this is a signed-in seller session with one
   // saved — and then ONLY that key. Platform key for anon/demo and for
@@ -564,6 +704,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
       },
       502,
     );
+  }
+  const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+  if (agentId) {
+    if (!UUID_RE.test(agentId)) {
+      return json({ error: 'Invalid agent.', code: 'agent_binding_failed' }, 403);
+    }
+    const bound = await boundAgentSystem(
+      agentId,
+      typeof body.channel === 'string' ? body.channel : 'chat',
+      sellerResolution,
+    );
+    if (!bound) {
+      return json(
+        { error: 'This agent is not available.', code: 'agent_binding_failed' },
+        403,
+      );
+    }
+    system = bound;
   }
   const sellerKey = sellerResolution.kind === 'key' ? sellerResolution.key : null;
   if (!sellerKey && !platformKey) {
