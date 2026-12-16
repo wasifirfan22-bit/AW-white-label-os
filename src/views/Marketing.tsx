@@ -163,7 +163,6 @@ export default function Marketing(p: Props) {
           <section className="pricing-card marketing-card">
             <h2>Keep exploring</h2>
             <div className="row-actions">
-              <a className="pill-btn outline" href="#/demo">Live demo dashboard</a>
               <a className="pill-btn outline" href="#/playbook">Seller playbook</a>
               <a className="pill-btn outline" href="#/income-calculator">Income calculator</a>
               <a className="pill-btn outline" href="#/pricing">Pricing</a>

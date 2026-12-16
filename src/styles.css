@@ -2186,3 +2186,6 @@ input:focus, select:focus, textarea:focus {
   .call-orb::after, .call-screen .bubble { animation: none; }
   .call-orb { transition: none; }
 }
+
+.ava-hero-voice{display:flex;flex-direction:column;gap:8px;align-items:center;max-width:420px;margin-top:10px}
+.ava-hero-voice .bubble{max-width:100%;text-align:left}

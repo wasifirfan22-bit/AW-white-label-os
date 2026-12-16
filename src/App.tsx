@@ -2150,9 +2150,8 @@ export default function App() {
       return (
         <div className="card wide">
           <h2>Sample demo link not available</h2>
-          <p className="muted">This sample link is incomplete or was copied incorrectly. Open the live demo dashboard and copy a fresh test link.</p>
+          <p className="muted">This sample link is incomplete or was copied incorrectly. Ask the seller who sent it for a fresh test link.</p>
           <div className="cta-row">
-            <a className="btn primary" href="#/demo">Open live demo dashboard</a>
             <button className="btn" onClick={goHome}>Back to home</button>
           </div>
         </div>
@@ -2178,9 +2177,8 @@ export default function App() {
       return (
         <div className="card wide">
           <h2>Sample payment link not available</h2>
-          <p className="muted">This sample link is incomplete or was copied incorrectly. Open the live demo dashboard and create a fresh sample pay link.</p>
+          <p className="muted">This sample link is incomplete or was copied incorrectly. Ask the seller who sent it for a fresh sample pay link.</p>
           <div className="cta-row">
-            <a className="btn primary" href="#/demo">Open live demo dashboard</a>
             <button className="btn" onClick={goHome}>Back to home</button>
           </div>
         </div>

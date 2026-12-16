@@ -13,7 +13,7 @@ const landing = read('src/views/Landing.tsx');
 assert.match(app, /lower === '#\/demo'\) return \{ kind: 'demo' \}/);
 assert.match(app, /screen\.kind === 'demo'[\s\S]*?<DemoDashboard onGetStarted=\{goCheckout\}/);
 assert.ok(app.indexOf("screen.kind === 'demo'") < app.indexOf('Seller-only screens'), 'demo renders before auth gate');
-assert.match(landing, /href="#\/demo"[^>]*>View live demo dashboard/);
+assert.ok(!landing.includes('#/demo'), 'no public demo entry (Wasif 2026-12-16: seller direct buy)');
 
 // Banner + CTA + reset, honest Setup pending.
 assert.match(demo, /Live demo — sample data/);

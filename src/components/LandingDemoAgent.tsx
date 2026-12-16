@@ -11,6 +11,9 @@ interface Props {
   setOpen: (open: boolean) => void;
   inline?: boolean;
   landingPanel?: boolean;
+  // Hero voice mode: no side panel/chat box — Ava listens and answers
+  // right on the landing screen (compact transcript + reply only).
+  heroVoice?: boolean;
   soundOn?: boolean;
   onToggleSound?: () => void;
   onSpeakingChange?: (speaking: boolean) => void;
@@ -59,13 +62,13 @@ function platformKnowledge(settings: PlatformSettings): string {
   const regularFee = saneUsdFee(settings.yearlyFeePkr);
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
-    `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: first view a demo, then take a yearly platform account. You receive a branded dashboard, a landing page and a client portal. To arrange your demo, leave your name and number here or message us on WhatsApp.`,
+    `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: take a yearly platform account and start right away. You receive a branded dashboard, a landing page and a client portal. Tap Get Started to buy, or message us on WhatsApp with any question.`,
     `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is $${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee $${(regularFee ?? effectiveYearlyFee(settings)).toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${effectivePhonePriceUsd(settings)}/month and a domain at $${effectiveDomainPriceUsd(settings)}/month are billed separately. Real phone calls and custom-domain routing are Setup pending until their providers are connected.`,
     `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
     `Q: Whose API keys are used LLM voice cost charges? A: Platform AI is included in the yearly fee. A seller can optionally connect their own Gemini API key in Settings — it is stored encrypted on the server, never in the browser, and then usage is billed to the seller's own provider account.`,
     `Q: Which businesses niches industries services location is this for? A: Any business where calls and bookings drive revenue: salons, dental and healthcare clinics, restaurants, gyms, real estate, home services, e-commerce and professional services. Sellers can offer agents to businesses in any city or location.`,
-    `Q: How can I get a demo trial preview? A: To arrange a demo, leave your name and WhatsApp number here and our team will contact you to walk you through it. You can also open the live demo dashboard yourself, no signup needed. You can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
+    `Q: How can I get a demo trial preview? A: Sellers buy the yearly account and start directly — inside, you can build demo agents for your own clients and send them test links. Questions first? Message us on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
     `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls are Setup pending until telephony provider keys are connected — we do not make false live-call claims.`,
     `Q: Can a demo be created from my website URL website demo? A: Yes — in AI Home, when you create an agent, tap 'Read website' and enter the business website address; the builder reads the site and drafts the agent's knowledge from it — always review and correct the draft before publishing, because no website read is perfect. You can also try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
   ].join('\n');
@@ -194,6 +197,7 @@ export default function LandingDemoAgent({
   setOpen,
   inline = false,
   landingPanel = false,
+  heroVoice = false,
   soundOn = false,
   onToggleSound,
   onSpeakingChange,
@@ -727,6 +731,24 @@ export default function LandingDemoAgent({
     mode === 'platform'
       ? ['How do I become a seller?', 'What is the yearly fee?', 'What can the agent do?', 'I want a demo']
       : ['Show me prices', 'What are your hours?', 'I want to book'];
+
+  if (heroVoice) {
+    const lastAgent = [...messages].reverse().find((m) => m.role === 'agent');
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    return (
+      <div className="ava-hero-voice" aria-live="polite">
+        <div className="chips" role="group" aria-label="Ava listening language">
+          <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => { setRecLang('en-US'); try { window.localStorage.setItem('ava-rec-lang', 'en-US'); } catch { /* ignore */ } }}>English</button>
+          <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => { setRecLang('ur-PK'); try { window.localStorage.setItem('ava-rec-lang', 'ur-PK'); } catch { /* ignore */ } }}>اردو / Roman Urdu</button>
+        </div>
+        {listening && interim && <div className="bubble user">🎙 {interim}</div>}
+        {!listening && lastUser && <div className="bubble user">{lastUser.text}</div>}
+        {typing && <div className="bubble agent typing">Ava is thinking…</div>}
+        {!typing && lastAgent && (lastUser || listening) && <div className="bubble agent">{lastAgent.text}</div>}
+        {micError && <p className="voice-error" role="alert">{micError}</p>}
+      </div>
+    );
+  }
 
   if (!inline && !landingPanel && !open) {
     return (

@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 const landing = readFileSync(new URL('../src/views/Landing.tsx', import.meta.url), 'utf8');
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
-// Demo CTA exists on landing hero
-ok(landing.includes('View live demo dashboard'), 'demo CTA present');
+// No public demo CTA (Wasif 2026-12-16: seller direct buy)
+ok(!landing.includes('View live demo dashboard'), 'demo CTA removed');
 ok(landing.includes('Talk to Ava'), 'talk CTA present');
 // Mobile block is last word on hero layout
 const block = css.slice(css.indexOf('Mobile landing hero CTA fix'));

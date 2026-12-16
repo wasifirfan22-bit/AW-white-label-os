@@ -74,8 +74,6 @@ function AgentHeadVisual() {
 }
 
 export default function Landing({ onSellerLogin, settings, onPlatformLead, onGetStarted, onPricing, signedIn = false, onDashboard }: Props) {
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [autoTalk, setAutoTalk] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   // Hero orb mic toggle: tapping Ava's image toggles the mic directly —
@@ -228,26 +226,9 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
   }, [stopPad]);
 
-  useEffect(() => {
-    if (!panelOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setPanelOpen(false);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [panelOpen]);
-
-  // Orb / greeting / "Start talking": open already in voice mode — Ava
-  // greets by voice, then the mic opens so the visitor can talk.
-  const openPanelTalk = useCallback(() => {
-    setAutoTalk(true);
-    setPanelOpen(true);
-  }, []);
+  // Talk to Ava / orb: mic toggles right here on the hero — no side
+  // panel, no chat box. Ava listens and answers on this screen.
+  const talkToAva = useCallback(() => setOrbTalkRequest((r) => r + 1), []);
 
   return (
     <div className="landing-cine">
@@ -259,7 +240,6 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           </div>
           <nav className="cine-top-actions" aria-label="Main" style={{ flexWrap: 'wrap' }}>
             <a className="cine-signin" href="#/platform-overview">Platform</a>
-            <a className="cine-signin" href="#/demo">Live demo</a>
             <a className="cine-signin" href="#/pricing">Pricing</a>
             <a className="cine-signin" href="#/playbook">Playbook</a>
             <a className="cine-signin" href="#/faq">FAQ</a>
@@ -313,13 +293,25 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               <span className="cine-agent-name">Ava</span>
               <span className="cine-agent-role">AI assistant</span>
               <span className="cine-greet-2">Hi, I&rsquo;m Ava, the demo assistant. Talk to me — I&rsquo;ll show you how it works.</span>
-              <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
-              <a className="cine-talk-btn cine-demo-link" href="#/demo">View live demo dashboard</a>
+              <button type="button" className="cine-talk-btn" onClick={talkToAva} aria-pressed={orbListening}>{orbListening ? 'Listening… tap to stop' : 'Talk to Ava'}</button>
               <span className="cine-orb-state" role="status" aria-live="polite">
                 {orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
               </span>
             </div>
             {orbError && <p className="voice-error" role="alert">{orbError}</p>}
+            <LandingDemoAgent
+              settings={settings}
+              onPlatformLead={onPlatformLead}
+              open={false}
+              setOpen={() => undefined}
+              heroVoice
+              soundOn={soundOn}
+              onToggleSound={toggleSound}
+              onSpeakingChange={duckPad}
+              talkToggleRequest={orbTalkRequest}
+              onListeningChange={setOrbListening}
+              onMicError={setOrbError}
+            />
           </div>
         </div>
       </section>
@@ -367,32 +359,6 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
         <SiteFooter onSignIn={onSellerLogin} supportEmail={settings.supportEmail?.trim() || null} />
       </div>
 
-      <div className={`cine-panel-layer${panelOpen ? ' is-open' : ''}`} aria-hidden={!panelOpen}>
-        <button
-          type="button"
-          className="cine-panel-scrim"
-          aria-label="Close demo chat"
-          tabIndex={panelOpen ? 0 : -1}
-          onClick={() => setPanelOpen(false)}
-        />
-        <div className="cine-panel">
-          <LandingDemoAgent
-            settings={settings}
-            onPlatformLead={onPlatformLead}
-            open={panelOpen}
-            setOpen={setPanelOpen}
-            landingPanel
-            soundOn={soundOn}
-            onToggleSound={toggleSound}
-            onSpeakingChange={duckPad}
-            autoTalk={autoTalk}
-            onAutoTalkDone={() => setAutoTalk(false)}
-            talkToggleRequest={orbTalkRequest}
-            onListeningChange={setOrbListening}
-            onMicError={setOrbError}
-          />
-        </div>
-      </div>
     </div>
   );
 }

@@ -58,7 +58,7 @@ assert.ok(index.includes('og:title') && index.includes('twitter:card'));
 assert.ok(index.includes('<title>AW White Label Hub'));
 
 // --- landing nav/sections/community/Setup pending/SEO ---
-for (const href of ['#/platform-overview', '#/demo', '#/pricing', '#/playbook', '#/faq', '#/community']) {
+for (const href of ['#/platform-overview', '#/pricing', '#/playbook', '#/faq', '#/community']) {
   assert.ok(landing.includes(href), `landing nav ${href}`);
 }
 // Wasif 2026-12-16: front page simplified — hero + 3 cards only, FAQ on its own page.

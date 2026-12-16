@@ -60,7 +60,6 @@ export function SiteHeader({ onHome, onSignIn, onGetStarted, signedIn, onDashboa
         <a className="site-nav-link" href="#/platform-overview">Platform</a>
         <a className="site-nav-link" href="#/ai-call-agents">Call agents</a>
         <a className="site-nav-link" href="#/website-chatbots">Chatbots</a>
-        <a className="site-nav-link" href="#/demo">Live demo</a>
         <a className="site-nav-link" href="#/pricing">Pricing</a>
         <a className="site-nav-link" href="#/playbook">Playbook</a>
         <a className="site-nav-link" href="#/faq">FAQ</a>

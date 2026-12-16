@@ -207,9 +207,9 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
   },
   'learn-more': {
     slug: 'learn-more', eyebrow: 'Learn more', title: 'See it working before you decide.',
-    intro: 'Three honest ways to judge the platform — none of them needs a signup.',
+    intro: 'Honest ways to judge the platform before you buy.',
     sections: [
-      { heading: 'Try the live demo dashboard', body: 'Open the demo dashboard from the home page: sample clients, agents and wallet, fully clickable. Changes stay in your browser.' },
+      { heading: 'Buy and start selling', body: 'Take the yearly seller account and your branded dashboard is ready the same day. Inside, you build demo agents for your own clients and send them test links.' },
       { heading: 'Talk to Ava', body: 'Ava is our demo assistant on the home page. She explains the seller offer and demos a salon, clinic, restaurant or gym agent. She is a demo — answers are grounded in the platform details we gave her.' },
       { heading: 'Read the plain answers', body: 'The FAQ and pricing page state the yearly fee, the optional extras, and exactly what is still Setup pending.' },
     ],
