@@ -5,7 +5,7 @@
 import type { Agent, DataField, KnowledgeSource } from './types';
 import type { ChatTurn } from './gemini';
 import {
-  buildBrainPrompt, classifyIntent, directContactHint, escalationReply,
+  buildBrainPrompt, changeReply, classifyIntent, detectLanguageStyle, directContactHint, escalationReply,
   hasWordPhrase, isInstructionLikeLine, looksLikePromptLeak, unknownReply,
   type BrainChannel, type BrainIntent,
 } from './brain.ts';
@@ -238,8 +238,9 @@ export function answerQuestion(
 
   // Escalation first, then booking — the money action for these businesses.
   if (classifyIntent(question) === 'escalation') {
-    return escalationReply(businessName, opts.transferPhone, leadCapture);
+    return escalationReply(businessName, opts.transferPhone, leadCapture, detectLanguageStyle(question));
   }
+  if (classifyIntent(question) === 'change') return changeReply(businessName, detectLanguageStyle(question), leadCapture);
   if (isBookingIntent(question)) {
     if (!leadCapture) {
       // Lead capture OFF: never ask for name/phone, never promise the
@@ -272,7 +273,7 @@ export function answerQuestion(
   const qSize = Math.max(1, qTokens.size);
   if (best && (bestScore >= 2 || bestScore / qSize >= 0.6)) return best.answer;
 
-  return unknownReply(businessName, { transferPhone: opts.transferPhone, leadCapture });
+  return unknownReply(businessName, { transferPhone: opts.transferPhone, leadCapture, lang: detectLanguageStyle(question) });
 }
 
 // ---- LLM key precedence + agent prompt (Batch 9, LLM A–Z gaps 4, 5) ----
@@ -358,7 +359,7 @@ export async function answerQuestionDetailed(
   // the LLM is not needed to apologise and route to a person.
   if (intent === 'escalation') {
     return {
-      text: escalationReply(businessName, agent?.transferPhone, leadCapture),
+      text: escalationReply(businessName, agent?.transferPhone, leadCapture, detectLanguageStyle(question)),
       source: 'keyword',
       intent,
       needsLead: leadCapture,
@@ -411,8 +412,8 @@ export async function answerQuestionDetailed(
     leadCapture,
     transferPhone: agent?.transferPhone,
   });
-  const unknown = unknownReply(businessName, { transferPhone: agent?.transferPhone, leadCapture });
-  return { text, source: 'keyword', intent, needsLead: leadCapture && text === unknown };
+  const unknown = unknownReply(businessName, { transferPhone: agent?.transferPhone, leadCapture, lang: detectLanguageStyle(question) });
+  return { text, source: 'keyword', intent, needsLead: leadCapture && (text === unknown || intent === 'change') };
 }
 
 export async function answerQuestionAsync(

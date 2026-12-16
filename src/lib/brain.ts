@@ -14,6 +14,7 @@
 export type BrainChannel = 'voice' | 'chat';
 export type BrainIntent =
   | 'booking'
+  | 'change'
   | 'escalation'
   | 'price'
   | 'timing'
@@ -26,20 +27,21 @@ const ESCALATION_WORDS = [
   'owner', 'complaint', 'complain', 'refund', 'angry', 'upset', 'terrible',
   'worst', 'not happy', 'unhappy', 'cancel my', 'sue', 'lawyer',
   // Roman Urdu aliases (matching only; UI text stays English)
-  'insaan se baat', 'manager se baat', 'shikayat',
+  'insaan se baat', 'manager se baat', 'shikayat', 'ganda experience', 'bura experience', 'naraz', 'شکایت', 'مینیجر', 'انسان سے بات', 'ناراض',
 ];
 
 const BOOKING_WORDS = [
   'book', 'booking', 'bookings', 'appointment', 'appointments', 'reserve',
   'reservation', 'reservations', 'slot', 'slots', 'order', 'orders',
   'schedule a', 'book a', 'book an', 'table for', 'place an order',
-  'order karna', 'book karna', 'appointment chahiye',
+  'order karna', 'book karna', 'appointment chahiye', 'بکنگ', 'اپائنٹمنٹ', 'میز بک',
 ];
 
-const PRICE_WORDS = ['price', 'prices', 'cost', 'costs', 'charge', 'charges', 'fee', 'fees', 'rate', 'rates', 'how much', 'kitna', 'kitne'];
-const TIMING_WORDS = ['timing', 'timings', 'hours', 'open', 'close', 'closes', 'when do you', 'kab khulta', 'kab band'];
-const LOCATION_WORDS = ['where', 'address', 'located', 'location', 'directions', 'kahan'];
-const CONTACT_WORDS = ['phone', 'number', 'whatsapp', 'contact', 'call you', 'email'];
+const CHANGE_WORDS = ['reschedule','change my booking','change the time','move my appointment','cancel my booking','cancel the booking','cancel appointment','cancel my order','cancel my appointment','booking cancel','time change','date change','booking change','cancel karna','cancel kar dein','time badal','waqt badal','منسوخ','تبدیل'];
+const PRICE_WORDS = ['price', 'prices', 'cost', 'costs', 'charge', 'charges', 'fee', 'fees', 'rate', 'rates', 'how much', 'kitna', 'kitne', 'kitni', 'قیمت', 'کتنا', 'کتنے'];
+const TIMING_WORDS = ['timing', 'timings', 'hours', 'open', 'close', 'closes', 'when do you', 'kab khulta', 'kab band', 'اوقات', 'کب کھلتا', 'کب بند'];
+const LOCATION_WORDS = ['where', 'address', 'located', 'location', 'directions', 'kahan', 'کہاں', 'پتہ'];
+const CONTACT_WORDS = ['phone', 'number', 'whatsapp', 'contact', 'call you', 'email', 'فون نمبر', 'رابطہ'];
 
 /**
  * Whole-word / whole-phrase match (never a raw substring): "book" must not
@@ -64,6 +66,7 @@ function hasAnyWordPhrase(text: string, phrases: string[]): boolean {
 /** What is the visitor trying to do? Escalation always wins. */
 export function classifyIntent(text: string): BrainIntent {
   const q = text || '';
+  if (hasAnyWordPhrase(q, CHANGE_WORDS)) return 'change';
   if (hasAnyWordPhrase(q, ESCALATION_WORDS)) return 'escalation';
   if (hasAnyWordPhrase(q, BOOKING_WORDS)) return 'booking';
   if (hasAnyWordPhrase(q, PRICE_WORDS)) return 'price';
@@ -202,6 +205,12 @@ export function buildBrainPrompt(opts: BrainPromptOptions): string {
     '- If they interrupt, change their mind, correct a detail, or ask a side question mid-booking, handle that first, confirm the change, then gently return to the one detail still missing.',
     '- If their request is vague ("sometime tomorrow", "the usual"), ask one short clarifying question with an easy choice instead of guessing.',
     '- Vary your wording like a person. Short fillers are fine on a call ("sure", "perfect", "got it") — but never invent a fact to sound fluent.',
+    '- If they ask two or three things in one message, answer each part briefly in the same order — never answer only the last part.',
+    '- If they ask something unrelated to this business, politely say that is outside what you can help with here and steer back to services, prices, timings or booking. Do not answer general-knowledge, homework or personal questions.',
+    '- Change or cancel requests: acknowledge, collect name, phone and the existing booking detail, and say the team will confirm the change. Never claim a booking was changed or cancelled until the team confirms.',
+    '- Complaints: name their specific problem back in one sentence so they feel heard, apologise once, do not defend or blame, then offer the human route.',
+    '- Health or safety urgency (severe pain, bleeding, allergic reaction, emergency): do not diagnose or reassure from facts; urge urgent professional/emergency help and offer the human route immediately.',
+    '- Allergies, ingredients, medical suitability or guarantees: only state what the facts explicitly say; otherwise say you cannot confirm and route to the team.',
     '- End most replies with exactly one helpful question or next step, not a lecture.',
     '',
     leadCapture
@@ -228,7 +237,9 @@ export function buildBrainPrompt(opts: BrainPromptOptions): string {
 }
 
 /** Deterministic escalation reply — no LLM needed, never argues. */
-export function escalationReply(businessName: string, transferPhone?: string, leadCapture = true): string {
+export function escalationReply(businessName: string, transferPhone?: string, leadCapture = true, lang: LanguageStyle = 'english'): string {
+  if (lang === 'roman-urdu') return leadCapture ? `Maafi chahta hoon, ye theek nahi hua.${transferPhone ? ` Aap ${businessName} ki team se ${transferPhone} par baat kar sakte hain, ya` : ' Aap'} apna naam aur phone number de dein, team khud call karke masla hal karegi.` : `Maafi chahta hoon. ${businessName} se seedha rabta kar lein${transferPhone ? ` ${transferPhone} par` : ''}.`;
+  if (lang === 'urdu-script') return leadCapture ? `معذرت، یہ درست نہیں ہوا۔ اپنا نام اور فون نمبر دے دیں، ${businessName} کی ٹیم خود کال کر کے مسئلہ حل کرے گی۔` : `معذرت۔ براہ کرم ${businessName} سے براہ راست رابطہ کریں۔`;
   if (!leadCapture) {
     return `I am sorry about that. ${directContactHint(businessName, transferPhone)}`;
   }
@@ -240,12 +251,22 @@ export function escalationReply(businessName: string, transferPhone?: string, le
 /** Honest unknown reply — the agent never bluffs. */
 export function unknownReply(
   businessName: string,
-  opts: { transferPhone?: string; leadCapture?: boolean } = {},
+  opts: { transferPhone?: string; leadCapture?: boolean; lang?: LanguageStyle } = {},
 ): string {
+  if (opts.lang === 'roman-urdu') return opts.leadCapture === false ? `Is ki maloomat mere paas abhi nahi hai, andaza nahi lagaunga. ${businessName} se seedha rabta kar lein${opts.transferPhone ? ` ${opts.transferPhone} par` : ''}.` : `Is ki maloomat mere paas abhi nahi hai, andaza nahi lagaunga. Apna naam aur phone number de dein, ${businessName} ki team sahi jawab ke saath rabta karegi.`;
+  if (opts.lang === 'urdu-script') return opts.leadCapture === false ? `اس کی معلومات میرے پاس ابھی نہیں ہے، اندازہ نہیں لگاؤں گا۔ براہ کرم ${businessName} سے براہ راست رابطہ کریں۔` : `اس کی معلومات میرے پاس ابھی نہیں ہے، اندازہ نہیں لگاؤں گا۔ اپنا نام اور فون نمبر دے دیں، ${businessName} کی ٹیم درست جواب کے ساتھ رابطہ کرے گی۔`;
   if (opts.leadCapture === false) {
     return `I don't have that information yet, and I don't want to guess. ${directContactHint(businessName, opts.transferPhone)}`;
   }
   return `I don't have that information yet, and I don't want to guess. Leave your name and phone number and the team at ${businessName} will get back to you with the correct answer.`;
+}
+
+/** Change/cancel: never claim it is done; team confirms. */
+export function changeReply(businessName: string, lang: LanguageStyle = 'english', leadCapture = true): string {
+  if (!leadCapture) return lang === 'roman-urdu' ? `Zaroor, lekin booking change yahan confirm nahi kar sakta. ${businessName} se seedha rabta kar lein.` : `Of course — I cannot confirm a booking change here. Please contact ${businessName} directly.`;
+  if (lang === 'roman-urdu') return `Zaroor, change note kar deta hoon. Apna naam, phone number aur purani booking ka din/time bata dein — team confirm karke bata degi, main abhi se confirm nahi keh sakta.`;
+  if (lang === 'urdu-script') return `ضرور، تبدیلی نوٹ کر دیتا ہوں۔ اپنا نام، فون نمبر اور پرانی بکنگ کا دن/وقت بتا دیں — ٹیم تصدیق کر کے بتائے گی۔`;
+  return `Of course, I can note that change for ${businessName}. Please share your name, phone number and the existing booking day/time — the team will confirm it, so I will not claim it is changed yet.`;
 }
 
 /** One-line booking summary the agent reads back before finishing. */
@@ -322,7 +343,7 @@ export type LanguageStyle = 'urdu-script' | 'roman-urdu' | 'english';
 const ROMAN_URDU_WORDS = [
   'mera', 'meri', 'mujhe', 'chahiye', 'kal', 'aaj', 'baje', 'theek', 'karna',
   'kar dein', 'kar den', 'batao', 'bataein', 'kya', 'hai', 'hain', 'aap',
-  'naam', 'number hai', 'shukriya', 'zaroor', 'bilkul', 'acha', 'accha',
+  'naam', 'number hai', 'kitna', 'kitne', 'bata dein', 'kar dein', 'chahiye hai', 'shukriya', 'zaroor', 'bilkul', 'acha', 'accha',
 ];
 
 /** Which language is the visitor speaking? Mirror it back. */
@@ -330,7 +351,7 @@ export function detectLanguageStyle(text: string): LanguageStyle {
   const t = text || '';
   if (/[\u0600-\u06FF]/.test(t)) return 'urdu-script';
   const hits = ROMAN_URDU_WORDS.filter((w) => hasWordPhrase(t, w)).length;
-  return hits >= 2 ? 'roman-urdu' : 'english';
+  return hits >= 2 || /\b(batao|bataein|chahiye|shukriya)\b/i.test(t) ? 'roman-urdu' : 'english';
 }
 
 /**
@@ -358,7 +379,9 @@ export function extractGivenDetails(text: string): Record<string, string> {
   if (phone && phone[1].replace(/\D/g, '').length >= 7) out.phone = phone[1].trim();
   const time = t.match(/\b(today|tomorrow|tonight|kal|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b[^.,;]*/i)
     || t.match(/\b\d{1,2}(:\d{2})?\s*(am|pm|baje)\b/i);
-  if (time) out.appointment = time[0].trim();
+  if (time) out.appointment = time[0].trim().replace(/\s+(and|aur)\s+(my|mera)?\s*(phone|number).*$/i, '').replace(/\s+\+?\d[\d\s-]{6,}\d.*$/, '').trim();
+  const party = t.match(/\b(?:table for|party of|for)\s+(\d{1,2})\s*(?:guests|people|persons|log)?\b/i) || t.match(/\b(\d{1,2})\s*(?:guests|people|persons|log|banday)\b/i);
+  if (party) out.partySize = party[1];
   const email = t.match(/[^\s@]+@[^\s@]+\.[^\s@]+/);
   if (email) out.email = email[0];
   return out;
@@ -396,7 +419,8 @@ export function conversationalFieldPrompt(
     order: 'Kya order karna hai?',
     notes: 'Koi khaas baat note karni hai?',
   };
-  const table = lang === 'roman-urdu' ? ur : en;
+  const urScript: Record<string,string> = { name:'آپ کا نام بتا دیں؟', phone:'تصدیق کے لیے بہترین فون نمبر کیا ہے؟', appointment:'کون سا دن اور وقت ٹھیک رہے گا؟', reservation:'کون سا دن اور وقت چاہیے؟', service:'کون سی سروس بک کرنی ہے؟', partySize:'کتنے مہمان ہوں گے؟' };
+  const table = lang === 'urdu-script' ? urScript : lang === 'roman-urdu' ? ur : en;
   const q = table[field.key] || (lang === 'roman-urdu' ? `${field.label} bata dein?` : `Could you share your ${field.label.toLowerCase()}?`);
   return ack ? `${ack} ${q}` : q;
 }
@@ -405,5 +429,5 @@ export function conversationalFieldPrompt(
 export function ackFor(value: string, lang: LanguageStyle = 'english'): string {
   const v = (value || '').trim();
   if (!v) return '';
-  return lang === 'roman-urdu' ? `Theek hai, ${v} note kar liya.` : `Perfect, noted ${v}.`;
+  return lang === 'urdu-script' ? `ٹھیک ہے، ${v} نوٹ کر لیا۔` : lang === 'roman-urdu' ? `Theek hai, ${v} note kar liya.` : `Perfect, noted ${v}.`;
 }
