@@ -2189,3 +2189,6 @@ input:focus, select:focus, textarea:focus {
 
 .ava-hero-voice{display:flex;flex-direction:column;gap:8px;align-items:center;max-width:420px;margin-top:10px}
 .ava-hero-voice .bubble{max-width:100%;text-align:left}
+.ava-hero-voice .bubble.agent{background:#fff;color:#111;border-color:rgba(17,17,17,.14)}
+.ava-hero-voice .bubble.agent.typing{color:#444}
+.ava-hero-voice .bubble.user{background:#111;color:#fff}
