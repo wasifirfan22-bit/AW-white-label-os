@@ -50,7 +50,16 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
   // Usage (Step 4): real minutes from saved call rows only — never
   // estimated. In real mode the rows arrive via the `calls` prop; in demo
   // mode they live in state.calls.
-  const usageCallRows = calls ?? localCalls;
+  // One source for Usage AND the Calls list: real rows via the prop,
+  // demo/local sample records from state. The list used to read only
+  // the prop, so demo portals showed counts + minutes but
+  // "No calls yet" (retest 2026-12-16).
+  const usageCallRows: PortalCall[] = calls && calls.length > 0
+    ? calls
+    : localCalls.map((c) => ({
+        id: c.id, caller: c.caller, summary: c.summary, at: c.at,
+        durationSec: c.durationSec, recordingUrl: c.recordingUrl ?? null,
+      }));
   const usageCallSec = usageCallRows.reduce((n, c) => n + Math.max(0, c.durationSec || 0), 0);
   const usageCalls = Math.max(totalCalls, usageCallRows.length);
   const usageChats = Math.max(totalChats, chatCount);
@@ -124,9 +133,9 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
 
       <div className="card wide">
         <h2>Calls</h2>
-        {calls && calls.length > 0 ? (
+        {usageCallRows.length > 0 ? (
           <ul className="list">
-            {calls.map((c) => (
+            {usageCallRows.map((c) => (
               <li key={c.id}>
                 <strong>{c.caller}</strong> · {c.at}
                 {c.summary && <div className="muted">{c.summary}</div>}

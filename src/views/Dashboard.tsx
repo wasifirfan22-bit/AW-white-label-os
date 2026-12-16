@@ -793,7 +793,7 @@ export default function Dashboard(p: Props) {
   // usage without hunting for the overview tab.
   const usageSummary = (() => {
     const u = computeUsage(eff.state);
-    return `${u.totalCalls} calls · ${formatMinutes(u.totalCallSec)} · ${u.totalChats} chats · ${u.totalLeads} leads across ${eff.state.clients.length} client${eff.state.clients.length === 1 ? '' : 's'}`;
+    return `${u.totalCalls} calls · ${formatMinutes(u.totalCallMin * 60)} · ${u.totalChats} chats · ${u.totalLeads} leads across ${eff.state.clients.length} client${eff.state.clients.length === 1 ? '' : 's'}`;
   })();
   const dialerClient = dialerClientId ? eff.state.clients.find((c) => c.id === dialerClientId) : undefined;
   // Seller display name: real mode gets it from the signed-in seller row
@@ -1080,7 +1080,7 @@ export default function Dashboard(p: Props) {
                           const u = computeUsage(eff.state);
                           return (
                             <>
-                              <p className="big-num">{formatMinutes(u.totalCallSec)}</p>
+                              <p className="big-num">{formatMinutes(u.totalCallMin * 60)}</p>
                               <p className="muted">
                                 {u.totalCalls} calls · {u.totalChats} chats · {u.totalLeads} leads across {eff.state.clients.length} client{eff.state.clients.length === 1 ? '' : 's'}.
                                 Real records only.

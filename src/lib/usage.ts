@@ -58,7 +58,11 @@ export function computeUsage(state: AppState): UsageSummary {
   const totalCallSec = perClient.reduce((n, x) => n + x.callSec, 0);
   return {
     totalCallSec,
-    totalCallMin: Math.ceil(totalCallSec / 60),
+    // Total minutes = sum of the per-client whole minutes shown on
+    // screen. Ceiling the aggregate seconds instead read 6 min total
+    // while the per-client rows added to 8 (retest 2026-12-16) — the
+    // total and its rows must tell one story.
+    totalCallMin: perClient.reduce((n, x) => n + x.callMin, 0),
     totalCalls: perClient.reduce((n, x) => n + x.calls, 0),
     totalChats: perClient.reduce((n, x) => n + x.chats, 0),
     totalLeads: perClient.reduce((n, x) => n + x.leads, 0),

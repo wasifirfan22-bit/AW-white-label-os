@@ -520,14 +520,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const callProvider = async (
     apiKey: string,
+    callModel: string = model,
   ): Promise<
-    { text: string } | { status: number; providerMessage?: string } | { unreachable: true }
+    { text: string; model: string } | { status: number; providerMessage?: string } | { unreachable: true }
   > => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${callModel}:generateContent`,
         {
           method: 'POST',
           headers: {
@@ -575,7 +576,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         .map((part) => part.text ?? '')
         .join('')
         .trim();
-      return { text };
+      return { text, model: callModel };
     } catch {
       return { unreachable: true };
     } finally {
@@ -583,7 +584,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   };
 
-  const result = await callProvider(sellerKey ?? platformKey);
+  // Model fallback: a retired model (404), a per-model quota wall
+  // (429) or an empty answer on the requested model must not read as
+  // "AI not connected" while another allowed model answers fine
+  // (retest 2026-12-16: AI Home offline twice, no busy message — a
+  // provider 429 was flattened into a generic 502). Try each allowed
+  // model once, requested model first; only a failure on every model
+  // is reported, with the last provider status preserved.
+  const modelOrder = [model, ...ALLOWED_MODELS.filter((m) => m !== model)];
+  let result: Awaited<ReturnType<typeof callProvider>> = { unreachable: true };
+  for (const candidate of modelOrder) {
+    result = await callProvider(sellerKey ?? platformKey, candidate);
+    if ('text' in result && result.text) break;
+    const retryable = 'unreachable' in result
+      || ('status' in result && (result.status === 404 || result.status === 429 || result.status >= 500))
+      || ('text' in result && !result.text);
+    if (!retryable) break;
+  }
   if (sellerKey && ('status' in result || 'unreachable' in result)) {
     // The seller's own key was rejected/unreachable (bad or revoked key,
     // quota). Honest error — never a silent platform-key retry.
@@ -611,6 +628,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
       result.status,
       result.providerMessage ?? '',
     );
+    if (result.status === 429) {
+      return json(
+        { error: 'The AI is busy right now (provider rate limit). Please try again in a moment.', code: 'provider_rate_limited', status: 429 },
+        429,
+        { 'Retry-After': '30' },
+      );
+    }
     return json(
       { error: 'The AI provider request failed. Please try again.', code: 'provider_error', status: result.status },
       502,
@@ -623,5 +647,5 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (!result.text) {
     return json({ error: 'The AI provider returned an empty answer.', code: 'empty_answer' }, 502);
   }
-  return json({ text: result.text, model, source: 'server' });
+  return json({ text: result.text, model: result.model, source: 'server' });
 });

@@ -255,10 +255,15 @@ async function tryGeminiProxy(
       const retryAfter = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
       let reason = '';
       let code = '';
+      let providerStatus = 0;
       try {
-        const errBody = (await res.json()) as { error?: string; code?: string };
+        const errBody = (await res.json()) as { error?: string; code?: string; status?: number };
         code = String(errBody.code ?? '');
         reason = String(errBody.error ?? errBody.code ?? '');
+        // Older deployed proxy flattened a provider 429 into a 502
+        // with the real status in the body — surface it so the UI can
+        // say "AI busy" instead of a generic offline (2026-12-16).
+        providerStatus = typeof errBody.status === 'number' ? errBody.status : 0;
       } catch { /* non-JSON error body — status alone is enough */ }
       // One short retry for transient failures: a 429 whose window
       // opens within 3s, or a provider 502. A burst of self-test asks
@@ -274,10 +279,10 @@ async function tryGeminiProxy(
       }
       proxyFailedThisSession = true;
       if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
-      proxyRetryAfterMs = Date.now() + proxyCooldownMs(res.status, retryAfter);
+      proxyRetryAfterMs = Date.now() + proxyCooldownMs(providerStatus === 429 ? 429 : res.status, retryAfter);
       lastGeminiFailure = {
-        status: res.status,
-        code,
+        status: providerStatus === 429 ? 429 : res.status,
+        code: code || (providerStatus ? `provider_${providerStatus}` : ''),
         retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : undefined,
       };
       console.warn(

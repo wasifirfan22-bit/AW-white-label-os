@@ -16,6 +16,7 @@ import {
   getGeminiStatus,
   getLastGeminiFailure,
   initGeminiStatus,
+  isGeminiProxyConfigured,
   type ChatTurn,
   type GeminiConnectionStatus,
 } from '../lib/gemini';
@@ -744,17 +745,20 @@ export default function AIHome(p: AIHomeProps) {
     // A first successful proxy answer flips the honest status to ready.
     setAiStatus(getGeminiStatus());
     const failure = ai ? null : getLastGeminiFailure();
+    // Diagnostic suffix (status + code only, never a key) so a screen
+    // test can tell 429-busy from 503-not-configured from
+    // 502-provider without opening devtools (retest 2026-12-16).
+    const diag = failure
+      ? ` (AI error ${failure.status}${failure.code ? ` ${failure.code}` : ''})`
+      : isGeminiProxyConfigured() ? '' : ' (AI error: server proxy not configured in this build)';
+    const offlineText = failure?.status === 429
+      ? `The AI is busy right now (rate limit${failure.retryAfterSeconds ? ` — try again in about ${failure.retryAfterSeconds} seconds` : ' — please try again in a moment'}). Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.${diag}`
+      : aiStatus === 'ready' || failure
+        ? `The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.${diag}`
+        : `AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.${diag}`;
     const reply: AskMessage = ai
       ? { role: 'agent', text: ai.text, source: 'ai' }
-      : {
-          role: 'agent',
-          source: 'offline',
-          text: failure?.status === 429
-            ? `The AI is busy right now (rate limit${failure.retryAfterSeconds ? ` — try again in about ${failure.retryAfterSeconds} seconds` : ' — please try again in a moment'}). Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.`
-            : aiStatus === 'ready' || failure
-              ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.'
-              : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.',
-        };
+      : { role: 'agent', source: 'offline', text: offlineText };
     setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...withUser, reply] } : c)));
     setAsking(false);
   }

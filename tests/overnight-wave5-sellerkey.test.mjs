@@ -175,7 +175,7 @@ check('gemini-proxy: seller key path, honest failure (no silent platform retry)'
   assert.ok(proxySrc.includes('resolveSellerGeminiKey(authorization)'), 'seller lookup wired');
   assert.ok(proxySrc.includes('bearer === anonKey'), 'anon widget/demo skips seller lookup');
   assert.ok(proxySrc.includes('seller_secrets?select=llm_key_ciphertext,llm_key_iv'), 'ciphertext fetched server-side');
-  assert.ok(proxySrc.includes('callProvider(sellerKey ?? platformKey)'), 'seller key first');
+  assert.ok(proxySrc.includes('callProvider(sellerKey ?? platformKey, candidate)'), 'seller key first');
   assert.ok(!proxySrc.includes('retrying with platform key'), 'no silent platform retry');
   assert.ok(proxySrc.includes("code: 'seller_key_failed'"), 'honest seller-key error');
   assert.ok(proxySrc.includes('if (!sellerKey && !platformKey)'), '503 only when no key at all');

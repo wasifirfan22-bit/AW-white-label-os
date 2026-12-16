@@ -8,6 +8,14 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 // does not exist in plain node, so fall back to process.env there.
 function readEnv(key: string): string | undefined {
   try {
+    // Static references first: some build variants (AI Studio) only
+    // substitute literal import.meta.env.VITE_* accesses, so a purely
+    // dynamic lookup can miss Applied env vars (same fix as gemini.ts).
+    const staticValue =
+      key === 'VITE_SUPABASE_URL' ? import.meta.env?.VITE_SUPABASE_URL
+      : key === 'VITE_SUPABASE_ANON_KEY' ? import.meta.env?.VITE_SUPABASE_ANON_KEY
+      : undefined;
+    if (staticValue) return staticValue;
     const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
     if (viteEnv && viteEnv[key]) return viteEnv[key];
   } catch { /* not Vite — fall through */ }
