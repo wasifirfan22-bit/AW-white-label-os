@@ -1,4 +1,4 @@
-// gemini-proxy abuse protections: per-IP rate limit, 64 KB body cap,
+// gemini-proxy abuse protections: per-IP rate limit, 32 KB body cap,
 // optional ALLOWED_ORIGINS allowlist. The pure helpers are extracted from
 // the actual Edge Function source and evaluated — no duplicated logic.
 // Run: node tests/overnight-wave3-proxy.test.mjs
@@ -31,10 +31,10 @@ const {
 
 const headers = (obj) => ({ get: (name) => obj[name.toLowerCase()] ?? null });
 
-check('constants: 30 req / 60s window / 64 KB body cap', () => {
+check('constants: 30 req / 60s window / 32 KB body cap', () => {
   assert.equal(RATE_LIMIT_MAX_REQUESTS, 30);
   assert.equal(RATE_LIMIT_WINDOW_MS, 60_000);
-  assert.equal(MAX_BODY_BYTES, 64 * 1024);
+  assert.equal(MAX_BODY_BYTES, 32 * 1024); // gapwave lowered cap
 });
 
 check('rate limit: 30 allowed, 31st blocked with sane Retry-After', () => {
@@ -100,14 +100,14 @@ check('origin allowlist: set list allows listed, rejects others and missing', ()
   assert.equal(isOriginAllowed('https://anything.example', parseAllowedOrigins('*')), true);
 });
 
-check('payload cap: boundary at exactly 64 KB, declared and actual', () => {
-  assert.equal(payloadTooLarge(String(64 * 1024), null), false);
-  assert.equal(payloadTooLarge(String(64 * 1024 + 1), null), true);
-  assert.equal(payloadTooLarge(null, 64 * 1024), false);
-  assert.equal(payloadTooLarge(null, 64 * 1024 + 1), true);
+check('payload cap: boundary at exactly 32 KB, declared and actual', () => {
+  assert.equal(payloadTooLarge(String(32 * 1024), null), false);
+  assert.equal(payloadTooLarge(String(32 * 1024 + 1), null), true);
+  assert.equal(payloadTooLarge(null, 32 * 1024), false);
+  assert.equal(payloadTooLarge(null, 32 * 1024 + 1), true);
   assert.equal(payloadTooLarge(null, null), false);
   assert.equal(payloadTooLarge('garbage', 10), false);
-  assert.equal(payloadTooLarge('10', 64 * 1024 + 1), true, 'lying Content-Length still caught by actual size');
+  assert.equal(payloadTooLarge('10', 32 * 1024 + 1), true, 'lying Content-Length still caught by actual size');
 });
 
 check('handler wiring: 429/403/413 codes, Retry-After, env, text-then-parse', () => {
@@ -124,8 +124,8 @@ check('handler wiring: 429/403/413 codes, Retry-After, env, text-then-parse', ()
 check('existing contract preserved: models, caps, auth, provider call', () => {
   assert.ok(src.includes("const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest']"));
   assert.ok(src.includes('const MAX_QUESTION_CHARS = 2000'));
-  assert.ok(src.includes('const MAX_KNOWLEDGE_CHARS = 20000'));
-  assert.ok(src.includes('const MAX_HISTORY_TURNS = 8'));
+  assert.ok(src.includes('const MAX_KNOWLEDGE_CHARS = 8000')); // gapwave lowered cap
+  assert.ok(src.includes('const MAX_HISTORY_TURNS = 6')); // gapwave lowered cap
   assert.ok(src.includes("code: 'unauthorized'") && src.includes("code: 'not_configured'"));
   assert.ok(src.includes("code: 'bad_request'") && src.includes("code: 'question_too_long'"));
   assert.ok(src.includes("'x-goog-api-key': apiKey"), 'key still server-side only');
@@ -137,7 +137,7 @@ check('README documents protections + ALLOWED_ORIGINS in gemini-proxy section', 
   const sectionEnd = readme.indexOf('### telephony-webhook');
   const sectionText = readme.slice(sectionStart, sectionEnd);
   assert.ok(sectionText.includes('30 requests/minute') && sectionText.includes('rate_limited'));
-  assert.ok(sectionText.includes('64 KB') && sectionText.includes('payload_too_large'));
+  assert.ok(sectionText.includes('32 KB') && sectionText.includes('payload_too_large'));
   assert.ok(sectionText.includes('ALLOWED_ORIGINS') && sectionText.includes('origin_not_allowed'));
   assert.ok(/per-isolate/i.test(sectionText), 'best-effort limit stated honestly');
   assert.ok(readme.includes('| `ALLOWED_ORIGINS` | gemini-proxy |'), 'secrets table row');

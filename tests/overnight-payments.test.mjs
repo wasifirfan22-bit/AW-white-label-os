@@ -46,7 +46,7 @@ check('PayPage awaits confirm and only shows success on success', () => {
   assert.ok(pay.includes('const ok = await onConfirmPaid(token, reference.trim())'));
   assert.ok(pay.includes('if (ok === false)'));
   assert.ok(pay.includes('confirmError'), 'honest error + retry');
-  assert.ok(pay.includes('disabled={!hasPayDetails || submitting}'), 'button re-enabled after failure');
+  assert.ok(pay.includes('disabled={!hasPayDetails || gatewayPending || submitting || (referenceRequired && !reference.trim())}'), 'button re-enabled after failure; gapwave gateway/reference gates');
   assert.ok(!/onConfirmPaid\(token, reference\.trim\(\)\);\s*setDone\(true\)/.test(pay), 'no fire-and-forget success');
 });
 

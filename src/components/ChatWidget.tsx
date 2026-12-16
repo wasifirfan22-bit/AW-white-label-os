@@ -38,6 +38,30 @@ interface Props {
   demoMode?: boolean;
 }
 
+/**
+ * Seller-supplied avatar/icon rendered as <img src> on public pages.
+ * Only safe image sources pass: https/http URLs without embedded
+ * credentials, root-relative paths, and data:image (png/jpg/gif/
+ * webp — no SVG, no data:text/html, no javascript:, no
+ * protocol-relative //host). Anything else falls back to initials /
+ * the default icon. Pure — unit-tested via source checks.
+ */
+export function safeWidgetImageUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const url = value.trim();
+  if (!url || url.length > 2_000_000) return '';
+  if (/^data:image\/(png|jpe?g|gif|webp);/i.test(url)) return url;
+  if (/^\/(?!\/)[^\s"'<>]*$/.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.username || parsed.password) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 interface PendingLead {
   name: string;
   phone: string;
@@ -47,8 +71,9 @@ interface PendingLead {
 
 export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon; size?: number; iconUrl?: string }) {
   const s = { width: size, height: size, display: 'inline-block', verticalAlign: 'middle' } as const;
-  if (icon === 'upload' && iconUrl) {
-    return <img src={iconUrl} alt="" style={{ ...s, objectFit: 'cover', borderRadius: 4 }} aria-hidden="true" />;
+  const safeIconUrl = icon === 'upload' ? safeWidgetImageUrl(iconUrl) : '';
+  if (safeIconUrl) {
+    return <img src={safeIconUrl} alt="" referrerPolicy="no-referrer" style={{ ...s, objectFit: 'cover', borderRadius: 4 }} aria-hidden="true" />;
   }
   if (icon === 'doodle') {
     return (
@@ -379,8 +404,8 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     <div className={`widget-box size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}`} style={boxStyle} role="dialog" aria-label={`${businessName} chat`}>
       <div className="widget-head" style={{ background: shade }}>
         <div className="widget-head-main">
-          {w.avatarUrl ? (
-            <img src={w.avatarUrl} alt="" className="widget-avatar" />
+          {safeWidgetImageUrl(w.avatarUrl) ? (
+            <img src={safeWidgetImageUrl(w.avatarUrl)} alt="" referrerPolicy="no-referrer" className="widget-avatar" />
           ) : (
             <span className="widget-avatar fallback" aria-hidden="true">{initials}</span>
           )}

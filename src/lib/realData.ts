@@ -13,7 +13,8 @@ import {
   type SupportMessageRow,
 } from './supabase';
 import { resolveGeminiModel } from './gemini';
-import { bookingFromRow, type BookingRow } from './data';
+import { bookingFromRow, isUuid, newUuid, type BookingRow } from './data';
+import { formatKnowledgeItems, normalizeChannel } from './knowledge';
 import { addYear, expiryStatus } from './expiry';
 import { type AuditAction, type AuditEntry, newAuditEntry } from './audit';
 import {
@@ -223,7 +224,7 @@ export function mapLeadRow(row: LeadRow): Lead {
     phone: row.phone,
     note: row.note ?? '',
     collectedData: Object.keys(collected).length ? collected : undefined,
-    at: row.created_at.slice(0, 16).replace('T', ' '),
+    at: row.created_at,
     demo: false,
   };
 }
@@ -234,7 +235,7 @@ export function mapSupportRow(row: SupportMessageRow): SupportMessage {
     clientId: row.client_id,
     from: row.sender,
     text: row.body,
-    at: row.created_at.slice(0, 16).replace('T', ' '),
+    at: row.created_at,
   };
 }
 
@@ -668,19 +669,18 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
       calls_count: 0,
       chats_count: 0,
     } as unknown as AgentRow;
+    // Plain facts are stored with an empty question — keep them.
+    // Channel tags ride in the text so voice never sees chat-only
+    // facts and chat never sees voice-only facts (knowledge.ts).
     const items = (bundle.knowledge ?? [])
-      .filter((k) => k.question && k.answer)
+      .filter((k) => typeof k.answer === 'string' && k.answer.trim())
       .map((k) => ({
         id: k.id,
-        question: String(k.question),
+        question: String(k.question ?? ''),
         answer: String(k.answer),
-        channel: (k.channel === 'voice' || k.channel === 'chat' ? k.channel : 'both') as
-          | 'voice' | 'chat' | 'both',
+        channel: normalizeChannel(k.channel),
       }));
-    const knowledge = items
-      .filter((k) => k.channel !== 'voice')
-      .map((k) => `Q: ${k.question} A: ${k.answer}`)
-      .join('\n');
+    const knowledge = formatKnowledgeItems(items);
     const sources: KnowledgeSource[] = (bundle.sources ?? []).map((src) => ({
       id: String(src.id ?? ''),
       agentId,
@@ -745,33 +745,61 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     if (typeof paused === 'boolean') rpcPaused = paused;
   } catch { /* agent-status check above still applies */ }
   const sellerPaused = agentPaused || rpcPaused;
-  const [knowledgeRes, sourceRes, sellerBrand] = await Promise.all([
-    supabase
+  // Channel columns arrive with delta20; on an older database the
+  // channel select errors, so retry without it rather than losing
+  // all knowledge (channels then honestly default to 'both').
+  const sb = supabase;
+  const loadKnowledgeRows = async () => {
+    const withChannel = await sb
+      .from('agent_knowledge')
+      .select('id, agent_id, question, answer, channel')
+      .eq('agent_id', agentId);
+    if (!withChannel.error) return withChannel.data ?? [];
+    const plain = await sb
       .from('agent_knowledge')
       .select('id, agent_id, question, answer')
       .eq('agent_id', agentId)
-      .returns<AgentKnowledgeRow[]>(),
-    supabase
+      .returns<AgentKnowledgeRow[]>();
+    return plain.data ?? [];
+  };
+  const loadSourceRows = async () => {
+    const withChannel = await sb
+      .from('knowledge_sources')
+      .select('id, agent_id, kind, title, content, url, enabled, channel')
+      .eq('agent_id', agentId)
+      .eq('enabled', true);
+    if (!withChannel.error) return withChannel.data ?? [];
+    const plain = await sb
       .from('knowledge_sources')
       .select('id, agent_id, kind, title, content, url, enabled')
       .eq('agent_id', agentId)
       .eq('enabled', true)
-      .returns<KnowledgeSourceRow[]>(),
+      .returns<KnowledgeSourceRow[]>();
+    return plain.data ?? [];
+  };
+  const [knowledgeRows, sourceRows, sellerBrand] = await Promise.all([
+    loadKnowledgeRows(),
+    loadSourceRows(),
     loadSellerBrand({ sellerId: row.seller_id }),
   ]);
-  const items = (knowledgeRes.data ?? []).map((k) => ({
-    id: k.id, question: k.question, answer: k.answer, channel: 'both' as const,
-  }));
-  const knowledge = items.map((k) => `Q: ${k.question} A: ${k.answer}`).join('\n');
-  const sources: KnowledgeSource[] = (sourceRes.data ?? []).map((src) => ({
-    id: src.id,
-    agentId: src.agent_id,
-    kind: src.kind,
-    title: src.title,
-    content: src.content,
-    url: src.url ?? '',
-    enabled: src.enabled,
-    channel: 'both',
+  const items = (knowledgeRows as Array<Record<string, unknown>>)
+    .filter((k) => typeof k.answer === 'string' && k.answer.trim())
+    .map((k) => ({
+      id: String(k.id ?? ''),
+      question: String(k.question ?? ''),
+      answer: String(k.answer),
+      channel: normalizeChannel(k.channel),
+    }));
+  const knowledge = formatKnowledgeItems(items);
+  const sources: KnowledgeSource[] = (sourceRows as Array<Record<string, unknown>>).map((src) => ({
+    id: String(src.id ?? ''),
+    agentId: String(src.agent_id ?? agentId),
+    kind: (src.kind === 'url' || src.kind === 'file' ? src.kind : 'text') as KnowledgeSource['kind'],
+    title: String(src.title ?? ''),
+    content: String(src.content ?? ''),
+    url: typeof src.url === 'string' ? src.url : '',
+    enabled: src.enabled !== false,
+    channel: normalizeChannel(src.channel),
     demo: false,
   }));
   const client: Client = {
@@ -798,9 +826,15 @@ export async function insertPublicLead(args: {
   note: string;
   source: string;
   collectedData: Record<string, string>;
-}): Promise<{ error: string | null }> {
-  if (!supabase) return { error: 'Real mode is not configured.' };
+}): Promise<{ error: string | null; leadId: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.', leadId: null };
+  // The id is generated here and inserted explicitly, so callers get
+  // the real DB lead id back (anon visitors have insert-only RLS, so
+  // a RETURNING/select read-back would fail). Bookings must use THIS
+  // id — never a local/demo lead id.
+  const leadId = newUuid();
   const { error } = await supabase.from('leads').insert({
+    id: leadId,
     seller_id: args.sellerId,
     client_id: args.clientId,
     agent_id: args.agentId,
@@ -810,7 +844,7 @@ export async function insertPublicLead(args: {
     source: args.source,
     collected_data: args.collectedData,
   });
-  return { error: error ? error.message : null };
+  return { error: error ? error.message : null, leadId: error ? null : leadId };
 }
 
 // Public widget/test-call booking: anonymous insert into bookings only for
@@ -818,6 +852,7 @@ export async function insertPublicLead(args: {
 // server-side). Called from addLead/callDone when the visitor actually
 // booked an appointment — the booking then appears in the Calendar tab.
 export async function insertPublicBooking(args: {
+  id?: string;
   sellerId: string;
   clientId: string;
   agentId: string;
@@ -831,13 +866,16 @@ export async function insertPublicBooking(args: {
   appointmentAt?: string | null;
   appointmentTimezone?: string | null;
   source: 'chat_widget' | 'test_call';
-}): Promise<{ error: string | null }> {
-  if (!supabase) return { error: 'Real mode is not configured.' };
+}): Promise<{ error: string | null; bookingId: string | null }> {
+  if (!supabase) return { error: 'Real mode is not configured.', bookingId: null };
+  const bookingId = isUuid(args.id) ? args.id : newUuid();
   const row = {
+    id: bookingId,
     seller_id: args.sellerId,
     client_id: args.clientId,
     agent_id: args.agentId,
-    lead_id: args.leadId ?? null,
+    // Omit local/demo lead ids: only a DB uuid can satisfy lead_id.
+    lead_id: isUuid(args.leadId) ? args.leadId : null,
     name: args.name,
     phone: args.phone || '—',
     service: args.service,
@@ -863,7 +901,7 @@ export async function insertPublicBooking(args: {
       ({ error } = await supabase.from('bookings').insert(row));
     }
   }
-  return { error: error ? error.message : null };
+  return { error: error ? error.message : null, bookingId: error ? null : bookingId };
 }
 
 // Test-call bookkeeping: bump the agent's call counter so the dashboard
@@ -1077,7 +1115,7 @@ function mapCallRow(row: CallRow): PortalCall {
     id: row.id,
     caller: row.caller_number ?? '—',
     summary: row.summary ?? '',
-    at: row.created_at.slice(0, 16).replace('T', ' '),
+    at: row.created_at,
     durationSec: row.duration_sec ?? 0,
     recordingUrl: row.recording_url ?? null,
   };

@@ -9,10 +9,14 @@
 //        secret is not set, the answer is 503 not_configured (never a fake
 //        "verified").
 // POST : incoming messages. The receiving number
-//        (value.metadata.display_phone_number) is matched against
-//        public.seller_branding.whatsapp_number. Every message is recorded
-//        in public.webhook_events; when the sender resolves to one of the
-//        seller's clients, a public.chats row and a public.leads row
+//        (value.metadata.display_phone_number) is matched EXACTLY
+//        (digits identical) against public.seller_branding.whatsapp_number,
+//        and value.metadata.phone_number_id must equal the configured
+//        WHATSAPP_PHONE_NUMBER_ID — a message for any other number id
+//        is recorded unrouted and never answered or attached. Every
+//        message is recorded in public.webhook_events; when the sender
+//        exactly matches one of the seller's clients by phone (never a
+//        single-client guess), a public.chats row and a public.leads row
 //        (source 'whatsapp') are inserted too. A reply is sent through the
 //        Graph API ONLY when WHATSAPP_ACCESS_TOKEN and
 //        WHATSAPP_PHONE_NUMBER_ID secrets are set — otherwise the message
@@ -36,7 +40,7 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 const GRAPH_API_VERSION = 'v21.0';
-const MAX_KNOWLEDGE_CHARS = 20000;
+const MAX_KNOWLEDGE_CHARS = 8000;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -115,16 +119,14 @@ function digitsOnly(value: string): string {
   return value.replace(/\D/g, '');
 }
 
-// Numbers are stored in different formats (+92 3xx…, 923xx…, 03xx…), so match
-// on digits, allowing one side to be the international form of the other.
+// Exact phone match only: digits must be identical (formatting and a
+// leading + are ignored, nothing else). Suffix matching attached a
+// sender to the wrong client/seller when one number was the tail of
+// another, so it is deliberately not done here.
 function numbersMatch(a: string, b: string): boolean {
   const da = digitsOnly(a);
   const db = digitsOnly(b);
-  if (!da || !db) return false;
-  if (da === db) return true;
-  const shorter = da.length < db.length ? da : db;
-  const longer = da.length < db.length ? db : da;
-  return shorter.length >= 10 && longer.endsWith(shorter);
+  return da.length >= 7 && da === db;
 }
 
 interface BrandingRow {
@@ -167,33 +169,34 @@ interface ClientRow {
   status: string;
 }
 
-// chats/leads rows need a client_id (NOT NULL in the schema). Resolve the
-// sender against the seller's clients by phone; if the seller has exactly
-// one active client, the message belongs to that business. Otherwise the
-// message stays in webhook_events only — it is never attached to a guessed
-// client.
+// chats/leads rows need a client_id (NOT NULL in the schema). The
+// sender resolves ONLY by an exact phone match against an active
+// client of this seller. There is no single-client guess: an unknown
+// sender stays in webhook_events only and is never attached to a
+// business they did not demonstrably contact as that client.
 async function resolveClient(db: DbConfig, sellerId: string, sender: string): Promise<ClientRow | null> {
   const { ok, data } = await dbFetch(
     db,
-    `clients?seller_id=eq.${encodeURIComponent(sellerId)}&select=id,business_name,phone,contact_phone,status&limit=200`,
+    `clients?seller_id=eq.${encodeURIComponent(sellerId)}&status=eq.active&select=id,business_name,phone,contact_phone,status&limit=200`,
   );
   if (!ok || !Array.isArray(data)) return null;
-  const clients = data as ClientRow[];
-  const byPhone = clients.find(
-    (c) => numbersMatch(c.phone ?? '', sender) || (c.contact_phone ? numbersMatch(c.contact_phone, sender) : false),
+  const matches = (data as ClientRow[]).filter(
+    (c) => numbersMatch(c.phone ?? '', sender)
+      || (c.contact_phone ? numbersMatch(c.contact_phone, sender) : false),
   );
-  if (byPhone) return byPhone;
-  const active = clients.filter((c) => c.status === 'active');
-  return active.length === 1 ? active[0] : null;
+  // Ambiguous exact matches (two clients sharing a number) resolve to
+  // nobody rather than guessing between businesses.
+  return matches.length === 1 ? matches[0] : null;
 }
 
 async function loadAgentKnowledge(
   db: DbConfig,
+  sellerId: string,
   clientId: string,
 ): Promise<{ agentId: string; knowledge: string; systemPrompt: string; model: string } | null> {
   const agents = await dbFetch(
     db,
-    `agents?client_id=eq.${encodeURIComponent(clientId)}&status=eq.active&active=eq.true` +
+    `agents?seller_id=eq.${encodeURIComponent(sellerId)}&client_id=eq.${encodeURIComponent(clientId)}&status=eq.active&active=eq.true` +
       '&select=id,system_prompt,llm_model&order=created_at.asc&limit=1',
   );
   if (!agents.ok || !Array.isArray(agents.data) || agents.data.length === 0) return null;
@@ -201,7 +204,7 @@ async function loadAgentKnowledge(
   const parts: string[] = [];
   const qa = await dbFetch(
     db,
-    `agent_knowledge?agent_id=eq.${encodeURIComponent(agent.id)}&select=question,answer&limit=50`,
+    `agent_knowledge?agent_id=eq.${encodeURIComponent(agent.id)}&channel=in.(chat,both)&select=question,answer&limit=50`,
   );
   if (qa.ok && Array.isArray(qa.data)) {
     for (const row of qa.data as Array<{ question?: string; answer?: string }>) {
@@ -210,7 +213,7 @@ async function loadAgentKnowledge(
   }
   const sources = await dbFetch(
     db,
-    `knowledge_sources?agent_id=eq.${encodeURIComponent(agent.id)}&enabled=eq.true&select=title,content&limit=20`,
+    `knowledge_sources?agent_id=eq.${encodeURIComponent(agent.id)}&enabled=eq.true&channel=in.(chat,both)&select=title,content&limit=20`,
   );
   if (sources.ok && Array.isArray(sources.data)) {
     for (const row of sources.data as Array<{ title?: string; content?: string }>) {
@@ -386,10 +389,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
       const displayNumber = value.metadata?.display_phone_number ?? '';
+      const phoneNumberId = (value.metadata?.phone_number_id ?? '').trim();
+      const configuredPhoneNumberId = (Deno.env.get('WHATSAPP_PHONE_NUMBER_ID') ?? '').trim();
+      // The payload must be for OUR configured number id. Mismatch or
+      // unconfigured = recorded unrouted only (no reply, no client
+      // attachment), so another WABA number sharing this webhook URL
+      // can never borrow a seller's agent.
+      const phoneNumberIdMatches = Boolean(configuredPhoneNumberId)
+        && phoneNumberId === configuredPhoneNumberId;
       const messages = value.messages ?? [];
       if (messages.length === 0) continue; // status callbacks etc. — acknowledge only
 
-      const branding = displayNumber ? await findSellerByWhatsAppNumber(db, displayNumber) : null;
+      const branding = displayNumber && phoneNumberIdMatches
+        ? await findSellerByWhatsAppNumber(db, displayNumber)
+        : null;
 
       for (const message of messages) {
         const sender = (message.from ?? '').trim();
@@ -407,7 +420,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         }
 
         const client = branding && sender ? await resolveClient(db, branding.seller_id, sender) : null;
-        const agentInfo = client ? await loadAgentKnowledge(db, client.id) : null;
+        const agentInfo = client ? await loadAgentKnowledge(db, branding.seller_id, client.id) : null;
 
         let replyText: string | null = null;
         let replySent = false;
@@ -436,6 +449,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
               wa_message_id: message.id ?? null,
               from: sender || null,
               display_phone_number: displayNumber || null,
+              phone_number_id_match: phoneNumberIdMatches,
               type: message.type ?? null,
               text: text || null,
               seller_id: branding?.seller_id ?? null,

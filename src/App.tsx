@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Landing from './views/Landing';
-import Dashboard, { newAgentFields } from './views/Dashboard';
+import Dashboard, { findReusableClient, newAgentFields } from './views/Dashboard';
 import WidgetDemo from './views/WidgetDemo';
 import TestCall from './views/TestCall';
 import TestLinkPage from './views/TestLinkPage';
@@ -17,7 +17,7 @@ import Marketing from './views/Marketing';
 import type { MarketingSlug } from './lib/marketing';
 import Checkout from './views/Checkout';
 import { emptyState, loadState, saveState, uid } from './lib/store';
-import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentLinkDb, listClientPaymentLinks, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
+import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentLinkDb, listClientPaymentLinks, newUuid, updatePaymentLink as updatePaymentLinkDb } from './lib/data';
 import ChatWidget from './components/ChatWidget';
 import { listClientChats, mergeChatMessages, newChatSessionId, persistChatSession, shouldPersistChat } from './lib/chatPersist';
 import { fireWebhookEvent } from './lib/webhooks';
@@ -70,8 +70,8 @@ type Screen =
   | { kind: 'login' }
   | { kind: 'dashboard' }
   | { kind: 'demo' }
-  | { kind: 'widget'; clientId: string }
-  | { kind: 'call'; clientId: string }
+  | { kind: 'widget'; clientId: string; agentId?: string }
+  | { kind: 'call'; clientId: string; agentId?: string }
   | { kind: 'portal'; clientId: string }
   | { kind: 'join'; sellerId: string }
   | { kind: 'sellerLanding'; sellerId: string }
@@ -127,7 +127,7 @@ export function parseHashRoute(rawHash: string): Screen | null {
   const marketingSlug = lower.replace('#/', '');
   // Inline list keeps parseHashRoute pure/self-contained for tests;
   // keep in sync with MARKETING_SLUGS in lib/marketing.ts.
-  if (['white-label','platform-overview','ai-call-agents','website-chatbots','ai-powered-landing-page','client-portal','how-it-works','use-cases','ai-voice-library','ai-integrations','income-calculator','faq','terms','privacy','refund-policy','cookie-policy','acceptable-use','data-processing'].includes(marketingSlug)) {
+  if (['white-label','platform-overview','ai-call-agents','website-chatbots','ai-powered-landing-page','client-portal','how-it-works','use-cases','ai-voice-library','ai-integrations','income-calculator','faq','affiliate','playbook','sales-resources','learn-more','help','tutorials','support','community','terms','privacy','refund-policy','cookie-policy','acceptable-use','data-processing','terms-of-service','privacy-policy','refund','refunds','cookies','acceptable-use-policy','dpa','data-processing-addendum','affiliates','referrals','resources','guides','guide','learn','help-center','help-centre','tutorial','videos','contact','contact-us','seller-community'].includes(marketingSlug)) {
     return { kind: 'marketing', slug: marketingSlug as MarketingSlug };
   }
   const param = path.match(/^#\/(join|pay|embed|test|portal|s|demo-pay|demo-test)\/([^/]+)$/i);
@@ -365,26 +365,36 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
     );
   }
 
+  const savedLeadRef = useRef<{ key: string; leadId: string } | null>(null);
   async function handleLead(name: string, phone: string, note: string, collectedData: Record<string, string>): Promise<boolean> {
     if (!isRealMode || !bundle) {
       return onDemoLead(client!.id, agent!.id, name, phone, note, collectedData);
     }
-    const { error } = await insertPublicLead({
-      sellerId: bundle.sellerId,
-      clientId: bundle.client.id,
-      agentId: bundle.agent.id,
-      name,
-      phone,
-      note,
-      source: 'chat_widget',
-      collectedData,
-    });
-    if (error) {
-      console.error('Embed lead insert failed:', error);
-      return false;
+    // Retry-safe: if the lead saved but the booking failed, a retry
+    // reuses the DB lead id instead of inserting a duplicate lead.
+    const key = `${name}|${phone}|${JSON.stringify(collectedData)}`;
+    let leadId = savedLeadRef.current?.key === key ? savedLeadRef.current.leadId : null;
+    if (!leadId) {
+      const res = await insertPublicLead({
+        sellerId: bundle.sellerId,
+        clientId: bundle.client.id,
+        agentId: bundle.agent.id,
+        name,
+        phone,
+        note,
+        source: 'chat_widget',
+        collectedData,
+      });
+      if (res.error || !res.leadId) {
+        console.error('Embed lead insert failed:', res.error);
+        return false;
+      }
+      leadId = res.leadId;
+      savedLeadRef.current = { key, leadId };
+      void fireWebhookEvent('lead_captured', { leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name, phone, note, collectedData });
     }
     const booking = buildBookingFromCollected({
-      leadId: '',
+      leadId,
       clientId: bundle.client.id,
       agentId: bundle.agent.id,
       name,
@@ -398,6 +408,7 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
         sellerId: bundle.sellerId,
         clientId: bundle.client.id,
         agentId: bundle.agent.id,
+        leadId,
         name: booking.name,
         phone: booking.phone,
         service: booking.service ?? '',
@@ -406,7 +417,11 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
         appointmentTimezone: booking.appointmentTimezone,
         source: 'chat_widget',
       });
-      if (res.error) console.error('Embed booking insert failed:', res.error);
+      if (res.error) {
+        console.error('Embed booking insert failed:', res.error);
+        return false;
+      }
+      void fireWebhookEvent('booking_created', { bookingId: res.bookingId, leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
     }
     return true;
   }
@@ -963,33 +978,36 @@ export default function App() {
       phone,
       note,
       collectedData,
-      at: new Date().toLocaleString('en-GB'),
+      at: new Date().toISOString(),
       demo: false,
     };
     setState((s) => ({ ...s, leads: [...s.leads, lead] }));
-    maybeBookFromCollected(clientId, agentId, lead.id, name, phone, collectedData, 'chat_widget');
-    // Real mode: persist the lead when the agent came from the database.
-    // (Look the agent up in the effective state — App state is empty in
-    // real mode, so the dashboard-reported state carries the seller id.)
-    if (isRealMode) {
-      const agent = agentId ? effState.agents.find((a) => a.id === agentId) : undefined;
-      if (!agent?.sellerId || !agentId) return false;
-      const { error } = await insertPublicLead({
-        sellerId: agent.sellerId,
-        clientId,
-        agentId,
-        name,
-        phone,
-        note,
-        source: 'chat_widget',
-        collectedData: collectedData ?? {},
-      });
-      if (error) {
-        console.error('Lead insert failed:', error);
-        return false;
-      }
-      void fireWebhookEvent('lead_captured', { leadId: lead.id, clientId, agentId, name, phone, note, collectedData: collectedData ?? {} });
+    if (!isRealMode) {
+      maybeBookFromCollected(clientId, agentId, lead.id, name, phone, collectedData, 'chat_widget');
+      return true;
     }
+    // Real mode: save the lead FIRST and use the DB lead id for the
+    // booking — a local uid() in bookings.lead_id fails the uuid/FK
+    // column and the booking was silently lost.
+    const agent = agentId ? effState.agents.find((a) => a.id === agentId) : undefined;
+    if (!agent?.sellerId || !agentId) return false;
+    const { error, leadId } = await insertPublicLead({
+      sellerId: agent.sellerId,
+      clientId,
+      agentId,
+      name,
+      phone,
+      note,
+      source: 'chat_widget',
+      collectedData: collectedData ?? {},
+    });
+    if (error || !leadId) {
+      console.error('Lead insert failed:', error);
+      return false;
+    }
+    setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === lead.id ? { ...l, id: leadId } : l)) }));
+    void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note, collectedData: collectedData ?? {} });
+    maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'chat_widget');
     return true;
   }
 
@@ -1006,12 +1024,12 @@ export default function App() {
   }
 
   function supportSend(clientId: string, text: string) {
-    const msg: SupportMessage = { id: uid(), clientId, from: 'client', text, at: new Date().toLocaleString('en-GB') };
+    const msg: SupportMessage = { id: uid(), clientId, from: 'client', text, at: new Date().toISOString() };
     setState((s) => ({ ...s, support: [...s.support, msg] }));
   }
 
   function supportReply(clientId: string, text: string) {
-    const msg: SupportMessage = { id: uid(), clientId, from: 'seller', text, at: new Date().toLocaleString('en-GB') };
+    const msg: SupportMessage = { id: uid(), clientId, from: 'seller', text, at: new Date().toISOString() };
     setState((s) => ({ ...s, support: [...s.support, msg] }));
   }
 
@@ -1222,12 +1240,13 @@ export default function App() {
         appointmentTimezone: parsed?.timezone ?? null,
       }
       : b;
-    const booking: Booking = { ...enriched, id: uid(), at: new Date().toLocaleString('en-GB'), demo: false };
+    const booking: Booking = { ...enriched, id: newUuid(), at: new Date().toISOString(), demo: false };
     setState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
     if (isRealMode) {
       const agent = b.agentId ? effState.agents.find((a) => a.id === b.agentId) : undefined;
       if (agent?.sellerId && b.agentId) {
         insertPublicBooking({
+          id: booking.id,
           sellerId: agent.sellerId,
           clientId: b.clientId,
           agentId: b.agentId,
@@ -1239,8 +1258,12 @@ export default function App() {
           appointmentAt: booking.appointmentAt,
           appointmentTimezone: booking.appointmentTimezone,
           source: b.source,
-        }).then(({ error }) => {
-          if (error) console.error('Booking insert failed:', error);
+        }).then(({ error, bookingId }) => {
+          if (error) {
+            console.error('Booking insert failed:', error);
+            return;
+          }
+          void fireWebhookEvent('booking_created', { bookingId: bookingId ?? booking.id, leadId: b.leadId ?? null, clientId: b.clientId, agentId: b.agentId, name: b.name, phone: b.phone, service: b.service, appointment: b.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
         });
       }
       setSellerState((prev) => (prev ? { ...prev, bookings: [...prev.bookings, booking] } : prev));
@@ -1268,7 +1291,7 @@ export default function App() {
     addBooking(booking);
   }
 
-  function setChats(clientId: string, msgs: ChatMessage[]) {
+  function setChats(clientId: string, msgs: ChatMessage[], agentId?: string) {
     // Real mode chat counter (DELTA #13): the demo branch below bumps
     // App-level state per user message, but App state is empty in real
     // mode, so chats_count never moved. Count once per chat session —
@@ -1280,9 +1303,13 @@ export default function App() {
     // is bumped optimistically, so the screen never claims a count
     // the database did not record.
     if (isRealMode) {
-      const prevUser = (state.chats[clientId] ?? []).filter((m) => m.role === 'user').length;
+      const prevUser = (agentId ? state.chatsByAgent?.[agentId] ?? [] : state.chats[clientId] ?? [])
+        .filter((m) => m.role === 'user').length;
       const nextUser = msgs.filter((m) => m.role === 'user').length;
-      const agent = effState.agents.find((a) => a.clientId === clientId);
+      // Exact agent the seller opened — never the client's first agent.
+      const agent = agentId
+        ? effState.agents.find((a) => a.id === agentId)
+        : effState.agents.find((a) => a.clientId === clientId);
       if (agent && prevUser === 0 && nextUser > 0 && !countedChatAgentsRef.current.has(agent.id)) {
         countedChatAgentsRef.current.add(agent.id);
         const agentId = agent.id;
@@ -1316,10 +1343,10 @@ export default function App() {
       // Conversations tab itself reads the Dashboard workspace, which
       // reloads from the database when the seller returns to it.
       if (agent && shouldPersistChat(msgs)) {
-        let sessionId = chatSessionIdsRef.current.get(clientId);
+        let sessionId = chatSessionIdsRef.current.get(agent.id);
         if (!sessionId) {
           sessionId = newChatSessionId();
-          chatSessionIdsRef.current.set(clientId, sessionId);
+          chatSessionIdsRef.current.set(agent.id, sessionId);
         }
         persistChatSession(agent.id, sessionId, msgs).then(({ error }) => {
           if (error) console.error('Chat transcript save failed:', error);
@@ -1332,25 +1359,32 @@ export default function App() {
                   ...prev.chats,
                   [clientId]: mergeChatMessages(prev.chats[clientId] ?? [], msgs),
                 },
+                chatsByAgent: {
+                  ...(prev.chatsByAgent ?? {}),
+                  [agent.id]: mergeChatMessages(prev.chatsByAgent?.[agent.id] ?? [], msgs),
+                },
               }
             : prev,
         );
       }
     }
     setState((s) => {
-      const prev = s.chats[clientId] ?? [];
+      const prev = agentId ? s.chatsByAgent?.[agentId] ?? [] : s.chats[clientId] ?? [];
       const prevUser = prev.filter((m) => m.role === 'user').length;
       const nextUser = msgs.filter((m) => m.role === 'user').length;
-      const diff = Math.max(0, nextUser - prevUser);
-      const demoAgent = s.agents.find((a) => a.clientId === clientId);
+      // Chats count SESSIONS, not user messages.
+      const diff = prevUser === 0 && nextUser > 0 ? 1 : 0;
+      const demoAgent = agentId
+        ? s.agents.find((a) => a.id === agentId)
+        : s.agents.find((a) => a.clientId === clientId);
       return {
         ...s,
         chats: { ...s.chats, [clientId]: msgs },
         chatsByAgent: demoAgent
           ? { ...(s.chatsByAgent ?? {}), [demoAgent.id]: msgs }
           : s.chatsByAgent,
-        agents: diff
-          ? s.agents.map((a) => (a.clientId === clientId ? { ...a, chatsCount: a.chatsCount + diff } : a))
+        agents: diff && demoAgent
+          ? s.agents.map((a) => (a.id === demoAgent.id ? { ...a, chatsCount: a.chatsCount + diff } : a))
           : s.agents,
       };
     });
@@ -1417,7 +1451,7 @@ export default function App() {
       clientId,
       from: 'client',
       text,
-      at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      at: new Date().toISOString(),
     };
     setPortalBundle({ ...portalBundle, support: [...portalBundle.support, msg] });
     return true;
@@ -1435,7 +1469,7 @@ export default function App() {
       caller: `${phone} (Test call)`,
       summary: `Test call simulation: booking details collected — ${summary}`,
       durationSec: result.durationSec,
-      at: new Date().toLocaleString('en-GB'),
+      at: new Date().toISOString(),
       demo: false,
       transcript: result.transcript,
     };
@@ -1447,7 +1481,7 @@ export default function App() {
       phone,
       note: `Lead from test call: ${summary}`,
       collectedData,
-      at: new Date().toLocaleString('en-GB'),
+      at: new Date().toISOString(),
       demo: false,
     };
     setState((s) => ({
@@ -1456,7 +1490,9 @@ export default function App() {
       calls: [...s.calls, callRecord],
       leads: [...s.leads, leadRecord],
     }));
-    maybeBookFromCollected(clientId, agentId, leadRecord.id, name, phone, collectedData, 'test_call');
+    if (!isRealMode) {
+      maybeBookFromCollected(clientId, agentId, leadRecord.id, name, phone, collectedData, 'test_call');
+    }
     // Batch 3 fix: in real mode the dashboard reads sellerState (the
     // Supabase snapshot reported up by Dashboard), NOT App-level state.
     // The old code only bumped App-level state, so the on-screen count
@@ -1512,10 +1548,13 @@ export default function App() {
       // Persist the call itself (transcript + real duration) so the
       // Conversations tab shows it after reload. Before this, real-mode
       // calls were never written to the calls table at all.
-      createCallRow(callRecord, agentId).catch((e) => {
+      createCallRow(callRecord, agentId).then(() => {
+        void fireWebhookEvent('call_ended', { clientId, agentId, caller: phone, summary: callRecord.summary, durationSec: result.durationSec, collectedData });
+      }).catch((e) => {
         console.error('Call record save failed:', e);
       });
       if (agent?.sellerId) {
+        // Lead first, booking with the DB lead id (never the local id).
         insertPublicLead({
           sellerId: agent.sellerId,
           clientId,
@@ -1525,8 +1564,15 @@ export default function App() {
           note: `Lead from test call: ${summary}`,
           source: 'test_call',
           collectedData,
-        }).then(({ error }) => {
-          if (error) console.error('Lead insert failed:', error);
+        }).then(({ error, leadId }) => {
+          if (error || !leadId) {
+            console.error('Lead insert failed:', error);
+            return;
+          }
+          setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) }));
+          setSellerState((prev) => (prev ? { ...prev, leads: prev.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) } : prev));
+          void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note: leadRecord.note, collectedData });
+          maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'test_call');
         });
       }
     }
@@ -1553,17 +1599,18 @@ export default function App() {
         'Fitness & Wellness': 'gym',
         'Salon & Beauty': 'salon',
       };
-      const existing = s.clients.find((c) => c.businessName.toLowerCase() === prospect.businessName.toLowerCase());
+      const existing = findReusableClient(s.clients, { businessName: prospect.businessName, email: prospect.email, phone: prospect.whatsapp });
       const client: Client = existing ?? {
         id: uid(),
         businessName: prospect.businessName,
         type: typeMap[prospect.industry] ?? 'other',
-        phone: '—',
-        city: '—',
+        phone: prospect.whatsapp || '—',
+        city: prospect.city || '—',
         monthlyPrice: 0,
         // Keep the prospect's email on the client row: portal access is
         // sent to it, and the client claim matches on it.
         contactEmail: prospect.email,
+        contactPhone: prospect.whatsapp,
         demo: false,
         createdAt: new Date().toISOString().slice(0, 10),
       };
@@ -1680,9 +1727,11 @@ export default function App() {
     return true;
   }
 
-  function findClientAgent(clientId: string) {
+  function findClientAgent(clientId: string, agentId?: string) {
     const client = effState.clients.find((c) => c.id === clientId);
-    const agent = effState.agents.find((a) => a.clientId === clientId);
+    const agent = agentId
+      ? effState.agents.find((a) => a.id === agentId && a.clientId === clientId)
+      : effState.agents.find((a) => a.clientId === clientId);
     return { client, agent };
   }
 
@@ -2333,7 +2382,7 @@ export default function App() {
   }
 
   if (screen.kind === 'widget' || screen.kind === 'call') {
-    const { client, agent } = findClientAgent(screen.clientId);
+    const { client, agent } = findClientAgent(screen.clientId, screen.agentId);
     if (!client || !agent) {
       return (
         <div className="card wide">
@@ -2349,8 +2398,8 @@ export default function App() {
           agent={agent}
           sources={effState.knowledgeSources}
           accent={accent}
-          messages={state.chats[client.id] ?? []}
-          onMessages={(msgs) => setChats(client.id, msgs)}
+          messages={state.chatsByAgent?.[agent.id] ?? []}
+          onMessages={(msgs) => setChats(client.id, msgs, agent.id)}
           onLead={(name, phone, note, collectedData) => addLead(client.id, agent.id, name, phone, note, collectedData)}
           onBack={goSellerDashboard}
         />
@@ -2405,8 +2454,8 @@ export default function App() {
       onVerifyPaymentLink={verifyPaymentLink}
       onAddPhoneSetup={addPhoneSetup}
       onDeletePhoneSetup={deletePhoneSetup}
-      onOpenWidget={(clientId) => setScreen({ kind: 'widget', clientId })}
-      onOpenCall={(clientId) => setScreen({ kind: 'call', clientId })}
+      onOpenWidget={(clientId, agentId) => setScreen({ kind: 'widget', clientId, agentId })}
+      onOpenCall={(clientId, agentId) => setScreen({ kind: 'call', clientId, agentId })}
       onOpenPortal={(clientId) => { window.location.hash = `#/portal/${clientId}`; setScreen({ kind: 'portal', clientId }); }}
       onOpenLanding={goHome}
       onRealState={setSellerState}

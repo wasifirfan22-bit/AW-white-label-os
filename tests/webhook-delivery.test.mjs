@@ -298,7 +298,7 @@ await check('edge function: auth, DB-loaded targets, SSRF, HMAC, honest summary'
   for (const event of WEBHOOK_DELIVERY_EVENTS) assert.ok(src.includes(`'${event}'`), event);
   assert.match(src, /row\.events\.includes\(event\)/);
   // Payload shape + signing.
-  assert.match(src, /\{ event, created_at: new Date\(\)\.toISOString\(\), data \}/);
+  assert.match(src, /\{ event, test: isTest, created_at: new Date\(\)\.toISOString\(\), data \}/); // gapwave test flag
   assert.match(src, /WEBHOOK_SIGNING_SECRET/);
   assert.match(src, /X-AW-Signature.*sha256=/);
   assert.match(src, /HMAC.*SHA-256|name: 'HMAC', hash: 'SHA-256'/);

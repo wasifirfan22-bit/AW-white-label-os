@@ -19,7 +19,12 @@
 // must not quietly burn platform quota). Only a seller with NO saved key
 // (and anon widget/demo requests, which skip the seller lookup) use the
 // platform key. A suspended/expired seller session gets 403
-// seller_expired instead of platform-key answers.
+// seller_expired instead of platform-key answers. Fail-closed: a
+// signed-in session that is NOT a live seller (client login, random
+// account, unverifiable token, seller lookup failure) gets 403
+// not_a_seller and never falls through to platform-key answers.
+// Only the anon key (public widget/demo), a live seller, and the
+// platform admin may use the platform key.
 //
 // Deploy (JWT verification ON — the Supabase gateway verifies the anon or
 // user JWT before this code runs; this function only checks presence):
@@ -33,10 +38,11 @@
 //   401  { error, code: 'unauthorized' }        (no Authorization header)
 //   403  { error, code: 'origin_not_allowed' }  (ALLOWED_ORIGINS set, Origin not in it)
 //   405  { error, code: 'method_not_allowed' }
-//   413  { error, code: 'payload_too_large' }   (body over 64 KB)
+//   413  { error, code: 'payload_too_large' }   (body over 32 KB)
 //   429  { error, code: 'rate_limited' }        (+ Retry-After header)
 //   502  { error, code: 'provider_error' | 'empty_answer' | 'seller_key_failed' }
 //   403  { error, code: 'seller_expired' }     (signed-in seller not live)
+//   403  { error, code: 'not_a_seller' }       (signed-in, not a seller)
 //   503  { error, code: 'not_configured' }      (no usable key at all:
 //                                                GEMINI_API_KEY unset and
 //                                                no seller key resolved)
@@ -45,9 +51,12 @@
 //   - Per-IP sliding-window rate limit: 30 requests/minute/IP. This is
 //     per-isolate, best-effort only — each warm isolate keeps its own
 //     in-memory counters, they reset on cold start, and it is NOT a
-//     distributed limit. It blunts casual quota-burning; a hard global
-//     limit would need a shared store (database/KV) and is future work.
-//   - Total body cap of 64 KB, checked from Content-Length before reading
+//     distributed/durable limit: N warm isolates allow roughly
+//     N x 30 requests/minute and a cold start forgets everything.
+//     It blunts casual quota-burning only. A hard global limit needs
+//     a shared durable store (a Postgres counter table like delta21's
+//     agent_counter_hits, or KV) checked before the provider call.
+//   - Total body cap of 32 KB, checked from Content-Length before reading
 //     and again on the actual bytes read.
 //   - Optional Origin allowlist via the ALLOWED_ORIGINS env var (comma
 //     separated origins, e.g. "https://app.example.com,https://example.com").
@@ -68,10 +77,10 @@ const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemin
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 const MAX_QUESTION_CHARS = 2000;
-const MAX_KNOWLEDGE_CHARS = 20000;
-const MAX_BRAIN_PROMPT_CHARS = 20000;
-const MAX_HISTORY_TURNS = 8;
-const MAX_HISTORY_TURN_CHARS = 2000;
+const MAX_KNOWLEDGE_CHARS = 8000;
+const MAX_BRAIN_PROMPT_CHARS = 8000;
+const MAX_HISTORY_TURNS = 6;
+const MAX_HISTORY_TURN_CHARS = 1000;
 const MAX_BUSINESS_NAME_CHARS = 200;
 
 function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
@@ -86,7 +95,7 @@ function json(body: unknown, status = 200, extraHeaders: Record<string, string> 
 // source. Keep it that way.
 const RATE_LIMIT_MAX_REQUESTS = 30;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 32 * 1024;
 const MAX_TRACKED_IPS = 10_000;
 
 // Best-effort client IP. cf-connecting-ip is set by the edge network and is
@@ -273,7 +282,8 @@ type SellerKeyResolution =
   | { kind: 'none' }
   | { kind: 'key'; key: string }
   | { kind: 'failed' }
-  | { kind: 'expired' };
+  | { kind: 'expired' }
+  | { kind: 'forbidden' };
 
 // Defensive: an older deployed resolver returned null on the anon/demo
 // path and the caller crashed reading `.kind` (500, 2026-12-16). Any
@@ -281,20 +291,38 @@ type SellerKeyResolution =
 function normalizeSellerResolution(value) {
   if (!value || typeof value !== 'object') return { kind: 'none' };
   if (value.kind === 'key' && typeof value.key === 'string' && value.key) return value;
-  if (value.kind === 'failed' || value.kind === 'expired' || value.kind === 'none') return value;
+  if (value.kind === 'failed' || value.kind === 'expired' || value.kind === 'none' || value.kind === 'forbidden') return value;
   return { kind: 'none' };
+}
+
+function jwtRole(token: string): string {
+  // Role claim of a gateway-verified JWT; only distinguishes the
+  // public anon key from a signed-in token, never identity itself.
+  try {
+    const payload = token.split('.')[1] ?? '';
+    const padded = payload.replace(/-/g, '+').replace(/_/g, '/')
+      + '='.repeat((4 - (payload.length % 4)) % 4);
+    const claims = JSON.parse(atob(padded)) as { role?: unknown };
+    return typeof claims.role === 'string' ? claims.role : '';
+  } catch {
+    return '';
+  }
 }
 
 async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyResolution> {
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
   const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
   const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
-  if (!supabaseUrl || !serviceKey) return { kind: 'none' };
 
   // Anon widget/demo flow: the public anon key (or, defensively, the
   // service key) is not a seller session — skip every lookup.
   const bearer = authorization.replace(/^bearer\s+/i, '').trim();
-  if (!bearer || bearer === anonKey || bearer === serviceKey) return { kind: 'none' };
+  if (!bearer) return { kind: 'forbidden' };
+  if ((anonKey && bearer === anonKey) || (serviceKey && bearer === serviceKey)) return { kind: 'none' };
+  const role = jwtRole(bearer);
+  if (role === 'anon' || role === 'service_role') return { kind: 'none' };
+  // Signed-in claim: fail closed without database env.
+  if (!supabaseUrl || !serviceKey) return { kind: 'forbidden' };
 
   const fetchJson = async (
     url: string,
@@ -323,10 +351,19 @@ async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyR
     Authorization: authorization,
   });
   const user = (userRes.data ?? {}) as { id?: string; role?: string };
-  if (!userRes.ok || !user.id || user.role === 'anon') return { kind: 'none' };
+  if (!userRes.ok || !user.id || user.role === 'anon') return { kind: 'forbidden' };
+
+  // Platform admin may use the platform key; other signed-in
+  // non-sellers are refused at the seller lookup below.
+  const adminRes = await fetchJson(
+    `${supabaseUrl}/rest/v1/platform_admins?select=user_id&user_id=eq.${encodeURIComponent(user.id)}&limit=1`,
+    serviceHeaders,
+  );
+  if (adminRes.ok && Array.isArray(adminRes.data) && adminRes.data.length > 0) return { kind: 'none' };
 
   // User -> own seller row (any status, so expiry can be told honestly
-  // apart from "not a seller at all" — clients/owner keep platform path).
+  // User -> own seller row (any status, so expiry is told honestly
+  // apart from not-a-seller; non-sellers fail closed above/below).
   const sellerRes = await fetchJson(
     `${supabaseUrl}/rest/v1/sellers?select=id,status,expires_at&user_id=eq.${encodeURIComponent(user.id)}&limit=1`,
     serviceHeaders,
@@ -334,7 +371,7 @@ async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyR
   const seller = Array.isArray(sellerRes.data)
     ? (sellerRes.data[0] as { id?: string; status?: string; expires_at?: string | null } | undefined)
     : undefined;
-  if (!sellerRes.ok || !seller?.id) return { kind: 'none' };
+  if (!sellerRes.ok || !seller?.id) return { kind: 'forbidden' };
   if (
     seller.status !== 'active' ||
     (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now())
@@ -510,6 +547,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (sellerResolution.kind === 'expired') {
     return json(
       { error: 'Your seller account is not active. Please renew or contact support to continue.', code: 'seller_expired' },
+      403,
+    );
+  }
+  if (sellerResolution.kind === 'forbidden') {
+    return json(
+      { error: 'This account does not have seller AI access. Please sign in with your seller account.', code: 'not_a_seller' },
       403,
     );
   }

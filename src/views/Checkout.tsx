@@ -5,6 +5,7 @@ import { isRealMode } from '../lib/supabase';
 import { loadCheckoutPaymentDetails, submitPaymentRequest, validatePromo } from '../lib/realData';
 import { clearCheckoutDraft, loadCheckoutDraft, saveCheckoutDraft } from '../lib/drafts';
 import { referralFromHash } from '../lib/clientShare';
+import { applyPageSeo } from '../lib/marketing';
 
 interface DemoSubmitInput {
   name: string;
@@ -124,6 +125,10 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
   const submittingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    applyPageSeo({ title: 'Checkout — AW White Label Hub', description: 'Start your yearly white-label seller account. Pay by the methods shown at checkout; card and PayPal are Setup pending.' });
+  }, []);
+
   const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
   const total = appliedPromo ? discountedFee(baseFee, appliedPromo.percentOff) : baseFee;
 
@@ -177,6 +182,38 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
     }
     setAppliedPromo({ code, percentOff });
   }
+
+  // A promo code restored from a saved draft may be stale (expired,
+  // used up, or changed by the owner since the draft was saved).
+  // Re-validate it once on load: apply it only if still valid, else
+  // clear it and say so — never show a discounted total we cannot honour.
+  const draftPromoCheckedRef = useRef(false);
+  useEffect(() => {
+    if (draftPromoCheckedRef.current) return;
+    const draftCode = (savedDraft?.promoInput ?? '').trim().toUpperCase();
+    if (!draftCode) { draftPromoCheckedRef.current = true; return; }
+    draftPromoCheckedRef.current = true;
+    let cancelled = false;
+    setPromoBusy(true);
+    liveValidate(draftCode).then(({ percentOff, error }) => {
+      if (cancelled) return;
+      setPromoBusy(false);
+      if (error) {
+        setPromoError('We could not re-check your saved promo code. Tap Apply to check it again.');
+        return;
+      }
+      if (percentOff === null) {
+        setPromoInput('');
+        setAppliedPromo(null);
+        setPromoError('Your saved promo code is no longer valid, so it was removed. Your total is the full yearly fee.');
+        return;
+      }
+      setAppliedPromo({ code: draftCode, percentOff });
+    }).catch(() => { if (!cancelled) setPromoBusy(false); });
+    return () => { cancelled = true; };
+    // Runs once for the restored draft; liveValidate reads current mode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function removePromo() {
     setAppliedPromo(null);
@@ -345,10 +382,39 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               </div>
             </div>
 
+            {availableMethods.length === 0 ? (
+              <div className="co-summary" role="alert">
+                <p><strong>{isRealMode && !checkoutDetails ? 'Checking payment options…' : 'Payment methods are not set up yet.'}</strong></p>
+                <p className="muted">
+                  Card (Stripe) and PayPal are Setup pending.
+                  {isRealMode && !checkoutDetails
+                    ? ' One moment while we load the available methods.'
+                    : ' You can fill this form, but before paying please message us on WhatsApp for current payment details — do not send money to any other account.'}
+                </p>
+                {!(isRealMode && !checkoutDetails) && (
+                  <a className="pill-btn outline" href={WA} target="_blank" rel="noreferrer">Ask on WhatsApp first</a>
+                )}
+              </div>
+            ) : (
+              <p className="muted small">
+                Payment available at Step 2: {availableMethods.map((m) => METHOD_LABELS[m]).join(' · ')}.
+                Card (Stripe) and PayPal: Setup pending.
+              </p>
+            )}
+
             <div className="co-promo-row">
               <input
                 value={promoInput}
-                onChange={(e) => { setPromoInput(e.target.value); setPromoError(''); }}
+                onChange={(e) => {
+                  setPromoInput(e.target.value);
+                  setPromoError('');
+                  // Editing the code after applying makes the applied
+                  // discount stale — drop it until Apply re-validates.
+                  if (appliedPromo && e.target.value.trim().toUpperCase() !== appliedPromo.code) {
+                    setAppliedPromo(null);
+                    setPromoError('Promo removed — tap Apply to check the new code.');
+                  }
+                }}
                 placeholder="Promo code"
                 aria-label="Promo code"
                 autoComplete="off"
@@ -411,7 +477,13 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
 
             <label className="co-consent">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-              <span>I agree to the seller terms and understand my account is activated after payment verification.</span>
+              <span>
+                I agree to the{' '}
+                <a href="#/terms" target="_blank" rel="noreferrer">Terms of Service</a>,{' '}
+                <a href="#/privacy" target="_blank" rel="noreferrer">Privacy Policy</a> and{' '}
+                <a href="#/refund-policy" target="_blank" rel="noreferrer">Refund Policy</a>,
+                and understand my account is activated after payment verification.
+              </span>
             </label>
 
             <button
@@ -487,7 +559,18 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                   {selectedMethod === 'easypaisa' && settings.easypaisa?.trim() && (
                     <CopyField label="Easypaisa number" value={settings.easypaisa.trim()} />
                   )}
-                  <p className="muted small">Send ${total.toLocaleString()} to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
+                  {(selectedMethod === 'jazzcash' || selectedMethod === 'easypaisa') ? (
+                    <p className="muted small">
+                      {METHOD_LABELS[selectedMethod]} settles in PKR: send the PKR equivalent of{' '}
+                      <strong>${total.toLocaleString()} USD</strong>
+                      {appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''} at the exchange
+                      rate on the day you pay. If you are unsure of the exact PKR amount, message us
+                      on WhatsApp before sending and we will confirm it — then upload the receipt
+                      showing the amount sent.
+                    </p>
+                  ) : (
+                    <p className="muted small">Send ${total.toLocaleString()} USD to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
+                  )}
                 </div>
 
                 <div className="co-upload">

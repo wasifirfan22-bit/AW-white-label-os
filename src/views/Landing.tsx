@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee } from '../lib/config';
+import { MARKETING_PAGES, applyPageSeo, buildFaq, DEFAULT_SEO } from '../lib/marketing';
 import LandingDemoAgent from '../components/LandingDemoAgent';
 import { SiteFooter } from '../components/SiteChrome';
 import { HERO_HEAD_IMAGE } from '../assets/heroHead';
@@ -90,6 +91,8 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
 
   const effectiveFee = effectiveYearlyFee(settings);
   const feeText = `$${effectiveFee.toLocaleString('en-US')} USD/year`;
+
+  useEffect(() => { applyPageSeo(DEFAULT_SEO); }, []);
 
   const goCheckout = useCallback(() => {
     if (onGetStarted) onGetStarted();
@@ -254,6 +257,13 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             <img src="/logo.svg" alt={`${COMPANY_NAME} logo`} className="logo" />
             <span className="cine-brand-name">{PLATFORM_NAME}</span>
           </div>
+          <nav className="cine-top-actions" aria-label="Main" style={{ flexWrap: 'wrap' }}>
+            <a className="cine-signin" href="#/platform-overview">Platform</a>
+            <a className="cine-signin" href="#/demo">Live demo</a>
+            <a className="cine-signin" href="#/pricing">Pricing</a>
+            <a className="cine-signin" href="#/playbook">Playbook</a>
+            <a className="cine-signin" href="#/faq">FAQ</a>
+          </nav>
           <div className="cine-top-actions">
             <button
               type="button"
@@ -302,7 +312,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             <div className="cine-agent-id">
               <span className="cine-agent-name">Ava</span>
               <span className="cine-agent-role">AI assistant</span>
-              <span className="cine-greet-2">Hi, I&rsquo;m Ava. Talk to me — I&rsquo;ll show you how it works.</span>
+              <span className="cine-greet-2">Hi, I&rsquo;m Ava, the demo assistant. Talk to me — I&rsquo;ll show you how it works.</span>
               <button type="button" className="cine-talk-btn" onClick={openPanelTalk}>Talk to Ava</button>
               <a className="cine-talk-btn cine-demo-link" href="#/demo">View live demo dashboard</a>
               <span className="cine-orb-state" role="status" aria-live="polite">
@@ -342,12 +352,73 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
         </article>
 
         <article className="cine-card">
-          <p className="cine-card-eyebrow">Seller community</p>
-          <h2>Grow with other sellers.</h2>
-          <p>Setup help and selling ideas, direct from us.</p>
-          <a className="cine-link" href={WA} target="_blank" rel="noreferrer">
-            Join the conversation <span aria-hidden="true">→</span>
+          <p className="cine-card-eyebrow">Seller community — waitlist</p>
+          <h2>Community opening soon.</h2>
+          <p>It is not live yet, so we will not pretend otherwise. Join the waitlist and we will tell you when it opens. Until then, setup help comes direct from us.</p>
+          <a className="cine-link" href="#/community">
+            Join the waitlist <span aria-hidden="true">→</span>
           </a>
+        </article>
+      </section>
+
+
+      <section className="cine-cards" aria-label="Capabilities">
+        {(['ai-call-agents', 'website-chatbots', 'client-portal'] as const).map((slug) => {
+          const page = MARKETING_PAGES[slug];
+          return (
+            <article className="cine-card" key={slug}>
+              <p className="cine-card-eyebrow">{page.eyebrow}</p>
+              <h2>{page.title}</h2>
+              <p>{page.intro}</p>
+              <a className="cine-link" href={`#/${slug}`}>Learn more <span aria-hidden="true">→</span></a>
+            </article>
+          );
+        })}
+      </section>
+
+      <section className="cine-cards" aria-label="How it works and use cases">
+        <article className="cine-card">
+          <p className="cine-card-eyebrow">How it works</p>
+          <h2>From sign-up to first client.</h2>
+          <ol>
+            {(MARKETING_PAGES['how-it-works'].sections[0].bullets ?? []).map((step) => (
+              <li key={step}>{step.replace(/^\d+\.\s*/, '')}</li>
+            ))}
+          </ol>
+          <a className="cine-link" href="#/how-it-works">See the full process <span aria-hidden="true">→</span></a>
+        </article>
+        <article className="cine-card">
+          <p className="cine-card-eyebrow">Use cases</p>
+          <h2>Built for businesses that live on enquiries.</h2>
+          <ul>
+            {(MARKETING_PAGES['use-cases'].sections[0].bullets ?? []).map((u) => <li key={u}>{u}</li>)}
+          </ul>
+          <a className="cine-link" href="#/use-cases">All use cases <span aria-hidden="true">→</span></a>
+        </article>
+        <article className="cine-card">
+          <p className="cine-card-eyebrow">Honest status</p>
+          <h2>What is live, what is Setup pending.</h2>
+          <p>
+            Live today: seller dashboard, agent and chatbot builders, browser test calls,
+            client portals, landing pages and payment links. Setup pending: real phone
+            calls/numbers, WhatsApp Business messaging, card (Stripe)/PayPal checkout and
+            custom-domain routing — they switch on when their provider accounts connect.
+          </p>
+          <a className="cine-link" href="#/ai-integrations">Integration status <span aria-hidden="true">→</span></a>
+        </article>
+      </section>
+
+      <section className="cine-cards" aria-label="Frequently asked questions">
+        <article className="cine-card" style={{ gridColumn: '1 / -1' }}>
+          <p className="cine-card-eyebrow">FAQ</p>
+          <h2>Questions, answered plainly.</h2>
+          {buildFaq(effectiveFee, effectivePhonePriceUsd(settings), effectiveDomainPriceUsd(settings)).slice(0, 6).map((item) => (
+            <details key={item.q}>
+              <summary>{item.q}</summary>
+              <p>{item.a}</p>
+            </details>
+          ))}
+          <a className="cine-link" href="#/faq">Read all questions <span aria-hidden="true">→</span></a>
         </article>
       </section>
 

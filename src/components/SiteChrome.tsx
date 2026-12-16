@@ -29,7 +29,15 @@ const PLATFORM_LINKS: Array<[string, string]> = [
   ['Pricing', '#/pricing'],
 ];
 const RESOURCE_LINKS: Array<[string, string]> = [
+  ['Learn more', '#/learn-more'],
+  ['Seller playbook', '#/playbook'],
+  ['Sales resources', '#/sales-resources'],
+  ['Affiliate', '#/affiliate'],
   ['Income calculator', '#/income-calculator'],
+  ['Tutorials', '#/tutorials'],
+  ['Help', '#/help'],
+  ['Support', '#/support'],
+  ['Community waitlist', '#/community'],
   ['FAQ', '#/faq'],
 ];
 const LEGAL_LINKS: Array<[string, string]> = [
@@ -52,7 +60,9 @@ export function SiteHeader({ onHome, onSignIn, onGetStarted, signedIn, onDashboa
         <a className="site-nav-link" href="#/platform-overview">Platform</a>
         <a className="site-nav-link" href="#/ai-call-agents">Call agents</a>
         <a className="site-nav-link" href="#/website-chatbots">Chatbots</a>
+        <a className="site-nav-link" href="#/demo">Live demo</a>
         <a className="site-nav-link" href="#/pricing">Pricing</a>
+        <a className="site-nav-link" href="#/playbook">Playbook</a>
         <a className="site-nav-link" href="#/faq">FAQ</a>
       </nav>
       <div className="row-actions">
@@ -104,6 +114,11 @@ export function SiteFooter({ onSignIn, supportEmail }: Pick<ChromeProps, 'onSign
           ) : null}
         </div>
       </div>
+      <p className="muted small" style={{ padding: '0 24px' }}>
+        Honest status: real phone calls, WhatsApp Business messaging, card (Stripe)/PayPal
+        checkout and custom-domain routing are Setup pending until their provider accounts
+        are connected. Browser test calls, chatbots, client portals and payment links work today.
+      </p>
       <div className="pricing-footer-bar">
         <span>© {new Date().getFullYear()} {COMPANY_NAME}. All rights reserved.</span>
       </div>

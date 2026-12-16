@@ -1,23 +1,22 @@
 // Gemini-backed answers for the demo agent and widget chatbot.
-// The API key comes ONLY from the environment (VITE_GEMINI_API_KEY, set in
-// AI Studio env vars). Keys are never hardcoded, never committed and never
-// logged. The model actually called is the one the seller picked in Agent
-// Studio — only real Gemini models are offered there (Batch 9 fixed the old
-// display-only GPT-4.1/Claude list). When no key is configured, or a call
-// fails, callers fall back to the keyword matcher in chatbot.ts, so the
-// chat always answers.
+// The platform Gemini key is a SERVER secret only (GEMINI_API_KEY on
+// the gemini-proxy Edge Function) — never put a Gemini key in a
+// VITE_* variable or any browser env: anything shipped to the
+// browser is public. A seller's own key is typed once into Settings
+// and sent to the seller-keys function for encrypted server storage;
+// it is never kept in the browser and never returned to it.
+// The model actually called is the one the seller picked in Agent
+// Studio — only real Gemini models are offered there. When the proxy
+// is unavailable, callers fall back to the keyword matcher in
+// chatbot.ts, so the chat always answers.
 //
-// SECURITY NOTE (Phase 2 server proxy): when Supabase env is set, answers
-// go through our own server endpoint first (gemini-proxy Edge Function) —
-// the Gemini key is attached server-side and never reaches the browser.
-// Only if the proxy is not configured / not answering does this module
-// fall back to the pre-existing direct path with the platform browser env
-// key, which IS visible in the shipped JS bundle and in network requests
-// (x-goog-api-key header) to anyone who opens devtools; that fallback is
-// NOT claimed secure against key theft, and removing the browser key once
-// the proxy is verified live is the end state. A seller's own key is only ever typed into Settings and sent once to
-// the seller-keys function for encrypted server storage; it is never
-// kept in the browser and never returned to it.
+// Legacy note: getPlatformGeminiKey below still reads a browser env
+// key if an old build happens to carry one, purely so those builds
+// keep answering during migration. Do not set it in new builds.
+// That fallback is NEVER used after a terminal proxy refusal
+// (seller_expired / seller_key_failed / not_a_seller): an expired
+// seller or a broken seller key must not quietly burn a platform
+// browser key.
 
 // Only models this app can actually call (Gemini API). Legacy stored names
 // such as "GPT-4.1" or "Claude Sonnet" are normalised to the default below
@@ -129,6 +128,14 @@ let cachedGeminiStatus: GeminiConnectionStatus | null = null;
 // "AI not connected"). Never contains a key or user content.
 export interface GeminiFailure { status: number; code: string; retryAfterSeconds?: number }
 let lastGeminiFailure: GeminiFailure | null = null;
+// Terminal proxy refusals: the server has judged this caller (expired
+// seller, broken seller key, signed-in non-seller). Falling back to a
+// browser key after one of these would defeat the server gate, so
+// askGeminiDetailed/askSellerAssistant return null instead.
+export function isTerminalProxyFailureCode(code: string): boolean {
+  return code === 'seller_expired' || code === 'seller_key_failed' || code === 'not_a_seller';
+}
+let proxyTerminalFailure = false;
 export function getLastGeminiFailure(): GeminiFailure | null { return lastGeminiFailure; }
 
 /** Honest proxy state for the UI: 'verified' only after a real proxy
@@ -149,6 +156,7 @@ export function resetGeminiProxySession(): void {
   directFailedThisSession = false;
   cachedGeminiStatus = null;
   lastGeminiFailure = null;
+  proxyTerminalFailure = false;
 }
 
 interface GeminiProxyPayload {
@@ -162,7 +170,7 @@ interface GeminiProxyPayload {
 }
 
 /**
- * Keep the proxy body safely under the server's 64 KB cap. AI Home
+ * Keep the proxy body safely under the server's 32 KB cap. AI Home
  * history is unbounded (persisted chats), and knowledge + brain
  * prompt can each be large — an oversized body got a 413 and, with
  * the old session-fail flag, AI stayed offline. The server only uses
@@ -172,12 +180,12 @@ export function capProxyPayload(payload: GeminiProxyPayload): GeminiProxyPayload
   return {
     ...payload,
     question: payload.question.slice(0, 2000),
-    knowledge: payload.knowledge.slice(0, 12000),
-    brainPrompt: payload.brainPrompt.slice(0, 16000),
+    knowledge: payload.knowledge.slice(0, 8000),
+    brainPrompt: payload.brainPrompt.slice(0, 8000),
     businessName: payload.businessName.slice(0, 200),
     history: (payload.history ?? [])
       .slice(-6)
-      .map((t) => ({ role: t.role, text: (t.text ?? '').slice(0, 1500) })),
+      .map((t) => ({ role: t.role, text: (t.text ?? '').slice(0, 1000) })),
   };
 }
 
@@ -280,6 +288,7 @@ async function tryGeminiProxy(
       proxyFailedThisSession = true;
       if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
       proxyRetryAfterMs = Date.now() + proxyCooldownMs(providerStatus === 429 ? 429 : res.status, retryAfter);
+      proxyTerminalFailure = isTerminalProxyFailureCode(code);
       lastGeminiFailure = {
         status: providerStatus === 429 ? 429 : res.status,
         code: code || (providerStatus ? `provider_${providerStatus}` : ''),
@@ -301,6 +310,7 @@ async function tryGeminiProxy(
       return null;
     }
     proxyVerified = true;
+    proxyTerminalFailure = false;
     lastGeminiFailure = null;
     proxyFailedThisSession = false;
     proxyRetryAfterMs = 0;
@@ -493,6 +503,12 @@ export async function askGeminiDetailed(
     { forceAnon: opts.forceAnon },
   );
   if (proxied) return proxied;
+  if (proxyTerminalFailure) {
+    // Expired seller / broken seller key / non-seller: no browser-key
+    // fallback — the keyword matcher answers honestly instead.
+    console.info('[Gemini] terminal proxy refusal — no direct fallback');
+    return null;
+  }
   const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
   if (!key) {
     // Visible in the AI Studio debug panel: distinguishes "no proxy answer
@@ -608,6 +624,10 @@ export async function askSellerAssistant(
     { forceAnon: context.forceAnon },
   );
   if (proxied) return proxied;
+  if (proxyTerminalFailure) {
+    console.info('[Gemini] AI Home: terminal proxy refusal — no direct fallback');
+    return null;
+  }
   const key = getPlatformGeminiKey();
   if (!key || !isGeminiApiKey(key)) {
     console.info('[Gemini] AI Home: no server proxy answer and no usable API key — offline answer will be shown');

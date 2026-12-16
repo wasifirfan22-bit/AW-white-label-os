@@ -17,7 +17,7 @@ for (const slug of ['white-label','platform-overview','ai-call-agents','website-
   'cookie-policy','acceptable-use','data-processing']) {
   assert.match(marketing, new RegExp(`'${slug}'`), slug);
 }
-assert.match(app, /'income-calculator','faq','terms'/);
+assert.match(app, /'income-calculator','faq','affiliate','playbook','sales-resources','learn-more','help','tutorials','support','community','terms'/); // gapwave pages added
 assert.match(app, /kind: 'marketing'/);
 
 // Canonical signup: every CTA goes to checkout; aliases resolve there too.
@@ -27,7 +27,7 @@ assert.doesNotMatch(marketing + view + chrome, /create-account|invitation/i);
 
 // FAQ breadth + same price source as pricing/checkout (no hard-coded fee).
 const faqCount = (marketing.match(/\{ q: '/g) || []).length;
-assert.equal(faqCount, 22, `FAQ count ${faqCount}`);
+assert.equal(faqCount, 28, `FAQ count ${faqCount}`); // gapwave added 6 (affiliate/domain/support/export/pending/community)
 assert.match(view, /effectiveYearlyFee\(settings\)/);
 assert.match(marketing, /buildFaq\(feeUsd/);
 assert.doesNotMatch(marketing, /\$249|99,900|69,900|PKR/);

@@ -1,5 +1,7 @@
 node_modules
 dist
 dist-real/
-.env.local
+.env
+.env.*
+!.env.example
 *.log

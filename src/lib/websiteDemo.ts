@@ -7,14 +7,93 @@
 // extractor (pickKnowledgeLines) is used. Nothing is ever invented — a
 // demo built from a URL only knows what the site actually said.
 
-import { extractVisibleText, pickKnowledgeLines } from './websiteText';
-import { askGemini } from './gemini';
+import { extractVisibleText, pickKnowledgeLines } from './websiteText.ts';
+import { askGemini } from './gemini.ts';
 
 export type WebsiteFetchResult =
   | { ok: true; url: string; text: string; lines: string[] }
   | { ok: false; url: string; reason: string };
 
 const FETCH_TIMEOUT_MS = 15000;
+// Response bodies are read with a hard cap: a hostile/huge page must
+// not be buffered whole in the seller's browser.
+export const MAX_WEBSITE_BODY_BYTES = 512 * 1024;
+export const MAX_READER_BODY_BYTES = 64 * 1024;
+
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4 || parts.some((x) => !/^\d{1,3}$/.test(x))) return false;
+  const [a, b] = parts.map(Number);
+  if (parts.some((x) => Number(x) > 255)) return true; // malformed = blocked
+  return a === 0 || a === 10 || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224;
+}
+
+/** True for localhost / private / intranet hosts that a pasted
+ *  "business website" must never point at (SSRF-style targets and
+ *  the seller's own machine/network). Pure — unit-tested. */
+export function isBlockedWebsiteHost(hostname: string): boolean {
+  let host = (hostname || '').trim().toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (!host || host === 'localhost') return true;
+  if (['.localhost', '.local', '.internal', '.intranet', '.home', '.corp', '.lan', '.onion']
+    .some((suffix) => host.endsWith(suffix))) return true;
+  if (host.includes(':')) {
+    // IPv6 literal: loopback, unspecified, link-local, unique-local,
+    // multicast, and IPv4-mapped private addresses are blocked.
+    if (host === '::1' || host === '::') return true;
+    if (/^fe[89ab]/.test(host) || /^f[cd]/.test(host) || /^ff/.test(host)) return true;
+    const mapped = host.match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) return isPrivateIpv4(mapped[1]);
+    const mappedHex = host.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    return false;
+  }
+  if (isPrivateIpv4(host)) return true;
+  // Single-label hosts are intranet names, never public websites.
+  if (!host.includes('.')) return true;
+  return false;
+}
+
+/** Read a response body as text with a byte cap (streaming when
+ *  available, so an endless/huge body is cut off, not buffered). */
+export async function readBodyCapped(res: Response, maxBytes: number): Promise<string> {
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    return (await res.text()).slice(0, maxBytes);
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      chunks.push(value.slice(0, value.byteLength - (total - maxBytes)));
+      await reader.cancel().catch(() => {});
+      break;
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
 
 export function normaliseUrl(raw: string): string {
   const trimmed = (raw || '').trim();
@@ -28,6 +107,13 @@ export function normaliseUrl(raw: string): string {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only http:// and https:// websites can be fetched.');
+  }
+  // Strip embedded credentials: they must never be sent to the site,
+  // the text reader, or stored with the demo.
+  parsed.username = '';
+  parsed.password = '';
+  if (isBlockedWebsiteHost(parsed.hostname)) {
+    throw new Error('That address is a private or local address, not a public business website. Paste the public website URL instead.');
   }
   return parsed.toString();
 }
@@ -64,11 +150,21 @@ async function fetchDirect(url: string): Promise<WebsiteFetchResult> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, credentials: 'omit' });
     if (!res.ok) {
       return { ok: false, url, reason: `The site answered ${res.status} — it could not be read. Paste the site text instead.` };
     }
-    const html = await res.text();
+    // A redirect must not bounce the fetch onto a private/local host.
+    if (res.url) {
+      try {
+        if (isBlockedWebsiteHost(new URL(res.url).hostname)) {
+          return { ok: false, url, reason: 'The site redirected to a private or local address, so it was not read. Paste the site text instead.' };
+        }
+      } catch {
+        return { ok: false, url, reason: 'The site redirected somewhere unreadable. Paste the site text instead.' };
+      }
+    }
+    const html = await readBodyCapped(res, MAX_WEBSITE_BODY_BYTES);
     const text = extractVisibleText(html);
     if (text.length < 80) {
       return { ok: false, url, reason: 'The site loaded but almost no readable text was found (it may be image-only or JavaScript-only). Paste the site text instead.' };
@@ -90,9 +186,9 @@ async function fetchViaReader(url: string): Promise<WebsiteFetchResult> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(`https://r.jina.ai/${url}`, { signal: controller.signal });
+    const res = await fetch(`https://r.jina.ai/${url}`, { signal: controller.signal, credentials: 'omit' });
     if (!res.ok) return { ok: false, url, reason: `Reader answered ${res.status}.` };
-    const text = (await res.text()).trim().slice(0, 12000);
+    const text = (await readBodyCapped(res, MAX_READER_BODY_BYTES)).trim().slice(0, 12000);
     if (text.length < 80) {
       return { ok: false, url, reason: 'The reader returned almost no text.' };
     }

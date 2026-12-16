@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import TestCall from './TestCall';
 import type { Agent, Brand, CallDoneResult, ChatMessage, Client, KnowledgeSource } from '../lib/types';
 import ChatWidget from '../components/ChatWidget';
 import { isRealMode } from '../lib/supabase';
 import SellerBrandMark from '../components/SellerBrandMark';
 import { brandFromLocalBrand } from '../lib/sellerBrand';
-import { incrementAgentCalls, insertPublicBooking, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
-import { appointmentFromCollected, parseAppointmentDateTime } from '../lib/bookings';
+import { incrementAgentCalls, incrementAgentChats, insertPublicBooking, insertPublicCall, insertPublicLead, loadPublicAgent, type PublicAgentBundle } from '../lib/realData';
+import { appointmentFromCollected, buildBookingFromCollected, parseAppointmentDateTime } from '../lib/bookings';
+import { newChatSessionId, persistChatSession, shouldPersistChat } from '../lib/chatPersist';
+import { fireWebhookEvent } from '../lib/webhooks';
 
 interface Props {
   agentId: string;
@@ -71,47 +73,42 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
       const summary = Object.entries(data).map(([k, v]) => `${k}: ${v}`).join(' · ');
       const appointment = appointmentFromCollected(data);
       setSaveNotice({ ok: true, text: 'Saving your details…' });
-      // Save lead + call record (+ booking when an appointment was given)
-      // and tell the visitor honestly if any of it failed — never claim
-      // success from a console-only error.
-      const jobs: Array<{ label: string; run: Promise<{ error: string | null }> }> = [
-        {
-          label: 'your contact details',
-          run: insertPublicLead({
-            sellerId: bundle.sellerId,
-            clientId: bundle.client.id,
-            agentId: bundle.agent.id,
-            name: data.name || 'Test Call Visitor',
-            phone: data.phone || '—',
-            note: `Lead from test call: ${summary}`,
-            source: 'test_call',
-            collectedData: data,
-          }),
-        },
-        {
-          label: 'the call record',
-          run: insertPublicCall({
+      void (async () => {
+        const failed: string[] = [];
+        // Lead first: the booking carries the DB lead id.
+        const leadRes = await insertPublicLead({
+          sellerId: bundle.sellerId,
+          clientId: bundle.client.id,
+          agentId: bundle.agent.id,
+          name: data.name || 'Test Call Visitor',
+          phone: data.phone || '—',
+          note: `Lead from test call: ${summary}`,
+          source: 'test_call',
+          collectedData: data,
+        });
+        const leadJob = { label: 'your contact details' };
+        if (leadRes.error || !leadRes.leadId) failed.push(leadJob.label);
+        else void fireWebhookEvent('lead_captured', { leadId: leadRes.leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: data.name || 'Test Call Visitor', phone: data.phone || '—', note: `Lead from test call: ${summary}`, collectedData: data });
+        const jobs: Array<Promise<{ error: string | null }>> = [
+          insertPublicCall({
             agentId: bundle.agent.id,
             clientId: bundle.client.id,
             callerNumber: data.phone || '—',
             summary: `Lead from test call: ${summary}`,
             transcript: result.transcript,
             durationSec: result.durationSec,
+          }).then((r) => {
+            if (!r.error) void fireWebhookEvent('call_ended', { clientId: bundle.client.id, agentId: bundle.agent.id, caller: data.phone || '—', summary, durationSec: result.durationSec, collectedData: data });
+            return r;
           }),
-        },
-      ];
-      if (appointment) {
-        // Structured start, read now in the agent's timezone; null when
-        // the visitor's words were ambiguous (free text still saved).
-        const parsed = parseAppointmentDateTime(appointment, {
-          timezone: bundle.agent.timezone,
-        });
-        jobs.push({
-          label: 'your appointment booking',
-          run: insertPublicBooking({
+        ];
+        if (appointment) {
+          const parsed = parseAppointmentDateTime(appointment, { timezone: bundle.agent.timezone });
+          jobs.push(insertPublicBooking({
             sellerId: bundle.sellerId,
             clientId: bundle.client.id,
             agentId: bundle.agent.id,
+            leadId: leadRes.leadId ?? undefined,
             name: data.name || 'Test Call Visitor',
             phone: data.phone || '—',
             service: data.service || '',
@@ -119,22 +116,21 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
             appointmentAt: parsed?.appointmentAt ?? null,
             appointmentTimezone: parsed?.timezone ?? null,
             source: 'test_call',
-          }),
+          }).then((r) => {
+            if (!r.error) void fireWebhookEvent('booking_created', { bookingId: r.bookingId, leadId: leadRes.leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: data.name || 'Test Call Visitor', phone: data.phone || '—', service: data.service || '', appointment, appointmentAt: parsed?.appointmentAt ?? null, appointmentTimezone: parsed?.timezone ?? null, status: 'booked' });
+            return r;
+          }));
+        }
+        // Call-count bump is best-effort only (authenticated-only RPC);
+        // it must never decide the visitor's success message.
+        void incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).catch(() => {});
+        const labels = (appointment
+          ? [{ label: 'the call record' }, { label: 'your appointment booking' }]
+          : [{ label: 'the call record' }]).map((j) => j.label);
+        const results = await Promise.allSettled(jobs);
+        results.forEach((r, idx) => {
+          if (r.status === 'rejected' || r.value.error) failed.push(labels[idx]);
         });
-      }
-      // Call-count bump is NOT part of the visitor's success criteria:
-      // increment_agent_calls is authenticated-only (owning seller/admin),
-      // so it always fails for an anonymous test-link visitor and must
-      // never make them think their details were not saved. The saved
-      // call record above is what usage counts fall back to. Fire it
-      // best-effort and silently (it still counts when a signed-in seller
-      // tests their own link); ignore the result either way.
-      void incrementAgentCalls(bundle.agent.id, bundle.agent.callsCount ?? 0).catch(() => {});
-      Promise.allSettled(jobs.map((j) => j.run)).then((results) => {
-        const failed = results
-          .map((r, idx) => ({ r, label: jobs[idx].label }))
-          .filter(({ r }) => r.status === 'rejected' || r.value.error)
-          .map(({ label }) => label);
         if (failed.length) {
           console.error('Test-link save failed for:', failed.join(', '));
           setSaveNotice({
@@ -149,10 +145,102 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
               : 'Thank you — your details were saved and sent to the business.',
           });
         }
-      });
+      })();
       return;
     }
     onCallDone(result);
+  }
+
+  // Test-link chat: count the session once, persist the transcript,
+  // and save lead + booking with honest success (return false on any
+  // failure so the widget offers a retry instead of claiming sent).
+  const countedChatAgentRef = useRef<string | null>(null);
+  const chatSessionRef = useRef<{ agentId: string; sessionId: string } | null>(null);
+  const savedChatLeadRef = useRef<{ key: string; leadId: string } | null>(null);
+  function handleChatMessages(msgs: ChatMessage[]) {
+    setChatMessages(msgs);
+    if (!isRealMode || demoSnapshot || !bundle) return;
+    if (shouldPersistChat(msgs)) {
+      if (chatSessionRef.current?.agentId !== bundle.agent.id) {
+        chatSessionRef.current = { agentId: bundle.agent.id, sessionId: newChatSessionId() };
+      }
+      persistChatSession(bundle.agent.id, chatSessionRef.current.sessionId, msgs).then(({ error }) => {
+        if (error) console.error('Chat transcript save failed:', error);
+      });
+    }
+    if (countedChatAgentRef.current === bundle.agent.id) return;
+    if (!msgs.some((m) => m.role === 'user')) return;
+    countedChatAgentRef.current = bundle.agent.id;
+    incrementAgentChats(bundle.agent.id).then(({ error }) => {
+      if (error) console.error('Chat count update failed:', error);
+    });
+  }
+
+  async function handleChatLead(leadName: string, leadPhone: string, note: string, collectedData?: Record<string, string>): Promise<boolean> {
+    if (demoSnapshot || !isRealMode) {
+      setSaveNotice({ ok: true, text: 'Sample demo — chat details stay in this browser and were not sent to any business.' });
+      return true;
+    }
+    if (!bundle) {
+      setSaveNotice({ ok: false, text: 'Sorry — we could not save your details. Please contact the business directly.' });
+      return false;
+    }
+    const data = collectedData ?? {};
+    const key = `${leadName}|${leadPhone}|${JSON.stringify(data)}`;
+    let leadId = savedChatLeadRef.current?.key === key ? savedChatLeadRef.current.leadId : null;
+    if (!leadId) {
+      const res = await insertPublicLead({
+        sellerId: bundle.sellerId,
+        clientId: bundle.client.id,
+        agentId: bundle.agent.id,
+        name: leadName,
+        phone: leadPhone,
+        note: note || 'Lead from test-link chat',
+        source: 'chat_widget',
+        collectedData: data,
+      });
+      if (res.error || !res.leadId) {
+        setSaveNotice({ ok: false, text: 'Sorry — we could not save your details. Please contact the business directly.' });
+        return false;
+      }
+      leadId = res.leadId;
+      savedChatLeadRef.current = { key, leadId };
+      void fireWebhookEvent('lead_captured', { leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: leadName, phone: leadPhone, note, collectedData: data });
+    }
+    const booking = buildBookingFromCollected({
+      leadId,
+      clientId: bundle.client.id,
+      agentId: bundle.agent.id,
+      name: leadName,
+      phone: leadPhone,
+      collected: data,
+      source: 'chat_widget',
+      timezone: bundle.agent.timezone,
+    });
+    if (booking) {
+      const res = await insertPublicBooking({
+        sellerId: bundle.sellerId,
+        clientId: bundle.client.id,
+        agentId: bundle.agent.id,
+        leadId,
+        name: booking.name,
+        phone: booking.phone,
+        service: booking.service ?? '',
+        appointment: booking.appointment,
+        appointmentAt: booking.appointmentAt,
+        appointmentTimezone: booking.appointmentTimezone,
+        source: 'chat_widget',
+      });
+      if (res.error) {
+        setSaveNotice({ ok: false, text: 'Sorry — your details were saved but the appointment booking was not. Please contact the business directly to confirm your appointment.' });
+        return false;
+      }
+      void fireWebhookEvent('booking_created', { bookingId: res.bookingId, leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
+      setSaveNotice({ ok: true, text: 'Thank you — your details and appointment request were saved. The business will confirm shortly.' });
+      return true;
+    }
+    setSaveNotice({ ok: true, text: 'Thank you — your details were saved and sent to the business.' });
+    return true;
   }
 
   if (isRealMode && !demoSnapshot && loadState === 'loading') {
@@ -264,27 +352,8 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
               businessName={realClient.businessName}
               messages={chatMessages}
               sources={realSources}
-              onMessages={setChatMessages}
-              onLead={(leadName, leadPhone, note, collectedData) => {
-                if (isRealMode && bundle) {
-                  void insertPublicLead({
-                    sellerId: bundle.sellerId,
-                    clientId: bundle.client.id,
-                    agentId: bundle.agent.id,
-                    name: leadName,
-                    phone: leadPhone,
-                    note: note || 'Lead from test-link chat',
-                    source: 'chat_widget',
-                    collectedData: collectedData ?? {},
-                  }).then(({ error }) => {
-                    setSaveNotice(error
-                      ? { ok: false, text: 'Sorry — we could not save your details. Please contact the business directly.' }
-                      : { ok: true, text: 'Thank you — your details were saved and sent to the business.' });
-                  });
-                } else {
-                  setSaveNotice({ ok: true, text: 'Sample demo — chat details stay in this browser and were not sent to any business.' });
-                }
-              }}
+              onMessages={handleChatMessages}
+              onLead={handleChatLead}
               accent={brandAccent}
               demoMode={demoSnapshot}
             />

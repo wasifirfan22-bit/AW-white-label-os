@@ -82,7 +82,13 @@ Response: `{ text, model, source: "server" }`
 - Models are allowlisted: `gemini-3.5-flash-lite`, `gemini-3.5-flash-lite`,
   `gemini-flash-lite-latest` (anything else resolves to the default).
 - Input caps: question 2,000 characters, knowledge and brain prompt
-  20,000 each, history last 8 turns.
+  8,000 each, history last 6 turns (1,000 chars each).
+- Fail-closed auth: only the anon key (public widget/demo), a live
+  seller, and the platform admin get answers. A signed-in non-seller
+  (client login, random account, unverifiable token) gets
+  `403 not_a_seller`; an expired/suspended seller gets
+  `403 seller_expired`. Neither falls through to the platform key,
+  and the browser never falls back to a browser key after those.
 - Abuse protections (the anon key is public, so any bearer can call this
   function): per-IP sliding-window rate limit of 30 requests/minute
   (`429 { code: "rate_limited" }` with a `Retry-After` header; IP from
@@ -90,7 +96,7 @@ Response: `{ text, model, source: "server" }`
   is per-isolate and best-effort only — counters live in memory, reset on
   cold start, and are not shared between isolates, so it blunts casual
   quota-burning rather than guaranteeing a global cap. Total request
-  body is capped at 64 KB (`413 { code: "payload_too_large" }`), checked
+  body is capped at 32 KB (`413 { code: "payload_too_large" }`), checked
   from `Content-Length` before reading and again on the bytes read.
 - Optional Origin allowlist: set the `ALLOWED_ORIGINS` secret/env to a
   comma-separated list of origins (for example
@@ -104,17 +110,17 @@ Response: `{ text, model, source: "server" }`
   seller JWT (the dashboard sends the session token; public widget/demo
   visitors send the anon key) and that seller saved their own Gemini
   key via `seller-keys`, the proxy decrypts it server-side and answers
-  on the seller's quota. Any failure falls back to the platform key;
-  the response never says which key answered.
+  on the seller's quota. A saved-but-broken seller key is an honest
+  `502 seller_key_failed` — never a silent platform-key retry; only a
+  seller with no saved key uses the platform key.
 - Secrets: `GEMINI_API_KEY` (platform key; a seller key alone also
   works for that seller), `SELLER_SECRETS_ENCRYPTION_KEY` (needed for
   seller keys, same value as on `seller-keys`), `ALLOWED_ORIGINS`
   (optional).
 - Status: **setup pending** until deployed with the secret set. The
-  frontend is already proxy-first and falls back to a direct browser-key
-  call only while the proxy is not responding; do not claim the browser
-  key is hidden until the proxy answers on screen and the fallback key
-  is removed from the build.
+  frontend is proxy-first. Never set a Gemini key in a `VITE_*`
+  browser variable — the platform key is this function's
+  `GEMINI_API_KEY` secret only.
 
 ### telephony-webhook — Twilio voice calls + SMS
 
@@ -150,8 +156,11 @@ and JSON `{ to, body, from? }`. Sends through the Twilio REST API.
 
 Phone billing (DELTA #19 — run `supabase/delta19_phone_billing.sql`
 before redeploying this function): before a call is answered the
-seller's wallet balance is checked; $0 or unreadable rejects the call
-with an honest hangup. On the final status callback,
+seller's wallet must cover at least the first minute at the inbound
+rate for the dialled number; insufficient/unreadable rejects the call
+with an honest hangup. Calls cap at 20 caller turns, knowledge is
+voice-channel only, and a seller's saved Gemini key is attempted
+first (broken seller key = honest fallback line, no platform retry). On the final status callback,
 `charge_call_usage` debits ceil-minutes × the owner base rate from the
 seller wallet (idempotent per call) and records the client charge.
 SMS is seller-only, balance-gated, debited per message before sending
@@ -182,8 +191,12 @@ seller.
 - `GET` verification echoes `hub.challenge` only when the verify token
   matches; without the secret it answers `503 not_configured`.
 - `POST` messages are always recorded in `webhook_events` (deduplicated
-  by message id). When the sender resolves to one of the seller's clients,
-  a `chats` row and a `leads` row (`source = 'whatsapp'`) are inserted.
+  by message id). Routing requires `metadata.phone_number_id` to equal
+  `WHATSAPP_PHONE_NUMBER_ID` and the display number to match a connected
+  seller exactly (digits identical). The sender resolves to a client
+  only by an exact phone match — no single-client guess — and only then
+  are a `chats` row and a `leads` row (`source = 'whatsapp'`) inserted.
+  Knowledge is chat-channel only.
 - A reply is sent through the Graph API **only** when
   `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` are set (Gemini
   answer from the client's agent knowledge when available, otherwise an
@@ -204,7 +217,8 @@ supabase functions deploy stripe-webhook --no-verify-jwt
 
 Provider setup: in Stripe, add a webhook endpoint
 `https://<project-ref>.supabase.co/functions/v1/stripe-webhook` listening
-to `checkout.session.completed`, and store its signing secret as
+to `checkout.session.completed`, `charge.refunded`,
+`charge.dispute.created` and `charge.dispute.closed`, and store its signing secret as
 `STRIPE_WEBHOOK_SECRET`. Without that secret the function answers
 `503 not_configured`; with a bad signature, `400`.
 
@@ -214,15 +228,21 @@ the session metadata decides what was paid:
 | Metadata | Effect |
 | --- | --- |
 | `payment_link_token` or `payment_link_id` | `payment_links`: `active` → `paid`, `method = 'card'`, reference + `paid_at` set |
-| `payment_request_id` (or `client_reference_id`) | `payment_requests`: `pending` → `verified` |
+| `payment_request_id` (or `client_reference_id`) | `payment_requests`: `pending` → `verified` AND the seller is created/extended one year (DELTA #21 activation RPC, subscription + audit, replay-safe) |
 | `purpose=wallet_topup` + `topup_request_id` | seller wallet credited by the request row's fixed denomination (idempotent per session), request → `paid` |
 
 Updates only apply from the unpaid state, so replayed events cannot
 double-apply. If `metadata.amount_cents` is present it must equal the
 session total, otherwise nothing is marked paid. Every verified event is
-recorded in `webhook_events`.
+recorded in `webhook_events`. The event `livemode` must match this
+deployment (`STRIPE_LIVEMODE=true/false`, else the `STRIPE_SECRET_KEY`
+prefix; unconfigured = `503` fail-closed). Refunds/disputes mark the
+matching row `refunded`/`disputed` (won dispute restores) with an
+owner-audit row; access is not auto-revoked. Run
+`../delta21_gapwave.sql` before redeploying this function.
 
-- Secrets: `STRIPE_WEBHOOK_SECRET`.
+- Secrets: `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVEMODE` (or
+  `STRIPE_SECRET_KEY` for mode derivation).
 - Status: **setup pending** — needs a Stripe account + webhook endpoint.
 
 ### create-checkout — Stripe Checkout sessions (USD)
@@ -237,6 +257,11 @@ Returns `{ id, url }` — redirect the payer to `url`; card details are
 entered on Stripe's hosted page and never touch this platform.
 
 - USD only, amount capped at $0.50–$10,000 (`amountCents` 50–1,000,000).
+- 16 KB body cap; per-IP 20/min and per-target 5/min in-memory rate
+  limits (per-isolate, best-effort); every session create carries a
+  Stripe `Idempotency-Key` (caller `idempotencyKey` or derived from
+  target+amount+hour). A payment link whose seller is not live, or
+  which itself expired, cannot start checkout.
 - `successUrl` / `cancelUrl` must be https (http only for localhost),
   share one origin, and match the request `Origin` when present.
 - `metadata` allowlist: `payment_link_token`, `payment_link_id`,
@@ -258,11 +283,14 @@ entered on Stripe's hosted page and never touch this platform.
 supabase functions deploy webhook-deliver
 ```
 
-`POST` with a signed-in seller JWT and JSON `{ event, data }` where event
+`POST` with a signed-in seller JWT and JSON `{ event, data, test? }` where event
 is `call_ended`, `lead_captured`, `booking_created` or `payment_paid`.
 Destinations are loaded from the seller's own active `webhooks` rows in
-the database — the browser can never choose a URL. Payload sent is
-`{ event, created_at, data }` with secret-looking keys stripped, an
+the database (event filter in the query, before the 20-endpoint limit)
+— the browser can never choose a URL. Payload sent is
+`{ event, test, created_at, data }` with secret-looking keys/values
+stripped (substring key match), an `X-AW-Test: true` header on test
+deliveries, a per-seller 30/min rate limit, a 64 KB response-body cap, an
 `X-AW-Event` header, and `X-AW-Signature: sha256=<HMAC>` when
 `WEBHOOK_SIGNING_SECRET` is set. SSRF-guarded (public https only).
 Returns an honest per-webhook summary; `attempted: 0` when nothing is
@@ -350,7 +378,8 @@ is not claimed live by this function or the Settings UI.
 | `WHATSAPP_ACCESS_TOKEN` | whatsapp-webhook | Graph API sending |
 | `WHATSAPP_PHONE_NUMBER_ID` | whatsapp-webhook | Graph API sending |
 | `WHATSAPP_APP_SECRET` | whatsapp-webhook | Optional; enables payload signature checks |
-| `STRIPE_SECRET_KEY` | create-checkout | |
+| `STRIPE_SECRET_KEY` | create-checkout, stripe-webhook (livemode derivation) | |
+| `STRIPE_LIVEMODE` | stripe-webhook | `true` in production, `false` in test; unset derives from the secret-key prefix, both unset = fail-closed 503 |
 | `STRIPE_WEBHOOK_SECRET` | stripe-webhook | Endpoint signing secret from Stripe |
 | `WEBHOOK_SIGNING_SECRET` | webhook-deliver | Optional; signs seller webhook payloads |
 | `SELLER_SECRETS_ENCRYPTION_KEY` | seller-keys, gemini-proxy | Base64 of 32 random bytes; encrypts seller keys at rest. Same value on both functions; keep a copy in a password manager |
@@ -364,10 +393,11 @@ is not claimed live by this function or the Settings UI.
 - **Live today:** nothing in this folder. These functions are code-ready;
   each one becomes live only after deploy + secrets + provider setup, and
   answers `503 not_configured` until then.
-- **Database:** DELTA #10 (`../delta10_phase2.sql`) must be run once in
-  the SQL Editor.
-- **Frontend:** already proxy-first for Gemini answers, with a direct
-  browser-key fallback while the proxy is not responding. The
-  browser-side Gemini key can be removed only after `gemini-proxy`
-  answers on screen; until then, do not claim the platform key is hidden
-  from the browser.
+- **Database:** deltas must be run in order in the SQL Editor; the
+  latest is DELTA #21 (`../delta21_gapwave.sql`, after delta20) —
+  run it before redeploying the functions above.
+- **Frontend:** proxy-first for Gemini answers. No Gemini key in any
+  `VITE_*` browser variable, ever — server secret only.
+- **Rate limits** in these functions are in-memory and per-isolate
+  unless a section says otherwise: they blunt abuse, they are not a
+  durable/global quota guarantee.

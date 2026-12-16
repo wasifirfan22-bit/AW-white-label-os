@@ -17,6 +17,14 @@ export type MarketingSlug =
   | 'ai-integrations'
   | 'income-calculator'
   | 'faq'
+  | 'affiliate'
+  | 'playbook'
+  | 'sales-resources'
+  | 'learn-more'
+  | 'help'
+  | 'tutorials'
+  | 'support'
+  | 'community'
   | 'terms'
   | 'privacy'
   | 'refund-policy'
@@ -28,12 +36,46 @@ export const MARKETING_SLUGS: MarketingSlug[] = [
   'white-label', 'platform-overview', 'ai-call-agents', 'website-chatbots',
   'ai-powered-landing-page', 'client-portal', 'how-it-works', 'use-cases',
   'ai-voice-library', 'ai-integrations', 'income-calculator', 'faq',
+  'affiliate', 'playbook', 'sales-resources', 'learn-more', 'help',
+  'tutorials', 'support', 'community',
   'terms', 'privacy', 'refund-policy', 'cookie-policy', 'acceptable-use',
   'data-processing',
 ];
 
 export function isMarketingSlug(v: string): v is MarketingSlug {
   return (MARKETING_SLUGS as string[]).includes(v);
+}
+
+// Friendly aliases people actually type/share. They resolve to the one
+// canonical page so content never forks (legal aliases included).
+export const MARKETING_ALIASES: Record<string, MarketingSlug> = {
+  'terms-of-service': 'terms',
+  'privacy-policy': 'privacy',
+  refund: 'refund-policy',
+  refunds: 'refund-policy',
+  cookies: 'cookie-policy',
+  'acceptable-use-policy': 'acceptable-use',
+  dpa: 'data-processing',
+  'data-processing-addendum': 'data-processing',
+  affiliates: 'affiliate',
+  referrals: 'affiliate',
+  resources: 'sales-resources',
+  guides: 'playbook',
+  guide: 'playbook',
+  learn: 'learn-more',
+  'help-center': 'help',
+  'help-centre': 'help',
+  tutorial: 'tutorials',
+  videos: 'tutorials',
+  contact: 'support',
+  'contact-us': 'support',
+  'seller-community': 'community',
+};
+
+export function resolveMarketingSlug(v: string): MarketingSlug | null {
+  const key = v.trim().toLowerCase();
+  if (isMarketingSlug(key)) return key;
+  return MARKETING_ALIASES[key] ?? null;
 }
 
 export interface MarketingSection { heading: string; body: string; bullets?: string[] }
@@ -85,8 +127,8 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
     slug: 'ai-powered-landing-page', eyebrow: 'AI landing page', title: 'A landing page that demos itself.',
     intro: 'Your seller landing page lets a prospect talk to a demo agent and picture it answering for their business — before you ever get on a call.',
     sections: [
-      { heading: 'Prospects build their own demo', body: 'A visitor enters their website and gets a working demo agent and chatbot to try, under your brand.' },
-      { heading: 'Leads come to you', body: 'Every demo request lands in your prospects list with contact details, ready for your follow-up.' },
+      { heading: 'Prospects build their own demo', body: 'A visitor picks their industry, adds their business name, website and goal, and tries a sandbox demo agent and chatbot under your brand — right on the page, no signup.' },
+      { heading: 'Honest about the sandbox', body: 'The demo answers from starter knowledge for that industry, not from reading the visitor’s website, and it says so. Nothing is sent anywhere unless the visitor chooses to contact you or create an account.' },
     ],
   },
   'client-portal': {
@@ -135,6 +177,76 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
       { heading: 'Setup pending', body: 'Real phone calls, WhatsApp Business messaging, card checkout and live calendar sync switch on when the provider accounts are connected. We label them Setup pending rather than pretend they are live.' },
     ],
   },
+  affiliate: {
+    slug: 'affiliate', eyebrow: 'Affiliate', title: 'Refer sellers. Get credited honestly.',
+    intro: 'Every seller account includes a referral link. Share it, and referred signups are recorded against your account when their payment is verified.',
+    sections: [
+      { heading: 'How it works', body: '', bullets: ['Copy your referral link from the dashboard Referrals tab', 'The link tags the checkout — the buyer pays the normal yearly fee', 'When we verify their payment, the referral shows in your dashboard'] },
+      { heading: 'Commission, plainly', body: 'Commission uses the rate set by the platform owner at verification time. If no rate is set, no commission is promised — we will never advertise a percentage we have not actually set. Payout method and timing are agreed with us directly on WhatsApp.' },
+      { heading: 'Fair promotion', body: 'Promote honestly: no invented earnings, no fake discounts, no impersonating the platform. Referrals from misleading promotion can be removed.' },
+    ],
+  },
+  playbook: {
+    slug: 'playbook', eyebrow: 'Seller playbook', title: 'A simple way to land your first clients.',
+    intro: 'No hype — the same steps the platform is built around, in order.',
+    sections: [
+      { heading: 'Pick one niche first', body: 'Clinics, salons, restaurants or home services — businesses that live on calls and bookings. One niche means one demo, one price story, faster learning.' },
+      { heading: 'Lead with their pain, not the product', body: 'Missed calls after hours, the same price questions all day, bookings lost in chat threads. Name the daily loss, then show the agent fixing it.' },
+      { heading: 'Demo before you pitch price', body: 'Build a demo agent for the prospect, send the test link, and let them talk to it. A working demo answers objections a brochure cannot.' },
+      { heading: 'Price against one customer', body: 'If one extra booking a month covers your fee, say exactly that. Use the income calculator for your own maths — it is an example, not a promise.' },
+      { heading: 'Onboard cleanly', body: 'Payment link, client portal, agent trained on their real prices and timings. Check the first leads and bookings with them in week one.' },
+    ],
+  },
+  'sales-resources': {
+    slug: 'sales-resources', eyebrow: 'Sales resources', title: 'Everything you need to sell with confidence.',
+    intro: 'Guides and tools already inside your seller account — no extra purchase.',
+    sections: [
+      { heading: 'Inside your dashboard', body: '', bullets: ['Demo builder and shareable test links for prospects', 'Prospects tracker so follow-ups do not get lost', 'Tutorial videos for setup, demos, payments and phone numbers', 'Income calculator and FAQ for pricing conversations'] },
+      { heading: 'Start here', body: 'Read the playbook, watch the “Send a demo and close” tutorial, then build one demo for a real prospect in your niche.' },
+    ],
+  },
+  'learn-more': {
+    slug: 'learn-more', eyebrow: 'Learn more', title: 'See it working before you decide.',
+    intro: 'Three honest ways to judge the platform — none of them needs a signup.',
+    sections: [
+      { heading: 'Try the live demo dashboard', body: 'Open the demo dashboard from the home page: sample clients, agents and wallet, fully clickable. Changes stay in your browser.' },
+      { heading: 'Talk to Ava', body: 'Ava is our demo assistant on the home page. She explains the seller offer and demos a salon, clinic, restaurant or gym agent. She is a demo — answers are grounded in the platform details we gave her.' },
+      { heading: 'Read the plain answers', body: 'The FAQ and pricing page state the yearly fee, the optional extras, and exactly what is still Setup pending.' },
+    ],
+  },
+  help: {
+    slug: 'help', eyebrow: 'Help', title: 'Help, without the runaround.',
+    intro: 'Most setup questions are answered in the tutorials and FAQ. For anything else, a human is one message away.',
+    sections: [
+      { heading: 'Self-serve first', body: '', bullets: ['Tutorials — short videos for each setup step', 'FAQ — pricing, phone numbers, domains, exports and refunds', 'Income calculator — example maths with costs included'] },
+      { heading: 'Still stuck?', body: 'Message us on WhatsApp from the site footer, or use the Support page. Tell us your account email and what you clicked — screenshots help us fix it faster.' },
+    ],
+  },
+  tutorials: {
+    slug: 'tutorials', eyebrow: 'Tutorials', title: 'Short videos, one job each.',
+    intro: 'The same tutorial videos that live inside the seller dashboard, listed here so you know what guidance is included.',
+    sections: [
+      { heading: 'Included tutorials', body: '', bullets: ['Create your first agent', 'Send a demo and close', 'Add the chatbot to a website', 'Phone numbers and wallet', 'Payment links and client billing', 'Your seller landing page'] },
+      { heading: 'Where to watch', body: 'Videos play inside your dashboard next to the feature they teach, with captions/transcripts where provided. New sellers start with “Create your first agent”.' },
+    ],
+  },
+  support: {
+    slug: 'support', eyebrow: 'Support', title: 'Talk to a human.',
+    intro: 'Support is direct from the AW Tech Solutions team — no ticket maze.',
+    sections: [
+      { heading: 'Fastest route', body: 'WhatsApp us from the site footer. Include your account email, the page you were on, and a screenshot if something looks wrong.' },
+      { heading: 'Honest hours', body: 'We reply as soon as we can during our working hours. We do not promise 24/7 live support — if it is urgent and payment-related, say so in your first message.' },
+      { heading: 'Your clients’ support', body: 'Clients message you from inside their portal; you reply from your dashboard, under your brand.' },
+    ],
+  },
+  community: {
+    slug: 'community', eyebrow: 'Seller community', title: 'The seller community is on the waitlist.',
+    intro: 'We are not going to pretend a community exists before it does. It is planned — join the waitlist and we will tell you when it opens.',
+    sections: [
+      { heading: 'Join the waitlist', body: 'Message us on WhatsApp from the site footer with “Community waitlist” and your seller email. No fee, no obligation.' },
+      { heading: 'Until it opens', body: 'Setup help and selling ideas come direct from us on WhatsApp, plus the playbook, tutorials and FAQ on this site.' },
+    ],
+  },
 };
 
 export interface FaqItem { q: string; a: string }
@@ -165,6 +277,12 @@ export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): F
     { q: 'What support do I get?', a: 'Message us on WhatsApp from the site footer, and use the in-platform support tools for your clients.' },
     { q: 'What happens when my year ends?', a: 'Renew for another year to keep selling. Expired seller accounts are paused until renewed; your data is kept for renewal.' },
     { q: 'Can I get a refund?', a: 'See the refund policy page. In short: talk to us first — if the platform cannot be activated for you, we make it right.' },
+    { q: 'Is there an affiliate or referral program?', a: 'Sellers get a referral link in the dashboard (Referrals tab). A referred signup is recorded when their payment is verified, and any commission uses the rate set by the platform owner at that time — if no rate is set, no commission is promised. Payout timing is agreed with us directly; we do not advertise a fixed rate we have not set.' },
+    { q: 'Is a custom domain included?', a: `No — it is an optional extra at about $${domainUsd}/month, billed separately from the yearly fee. Domain routing is Setup pending until it is switched on for your account; your seller pages work on the platform address from day one.` },
+    { q: 'What support hours do you offer?', a: 'Message us on WhatsApp from the site footer or the Support page. We reply as soon as we can during our working hours — we do not promise 24/7 live support. Tutorial videos inside the dashboard cover the common setup steps.' },
+    { q: 'Can I export my data?', a: 'Yes — leads and contacts export to CSV from the dashboard, and bookings can be exported for your calendar. For a full account export or deletion, message us on WhatsApp and we will help.' },
+    { q: 'What is still Setup pending?', a: 'Real phone calls and numbers, WhatsApp Business messaging, card (Stripe) and PayPal checkout, and custom-domain routing. Browser test calls, chatbots, client portals, payment links and bank-transfer checkout work today. We label pending items instead of selling them as live.' },
+    { q: 'Is there a seller community?', a: 'Not yet — the community is on the waitlist. Join via WhatsApp from the Community page and we will tell you when it opens; until then, setup help comes direct from us.' },
   ];
 }
 
@@ -262,3 +380,42 @@ export const LEGAL_PAGES: Record<string, MarketingPage> = {
     ],
   },
 };
+
+
+// ---- Per-page SEO (title / description / Open Graph) ----
+// Hash-routed SPA: crawlers see index.html defaults; these update the
+// live document per page so shared/bookmarked tabs and JS-rendering
+// crawlers get the right title and summary. Own words, fee-free copy
+// (the live fee lives on pricing/checkout, never baked into meta).
+export interface PageSeo { title: string; description: string }
+export const DEFAULT_SEO: PageSeo = {
+  title: 'AW White Label Hub — Sell AI agents under your own brand',
+  description: 'Your brand, your clients, your prices. AI call agents and website chatbots you resell as your own product.',
+};
+export function seoForSlug(slug: string): PageSeo {
+  const canonical = resolveMarketingSlug(slug) ?? slug;
+  const page = MARKETING_PAGES[canonical] ?? LEGAL_PAGES[canonical];
+  if (canonical === 'faq') return { title: 'FAQ — AW White Label Hub', description: 'Plain answers on the yearly fee, phone numbers, domains, affiliate referrals, support, exports and what is still Setup pending.' };
+  if (canonical === 'income-calculator') return { title: 'Income calculator — AW White Label Hub', description: 'Example seller maths with platform, number, usage and domain costs included. Illustrative only, not a guarantee.' };
+  if (!page) return DEFAULT_SEO;
+  return { title: `${page.eyebrow} — AW White Label Hub`, description: page.intro };
+}
+export function applyPageSeo(seo: PageSeo): void {
+  if (typeof document === 'undefined') return;
+  document.title = seo.title;
+  const set = (selector: string, attr: string, value: string) => {
+    let el = document.head.querySelector(selector) as HTMLMetaElement | null;
+    if (!el) {
+      el = document.createElement('meta');
+      const m = selector.match(/\[(name|property)="([^"]+)"\]/);
+      if (m) el.setAttribute(m[1], m[2]);
+      document.head.appendChild(el);
+    }
+    el.setAttribute(attr, value);
+  };
+  set('meta[name="description"]', 'content', seo.description);
+  set('meta[property="og:title"]', 'content', seo.title);
+  set('meta[property="og:description"]', 'content', seo.description);
+  set('meta[name="twitter:title"]', 'content', seo.title);
+  set('meta[name="twitter:description"]', 'content', seo.description);
+}

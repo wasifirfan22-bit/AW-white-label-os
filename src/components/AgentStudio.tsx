@@ -29,10 +29,10 @@ interface Props {
   onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => void;
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
-  onOpenWidget: (clientId: string) => void;
-  onOpenCall: (clientId: string) => void;
+  onOpenWidget: (clientId: string, agentId?: string) => void;
+  onOpenCall: (clientId: string, agentId?: string) => void;
   onOpenPortal: (clientId: string) => void;
-  onOpenDialer?: (clientId: string) => void;
+  onOpenDialer?: (clientId: string, agentId?: string) => void;
   onOpenAdvanced?: () => void;
   onOpenVideos?: () => void;
   onUpdateClient?: (clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) => void;
@@ -66,11 +66,14 @@ import { resolveGeminiModel, GEMINI_MODELS } from '../lib/gemini';
 // list (GPT-4.1, Claude, ...) was display-only — the code always called
 // Gemini — so those choices are gone. The model picked here is the model
 // the agent's answers really come from (chatbot.ts → askGeminiDetailed).
-const LLM_MODELS: { value: string; label: string }[] = [
-  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (recommended)' },
-  { value: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (fastest)' },
-  { value: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite (latest)' },
-];
+const LLM_MODEL_LABELS: Record<string, string> = {
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite (recommended)',
+  'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite (fastest)',
+  'gemini-flash-lite-latest': 'Gemini Flash-Lite (latest)',
+};
+const LLM_MODELS: { value: string; label: string }[] = GEMINI_MODELS.map((value) => ({
+  value, label: LLM_MODEL_LABELS[value] ?? value,
+}));
 const BOT_LLM_MODELS: { value: string; label: string }[] = LLM_MODELS;
 const WAIT_TIMES = ['Instant', '1 Second', '2 Seconds', '5 Seconds'];
 const ANSWER_STYLES = ['Friendly & concise', 'Detailed', 'Short answers'];
@@ -149,6 +152,11 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function formatAtDisplay(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at : d.toLocaleString('en-GB');
+}
+
 function responsivenessLabel(v: number): string {
   return v < 34 ? 'Fast' : v < 67 ? 'Balanced' : 'Thoughtful';
 }
@@ -160,7 +168,10 @@ export default function AgentStudio(p: Props) {
   const [savedDraft] = useState<Record<string, unknown> | null>(() => loadStudioDraft(a.id));
   const dv = <T,>(key: string, fallback: T): T =>
     savedDraft && savedDraft[key] !== undefined ? (savedDraft[key] as T) : fallback;
-  const [studioTab, setStudioTab] = useState<StudioTab>('agent');
+  const [studioTab, setStudioTab] = useState<StudioTab>(() => {
+    const saved = dv<string>('studioTab', 'agent');
+    return STUDIO_TABS.some((t) => t.tab === saved) ? (saved as StudioTab) : 'agent';
+  });
   const [expandedCall, setExpandedCall] = useState<string | null>(null);
   const [name, setName] = useState(() => dv('name', a.name));
   const [industry, setIndustry] = useState(() => dv('industry', a.industry));
@@ -205,7 +216,7 @@ export default function AgentStudio(p: Props) {
   const [newTransferPhone, setNewTransferPhone] = useState('');
   const [newSmsName, setNewSmsName] = useState('');
   const [newSmsMessage, setNewSmsMessage] = useState('');
-  const [sendConfirmation, setSendConfirmation] = useState(false);
+  const [sendConfirmation, setSendConfirmation] = useState(() => dv('smsEnabled', a.smsEnabled ?? false));
   // Knowledge Base
   const [kbSearch, setKbSearch] = useState('');
   const [kbMode, setKbMode] = useState<'list' | 'url' | 'files' | 'text' | 'library'>('list');
@@ -215,7 +226,10 @@ export default function AgentStudio(p: Props) {
   const [integrationRequest, setIntegrationRequest] = useState(() => dv('integrationRequest', a.integrationRequest || ''));
   // Bot Builder (Chatbot Builder modal)
   const [botOpen, setBotOpen] = useState(false);
-  const [botTab, setBotTab] = useState<'setup' | 'goals' | 'settings' | 'appearance'>('setup');
+  const [botTab, setBotTab] = useState<'setup' | 'goals' | 'settings' | 'appearance'>(() => {
+    const saved = dv<string>('botTab', 'setup');
+    return saved === 'goals' || saved === 'settings' || saved === 'appearance' ? saved : 'setup';
+  });
   // Chatbot Builder live preview (Fix Batch 8): the real ChatWidget,
   // overlaid on the client's website, using the UNSAVED local edits
   // (name / greeting / widget) so Bot Builder changes show here at once.
@@ -230,11 +244,11 @@ export default function AgentStudio(p: Props) {
   const [readingUrl, setReadingUrl] = useState(false);
   const [kbUrlError, setKbUrlError] = useState('');
   const [kbPaste, setKbPaste] = useState('');
-  const [botBusinessName, setBotBusinessName] = useState(p.client?.businessName ?? 'Business');
-  const [botWebsite, setBotWebsite] = useState(p.client?.website || a.website || '');
+  const [botBusinessName, setBotBusinessName] = useState(() => dv('botBusinessName', p.client?.businessName ?? 'Business'));
+  const [botWebsite, setBotWebsite] = useState(() => dv('botWebsite', p.client?.website || a.website || ''));
   const [botWaitTime, setBotWaitTime] = useState(() => dv('botWaitTime', a.botWaitTime || 'Instant'));
   const [botAnswerStyle, setBotAnswerStyle] = useState(() => dv('botAnswerStyle', a.botAnswerStyle || 'Friendly & concise'));
-  const [botLlmModel, setBotLlmModel] = useState(() => resolveGeminiModel(dv('botLlmModel', a.botLlmModel)));
+  const [botLlmModel, setBotLlmModel] = useState(() => resolveGeminiModel(dv('botLlmModel', a.botLlmModel || a.llmModel)));
   const [botPersonality, setBotPersonality] = useState(() => dv('botPersonality', a.botPersonality || ''));
   const [botGoal, setBotGoal] = useState(() => dv('botGoal', a.botGoal || a.chatbotGoal || ''));
   const [botAdditionalInfo, setBotAdditionalInfo] = useState(() => dv('botAdditionalInfo', a.botAdditionalInfo || ''));
@@ -262,6 +276,7 @@ export default function AgentStudio(p: Props) {
         transferActions, smsActions, integrationRequest, botWaitTime,
         botAnswerStyle, botLlmModel, botPersonality, botGoal,
         botAdditionalInfo, botOfflineMessage, botLeadCapture,
+        botBusinessName, botWebsite, botTab,
       });
     }, 300);
     return () => window.clearTimeout(t);
@@ -270,7 +285,8 @@ export default function AgentStudio(p: Props) {
     language, llmModel, responsiveness, voiceProvider, voiceName, fields,
     widget, transferPhone, smsEnabled, transferActions, smsActions,
     integrationRequest, botWaitTime, botAnswerStyle, botLlmModel,
-    botPersonality, botGoal, botAdditionalInfo, botOfflineMessage, botLeadCapture]);
+    botPersonality, botGoal, botAdditionalInfo, botOfflineMessage, botLeadCapture,
+    botBusinessName, botWebsite, botTab]);
 
   const businessName = p.client?.businessName ?? 'Business';
   const mySources = p.sources.filter((s) => s.agentId === a.id);
@@ -415,6 +431,16 @@ export default function AgentStudio(p: Props) {
     return null;
   }
 
+  function applyClientEdits() {
+    if (!p.onUpdateClient || !p.client) return;
+    const businessName = botBusinessName.trim();
+    const website = botWebsite.trim();
+    const patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>> = {};
+    if (businessName && businessName !== p.client.businessName) patch.businessName = businessName;
+    if (website !== (p.client.website || '')) patch.website = website || undefined;
+    if (Object.keys(patch).length > 0) p.onUpdateClient(p.client.id, patch);
+  }
+
   async function save(): Promise<boolean> {
     const result = await p.onSave(buildAgent());
     if (result === false) {
@@ -423,9 +449,7 @@ export default function AgentStudio(p: Props) {
       return false;
     }
     clearStudioDraft(a.id);
-    if (p.onUpdateClient && p.client && (botBusinessName !== p.client.businessName || botWebsite !== (p.client.website || ''))) {
-      p.onUpdateClient(p.client.id, { businessName: botBusinessName, website: botWebsite || undefined });
-    }
+    applyClientEdits();
     setMsg(p.realMode ? 'Studio settings saved to your account.' : 'Studio settings saved. These settings will remain after you reload the page.');
     return true;
   }
@@ -441,6 +465,7 @@ export default function AgentStudio(p: Props) {
       return;
     }
     clearStudioDraft(a.id);
+    applyClientEdits();
     const statusResult = await p.onSetStatus(a.id, 'active');
     setMsg(statusResult === false
       ? 'Settings saved, but publishing did not confirm — try Publish again.'
@@ -538,8 +563,8 @@ export default function AgentStudio(p: Props) {
   }
 
   function openDialer() {
-    if (p.onOpenDialer) p.onOpenDialer(a.clientId);
-    else p.onOpenCall(a.clientId);
+    if (p.onOpenDialer) p.onOpenDialer(a.clientId, a.id);
+    else p.onOpenCall(a.clientId, a.id);
   }
 
   const embedBase = `${window.location.origin}${window.location.pathname.replace(/[^/]*$/, '')}`;
@@ -1088,7 +1113,7 @@ export default function AgentStudio(p: Props) {
                 });
                 setBotOpen(true);
               }}>Bot Builder</button>
-              <button className="btn" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
+              <button className="btn" onClick={() => p.onOpenWidget(a.clientId, a.id)}>Widget demo</button>
               <button className="btn small ghost" onClick={() => { setPreviewMessages([]); setPreviewNote(''); }}>Reset preview chat</button>
             </div>
             <div className="preview-site-toggle" role="group" aria-label="Preview website">
@@ -1175,7 +1200,7 @@ export default function AgentStudio(p: Props) {
                       <div className="client-main">
                         <strong>{c.caller}</strong>
                         <div className="muted">{c.summary}</div>
-                        <div className="muted small">{c.at} · {c.durationSec}s · Test call</div>
+                        <div className="muted small">{formatAtDisplay(c.at)} · {c.durationSec}s · Test call</div>
                         {c.recordingUrl ? (
                           <audio controls src={c.recordingUrl} preload="none" style={{ width: '100%', marginTop: 6 }}>
                             Your browser cannot play this recording.
@@ -1251,12 +1276,12 @@ export default function AgentStudio(p: Props) {
                         <td>{l.phone}</td>
                         <td>{l.note}</td>
                         <td>{l.collectedData ? Object.entries(l.collectedData).map(([k, v]) => `${k}: ${v}`).join(' · ') : '—'}</td>
-                        <td>{l.at}</td>
-                        {p.client?.reviewUrl && (
+                        <td>{formatAtDisplay(l.at)}</td>
+                        {p.client?.reviewUrl && (waDigits(l.phone).length >= 7 ? (
                           <td>
                             <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}?text=${encodeURIComponent(`Hello ${l.name}, thank you for visiting ${businessName}! If you had a good experience, please leave us a Google review here: ${p.client.reviewUrl}`)}`} target="_blank" rel="noreferrer">Ask for review</a>
                           </td>
-                        )}
+                        ) : <td className="muted small">No WhatsApp number</td>)}
                       </tr>
                     ))}
                   </tbody>
@@ -1326,7 +1351,7 @@ export default function AgentStudio(p: Props) {
                   <li key={l.id} className="client-row">
                     <div className="client-main">
                       <strong>{l.name}</strong>
-                      <div className="muted">{l.phone} · {l.at}</div>
+                      <div className="muted">{l.phone} · {formatAtDisplay(l.at)}</div>
                       {l.note && <div className="muted small">{l.note}</div>}
                     </div>
                   </li>
@@ -1362,14 +1387,14 @@ export default function AgentStudio(p: Props) {
               <div className="card">
                 <h3>Connect with Phone Number</h3>
                 <p className="muted">Real number: Setup pending. Test with the test call for now.</p>
-                <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Start Test Call</button>
+                <button className="btn small" onClick={() => p.onOpenCall(a.clientId, a.id)}>Start Test Call</button>
               </div>
               <div className="card">
                 <h3>Connect Chatbot</h3>
                 <p className="muted">{p.realMode ? 'Snippet for the client website. Test via Widget demo.' : 'Sample demo link — opens in any browser. The real website embed snippet comes after signup, when the agent is published.'}</p>
                 <textarea rows={4} readOnly value={embedSnippet} aria-label="Embed snippet" />
                 <button className="btn small" onClick={() => doCopy('Embed snippet', embedSnippet)}>Copy Snippet</button>
-                <button className="btn small" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>
+                <button className="btn small" onClick={() => p.onOpenWidget(a.clientId, a.id)}>Widget demo</button>
               </div>
               <div className="card">
                 <h3>Agent Access</h3>
@@ -1384,11 +1409,18 @@ export default function AgentStudio(p: Props) {
                   <button className="btn small" onClick={() => doCopy('Portal link', portalLinkFor(a.clientId))}>Copy Portal Link</button>
                   <button className="btn small" onClick={() => p.onOpenPortal(a.clientId)}>Open Portal</button>
                 </div>
-                {p.client && p.client.contactEmail && (
+                {p.client && (p.client.contactEmail || waDigits(p.client.contactPhone || p.client.phone).length >= 7) && (
                   <div className="cta-row">
-                    <a className="btn small" href={`https://wa.me/${waDigits(p.client.contactPhone || p.client.phone)}?text=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
-                    <a className="btn small" href={`mailto:${p.client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`}>Send by Email</a>
+                    {waDigits(p.client.contactPhone || p.client.phone).length >= 7 && (
+                      <a className="btn small" href={`https://wa.me/${waDigits(p.client.contactPhone || p.client.phone)}?text=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                    )}
+                    {p.client.contactEmail && (
+                      <a className="btn small" href={`mailto:${p.client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(portalInviteText(p.client, portalLinkFor(a.clientId)))}`}>Send by Email</a>
+                    )}
                   </div>
+                )}
+                {p.client && waDigits(p.client.contactPhone || p.client.phone).length < 7 && (
+                  <p className="muted small">Add the client&apos;s WhatsApp number in Clients to send the portal invite on WhatsApp.</p>
                 )}
               </div>
             </div>
@@ -1415,7 +1447,7 @@ export default function AgentStudio(p: Props) {
           <p className="muted">&ldquo;{firstMessage || a.greeting}&rdquo;</p>
           <h3>Live Testing</h3>
           <p className="muted small">Test call — no real number is used.</p>
-          <button className="btn primary big" onClick={() => p.onOpenCall(a.clientId)}>Call Now</button>
+          <button className="btn primary big" onClick={() => p.onOpenCall(a.clientId, a.id)}>Call Now</button>
           <p className="muted small">Browser voice preview. Real {voiceProvider} voice: Setup pending.</p>
           <button className="btn" onClick={talkToAgent}>▶ Hear the greeting</button>
         </div>

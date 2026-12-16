@@ -17,9 +17,12 @@
 //   supabase functions deploy webhook-deliver
 //
 // Contract:
-//   POST { event, data }   event ∈ call_ended | lead_captured |
+//   POST { event, data, test? }   event ∈ call_ended | lead_captured |
 //                          booking_created | payment_paid
 //                          data = plain object, ≤ 16 KB of JSON
+//                          test=true marks the delivery as a test in
+//                          the payload, X-AW-Test header and summary,
+//                          so receivers never treat it as a real event
 //   200  { event, attempted, delivered, failed,
 //          results: [{ webhook_id, delivered, status, error? }] }
 //        attempted = 0 means the seller has no active webhook subscribed
@@ -59,7 +62,12 @@
 //     service-role key never appear in any response or log line, and
 //     result rows carry only the webhook id — never the URL, which can
 //     itself contain a secret path segment.
-//   - Per-endpoint timeout 8s; at most 20 endpoints per event.
+//   - Per-endpoint timeout 8s; at most 20 endpoints per event (the
+//     event filter runs in the query, before the limit, so subscribed
+//     endpoints are never crowded out by unsubscribed rows).
+//   - Per-seller rate limit 30 deliveries/minute (in-memory,
+//     per-isolate, best-effort — not a durable quota) and a 64 KB cap
+//     on reading each endpoint's response body.
 //   - A best-effort audit row (provider 'seller_webhook', summary only —
 //     no customer data) is written to public.webhook_events when that
 //     table exists; delivery results never depend on it.
@@ -77,6 +85,21 @@ const ALLOWED_EVENTS = ['call_ended', 'lead_captured', 'booking_created', 'payme
 
 const MAX_DATA_JSON_CHARS = 16384;
 const MAX_WEBHOOKS_PER_EVENT = 20;
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const RATE_LIMIT_PER_MINUTE = 30;
+const rateStore = new Map<string, number[]>();
+
+function checkSellerRate(sellerId: string): boolean {
+  const now = Date.now();
+  const stamps = (rateStore.get(sellerId) ?? []).filter((t) => t > now - 60_000);
+  if (stamps.length >= RATE_LIMIT_PER_MINUTE) {
+    rateStore.set(sellerId, stamps);
+    return false;
+  }
+  stamps.push(now);
+  rateStore.set(sellerId, stamps);
+  return true;
+}
 const DELIVERY_TIMEOUT_MS = 8000;
 
 // Keys that must never leave in a webhook payload, however the caller
@@ -87,11 +110,34 @@ const SECRET_KEY_NAMES = new Set([
   'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
   'authorization', 'servicerolekey', 'signingsecret', 'token', 'privatekey',
 ]);
+// Substring match too: seller_api_key_backup, xAuthToken, clientSecret
+// and friends must not slip past an exact-name list.
+const SECRET_KEY_SUBSTRINGS = [
+  'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
+  'authorization', 'servicerole', 'signingsecret', 'privatekey',
+  'credential', 'cookie', 'sessiontoken', 'bearertoken',
+];
 
-function json(body: unknown, status = 200): Response {
+function isSecretKey(normalised: string): boolean {
+  return SECRET_KEY_NAMES.has(normalised)
+    || SECRET_KEY_SUBSTRINGS.some((part) => normalised.includes(part))
+    || normalised.endsWith('token');
+}
+
+// Secret-looking string VALUES are redacted wherever they hide
+// (a note field quoting a key must not leave either).
+function scrubSecretValue(value: string): string {
+  return value
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/AQ\.[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/sk_(live|test)_[0-9A-Za-z]{8,}/g, '[redacted]')
+    .replace(/Bearer\s+[0-9A-Za-z._-]{10,}/gi, 'Bearer [redacted]');
+}
+
+function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', ...extra },
   });
 }
 
@@ -223,12 +269,13 @@ function isSafeWebhookUrl(raw: unknown): boolean {
 // ---------- payload hygiene ----------
 
 function scrubSecrets(value: unknown): unknown {
+  if (typeof value === 'string') return scrubSecretValue(value);
   if (Array.isArray(value)) return value.map(scrubSecrets);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       const normalised = key.toLowerCase().replace(/[_-]/g, '');
-      if (SECRET_KEY_NAMES.has(normalised)) continue;
+      if (isSecretKey(normalised)) continue;
       out[key] = scrubSecrets(v);
     }
     return out;
@@ -340,9 +387,26 @@ async function deliverOne(
       redirect: 'manual',
       signal: controller.signal,
     });
-    // Drain the body so the connection can close; contents are never
-    // echoed back (an endpoint could reflect anything).
-    await res.text().catch(() => '');
+    // Drain the body (capped) so the connection can close; contents
+    // are never echoed back. An endpoint streaming forever is cut
+    // off at MAX_RESPONSE_BYTES instead of being read without bound.
+    try {
+      const reader = res.body?.getReader();
+      if (reader) {
+        let read = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          read += value?.byteLength ?? 0;
+          if (read > MAX_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+        }
+      }
+    } catch {
+      // Body read failure never changes the delivery verdict.
+    }
     if (res.status >= 200 && res.status < 300) {
       return { webhook_id: webhook.id, delivered: true, status: res.status };
     }
@@ -410,6 +474,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
     return json({ error: 'data must be a JSON object.', code: 'bad_request' }, 400);
   }
+  const isTest = body.test === true;
   const data = scrubSecrets(rawData) as Record<string, unknown>;
   if (JSON.stringify(data).length > MAX_DATA_JSON_CHARS) {
     return json(
@@ -439,10 +504,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
   }
 
+  if (!checkSellerRate(seller.id)) {
+    return json(
+      { error: 'Too many webhook deliveries. Please wait and try again.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': '60' },
+    );
+  }
+
   const hooksRes = await dbFetch(
     db,
     `webhooks?select=id,url,events,active&seller_id=eq.${encodeURIComponent(seller.id)}` +
-      `&active=is.true&order=created_at.asc&limit=${MAX_WEBHOOKS_PER_EVENT}`,
+      // Filter subscribed endpoints in the query BEFORE the limit.
+      `&active=is.true&events=cs.{${event}}&order=created_at.asc&limit=${MAX_WEBHOOKS_PER_EVENT}`,
   );
   if (!hooksRes.ok) {
     console.warn('[webhook-deliver] webhook lookup failed with status', hooksRes.status);
@@ -453,13 +527,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
     (row) => row && row.active === true && Array.isArray(row.events) && row.events.includes(event),
   );
 
-  const payload = { event, created_at: new Date().toISOString(), data };
+  const payload = { event, test: isTest, created_at: new Date().toISOString(), data };
   const bodyText = JSON.stringify(payload);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'User-Agent': 'AW-White-Label-Hub-Webhooks/1.0',
     'X-AW-Event': event,
     'X-AW-Delivery': crypto.randomUUID(),
+    ...(isTest ? { 'X-AW-Test': 'true' } : {}),
   };
   const signingSecret = (Deno.env.get('WEBHOOK_SIGNING_SECRET') ?? '').trim();
   if (signingSecret) {
@@ -479,6 +554,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const delivered = results.filter((r) => r.delivered).length;
   const summary = {
     event,
+    test: isTest,
     attempted: results.length,
     delivered,
     failed: results.length - delivered,

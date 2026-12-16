@@ -31,8 +31,12 @@
 // secrets answer 503 not_configured.
 //
 // Phone billing (DELTA #19): before a call is answered the seller's
-// wallet balance is checked — $0 (or unreadable) rejects the call with
-// an honest hangup message, never a free call. When a call ends,
+// wallet must cover at least the FIRST minute at the inbound rate
+// for the dialled number (unreadable balance/rate rejects the call
+// with an honest hangup message, never a free call). A call is also
+// capped at MAX_CALL_TURNS caller turns. When the seller saved their
+// own Gemini key, answers run on that key only — a broken seller key
+// yields the honest fallback line, never a silent platform-key call. When a call ends,
 // charge_call_usage debits ceil-minutes x base rate idempotently.
 // SMS is seller-only, balance-gated, and debited per message before
 // sending (refunded idempotently if the provider rejects it).
@@ -45,7 +49,8 @@ const CORS_HEADERS: Record<string, string> = {
 
 const ALLOWED_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const MAX_KNOWLEDGE_CHARS = 20000;
+const MAX_KNOWLEDGE_CHARS = 8000;
+const MAX_CALL_TURNS = 20;
 const MAX_SPOKEN_CHARS = 700;
 
 function json(body: unknown, status = 200): Response {
@@ -213,7 +218,7 @@ async function loadKnowledge(db: DbConfig, agentId: string): Promise<string> {
   const parts: string[] = [];
   const qa = await dbFetch(
     db,
-    `agent_knowledge?agent_id=eq.${encodeURIComponent(agentId)}&select=question,answer&limit=50`,
+    `agent_knowledge?agent_id=eq.${encodeURIComponent(agentId)}&channel=in.(voice,both)&select=question,answer&limit=50`,
   );
   if (qa.ok && Array.isArray(qa.data)) {
     for (const row of qa.data as Array<{ question?: string; answer?: string }>) {
@@ -222,7 +227,7 @@ async function loadKnowledge(db: DbConfig, agentId: string): Promise<string> {
   }
   const sources = await dbFetch(
     db,
-    `knowledge_sources?agent_id=eq.${encodeURIComponent(agentId)}&enabled=eq.true&select=title,content&limit=20`,
+    `knowledge_sources?agent_id=eq.${encodeURIComponent(agentId)}&enabled=eq.true&channel=in.(voice,both)&select=title,content&limit=20`,
   );
   if (sources.ok && Array.isArray(sources.data)) {
     for (const row of sources.data as Array<{ title?: string; content?: string }>) {
@@ -257,10 +262,10 @@ async function callRpc(
 
 /** SMS base rate (cents/message) for a destination number: longest
  *  dial-code match, then the '*' default. Null = no rate configured. */
-async function smsRateCents(db: DbConfig, to: string): Promise<number | null> {
+async function rateCents(db: DbConfig, to: string, direction: string): Promise<number | null> {
   const { ok, data } = await dbFetch(
     db,
-    'phone_rates?direction=eq.sms&active=eq.true&select=country_code,per_minute_cents',
+    `phone_rates?direction=eq.${encodeURIComponent(direction)}&active=eq.true&select=country_code,per_minute_cents`,
   );
   if (!ok || !Array.isArray(data)) return null;
   const rows = data as Array<{ country_code: string; per_minute_cents: number }>;
@@ -271,15 +276,88 @@ async function smsRateCents(db: DbConfig, to: string): Promise<number | null> {
   return row ? Number(row.per_minute_cents) : null;
 }
 
-// ---------- Gemini (server key only; null = honest fallback) ----------
+
+// ---------- seller's own Gemini key (same store as gemini-proxy) ----------
+// Duplicated decrypt helpers: every function deploys as one file.
+function cleanSellerKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().replace(/^["']|["']$/g, '').trim();
+  if (v.length < 20 || v.length > 512 || /\s/.test(v)) return null;
+  if (!v.startsWith('AQ.') && !v.startsWith('AIza')) return null;
+  return v;
+}
+
+function base64ToBytes(raw: unknown): Uint8Array | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const binary = atob(raw.trim());
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+type SellerKeyResolution =
+  | { kind: 'none' }
+  | { kind: 'key'; key: string }
+  | { kind: 'failed' };
+
+async function resolveSellerGeminiKey(db: DbConfig, sellerId: string): Promise<SellerKeyResolution> {
+  const secretRes = await dbFetch(
+    db,
+    `seller_secrets?select=llm_key_ciphertext,llm_key_iv&seller_id=eq.${encodeURIComponent(sellerId)}&limit=1`,
+  );
+  if (!secretRes.ok) return { kind: 'failed' };
+  const secret = Array.isArray(secretRes.data)
+    ? (secretRes.data[0] as { llm_key_ciphertext?: string | null; llm_key_iv?: string | null } | undefined)
+    : undefined;
+  if (!secret?.llm_key_ciphertext || !secret?.llm_key_iv) return { kind: 'none' };
+  // A key IS saved: any failure is honest, never a platform retry.
+  const keyBytes = base64ToBytes((Deno.env.get('SELLER_SECRETS_ENCRYPTION_KEY') ?? '').trim());
+  const ciphertext = base64ToBytes(secret.llm_key_ciphertext);
+  const iv = base64ToBytes(secret.llm_key_iv);
+  if (!keyBytes || keyBytes.length !== 32 || !ciphertext || !iv || iv.length !== 12) {
+    return { kind: 'failed' };
+  }
+  try {
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw', keyBytes, { name: 'AES-GCM' }, false, ['decrypt'],
+    );
+    const plain = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new TextEncoder().encode(String(sellerId)),
+      },
+      cryptoKey,
+      ciphertext,
+    );
+    const key = cleanSellerKey(new TextDecoder().decode(plain));
+    return key ? { kind: 'key', key } : { kind: 'failed' };
+  } catch {
+    return { kind: 'failed' };
+  }
+}
+
+// ---------- Gemini (seller key first; null = honest fallback) ----------
 
 async function askGemini(
+  db: DbConfig,
   question: string,
   knowledge: string,
   businessName: string,
   agent: AgentRow,
 ): Promise<string | null> {
-  const apiKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
+  const sellerKey = await resolveSellerGeminiKey(db, agent.seller_id);
+  if (sellerKey.kind === 'failed') {
+    console.warn('[telephony-webhook] seller key saved but unusable — honest fallback');
+    return null;
+  }
+  const apiKey = sellerKey.kind === 'key'
+    ? sellerKey.key
+    : (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
   if (!apiKey) return null;
   const model = ALLOWED_MODELS.includes((agent.llm_model ?? '').trim().toLowerCase())
     ? (agent.llm_model ?? '').trim().toLowerCase()
@@ -526,15 +604,15 @@ async function handleSms(req: Request): Promise<Response> {
     }
   }
 
-  const rateCents = await smsRateCents(db, to);
-  if (rateCents === null) {
+  const smsRate = await rateCents(db, to, 'sms');
+  if (smsRate === null) {
     return json(
       { error: 'SMS pricing is not configured yet (Setup pending).', code: 'not_configured' },
       503,
     );
   }
   const balanceCents = await walletBalanceCents(db, sellerId);
-  if (balanceCents === null || balanceCents < rateCents) {
+  if (balanceCents === null || balanceCents < smsRate) {
     return json(
       { error: 'Insufficient wallet balance to send SMS. Please top up your phone wallet.', code: 'insufficient_balance' },
       402,
@@ -543,10 +621,10 @@ async function handleSms(req: Request): Promise<Response> {
   // Debit before sending so concurrent sends cannot overdraw; refunded
   // idempotently below if the provider rejects the message.
   const debitKey = `sms_charge:${crypto.randomUUID()}`;
-  if (rateCents > 0) {
+  if (smsRate > 0) {
     const debit = await callRpc(db, 'wallet_debit', {
       p_seller_id: sellerId,
-      p_amount_cents: rateCents,
+      p_amount_cents: smsRate,
       p_kind: 'sms_charge',
       p_ref_type: 'sms',
       p_ref_id: to,
@@ -560,10 +638,10 @@ async function handleSms(req: Request): Promise<Response> {
     }
   }
   const refundDebit = async () => {
-    if (rateCents <= 0) return;
+    if (smsRate <= 0) return;
     await callRpc(db, 'wallet_topup_credit', {
       p_seller_id: sellerId,
-      p_amount_cents: rateCents,
+      p_amount_cents: smsRate,
       p_ref_type: 'sms',
       p_ref_id: to,
       p_idempotency_key: `refund:${debitKey}`,
@@ -596,13 +674,13 @@ async function handleSms(req: Request): Promise<Response> {
         seller_id: sellerId,
         kind: 'sms',
         quantity: 1,
-        rate_cents: rateCents,
-        cost_cents: rateCents,
-        charge_cents: rateCents,
+        rate_cents: smsRate,
+        cost_cents: smsRate,
+        charge_cents: smsRate,
       },
       prefer: 'return=minimal',
     });
-    return json({ sid: data.sid, status: data.status ?? 'queued', to, from, charged_cents: rateCents });
+    return json({ sid: data.sid, status: data.status ?? 'queued', to, from, charged_cents: smsRate });
   } catch {
     console.warn('[telephony-webhook] Twilio SMS request error');
     await refundDebit();
@@ -697,10 +775,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // Wallet gate (DELTA #19): no balance, no call. Fail closed when the
-  // balance cannot be read — an unbilled call is never given away.
+  // Wallet gate (DELTA #19): the balance must cover at least the
+  // first billed minute at the inbound rate for the dialled number.
+  // Fail closed when balance or rate cannot be read — an unbilled
+  // call is never given away, and a 1-cent balance cannot start a
+  // call whose first minute costs more.
   const balanceCents = await walletBalanceCents(db, phone.seller_id);
-  if (balanceCents === null || balanceCents <= 0) {
+  const firstMinuteCents = await rateCents(db, to, 'inbound');
+  if (balanceCents === null || firstMinuteCents === null || balanceCents < firstMinuteCents) {
     return twiml(
       '<Say>This number is temporarily unavailable because the account balance is empty. Please try again later. Goodbye.</Say><Hangup/>',
     );
@@ -719,12 +801,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return sayGather(greeting, actionUrl, language);
   }
 
+  // Turn cap: a single call cannot loop the agent (and the provider
+  // bill) forever. Counted from the stored transcript, so it holds
+  // across isolates.
+  if (callSid) {
+    const existingCall = await findCallRow(db, callSid);
+    const transcript = Array.isArray(existingCall?.transcript) ? existingCall.transcript : [];
+    const callerTurns = transcript.filter(
+      (t) => t && typeof t === 'object' && (t as { role?: string }).role === 'caller',
+    ).length;
+    if (callerTurns >= MAX_CALL_TURNS) {
+      return twiml(
+        '<Say>Thank you for calling. We have reached the limit for this call, so please contact the business directly for anything else. Goodbye.</Say><Hangup/>',
+      );
+    }
+  }
+
   const knowledge = await loadKnowledge(db, agent.id);
   const answer =
-    (await askGemini(speech, knowledge, businessName, agent)) ??
+    (await askGemini(db, speech, knowledge, businessName, agent)) ??
     'I am sorry, I cannot answer that just yet. Please try asking in another way, or contact the business directly. Is there anything else I can help with?';
   await recordTurns(db, phone, callSid, from, [
-    { role: 'caller', text: speech },
+    { role: 'caller', text: speech.slice(0, 2000) },
     { role: 'agent', text: answer },
   ]);
   return sayGather(answer, actionUrl, language);

@@ -10,7 +10,7 @@
 // seller's Payments tab as "Paid — verify", and the seller verifies it
 // before it counts as a verified payment. Card payments plug in here in
 // Phase 2 (gateway checkout instead of manual transfer).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isRealMode } from '../lib/supabase';
 import { getPaymentLink, type PublicPaymentLink } from '../lib/realData';
 import type { AppState, Brand, PaymentLink } from '../lib/types';
@@ -33,6 +33,24 @@ type Resolved =
   | { kind: 'local'; link: PaymentLink; brand: Brand }
   | { kind: 'remote'; link: PublicPaymentLink };
 
+export type PayMethodKey = 'card' | 'paypal' | 'jazzcash' | 'easypaisa' | 'bank' | 'cash' | 'other';
+
+export function payMethodKey(method: string): PayMethodKey {
+  const m = method.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (m === 'card') return 'card';
+  if (m === 'paypal') return 'paypal';
+  if (m === 'jazzcash') return 'jazzcash';
+  if (m === 'easypaisa') return 'easypaisa';
+  if (m === 'bank' || m === 'banktransfer') return 'bank';
+  if (m === 'cash') return 'cash';
+  return 'other';
+}
+
+export function payReferenceRequired(method: string): boolean {
+  const k = payMethodKey(method);
+  return k === 'bank' || k === 'jazzcash' || k === 'easypaisa';
+}
+
 function methodLabel(method: string): string {
   if (method === 'card') return 'Card (Stripe) — Setup pending';
   if (method === 'paypal') return 'PayPal — Setup pending';
@@ -54,6 +72,10 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
 
   async function handleConfirmPaid() {
     if (submitting) return;
+    if (referenceRequired && !reference.trim()) {
+      setConfirmError('Enter the payment reference from your bank / JazzCash / Easypaisa receipt, then tap “I Have Paid”.');
+      return;
+    }
     setSubmitting(true);
     setConfirmError('');
     try {
@@ -70,8 +92,27 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
     }
   }
 
+  const tokenRef = useRef(token);
   useEffect(() => {
-    if (demoSnapshot) return;
+    if (demoSnapshot) {
+      if (tokenRef.current !== token) {
+        tokenRef.current = token;
+        setDone(false);
+        setReference('');
+      }
+      return;
+    }
+    if (tokenRef.current !== token) {
+      // A different pay link must never inherit the previous link's
+      // resolved details, reference, or "paid" state.
+      tokenRef.current = token;
+      setResolved(null);
+      setReference('');
+      setDone(false);
+      setSubmitting(false);
+      setConfirmError('');
+      setLoadError('');
+    }
     const local = state.paymentLinks.find((l) => l.token === token);
     if (local) {
       setResolved({ kind: 'local', link: local, brand: state.brand });
@@ -128,7 +169,17 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             accountNumber: resolved.link.payAccountNumber,
           }
         : null;
-  const hasPayDetails = pay && (pay.jazzcash || pay.easypaisa || pay.accountNumber || pay.bankName);
+  const rawMethod = resolved?.kind === 'local' ? resolved.link.method : resolved?.link.method ?? '';
+  const methodKey = payMethodKey(rawMethod);
+  const referenceRequired = payReferenceRequired(rawMethod);
+  const gatewayPending = methodKey === 'card' || methodKey === 'paypal';
+  const hasPayDetails = Boolean(pay) && (
+    methodKey === 'bank' ? Boolean(pay?.accountNumber || pay?.bankName)
+    : methodKey === 'jazzcash' ? Boolean(pay?.jazzcash)
+    : methodKey === 'easypaisa' ? Boolean(pay?.easypaisa)
+    : methodKey === 'cash' ? true
+    : false
+  );
   // White-label header: the seller who sent this link (remote: brand
   // resolved from the token, DELTA #17b; local/demo: this browser's
   // seller brand). Platform fallback when no branding is set.
@@ -194,35 +245,42 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             {status === 'active' && !done && (
               <>
                 <h3>How to pay</h3>
-                {hasPayDetails ? (
+                {gatewayPending ? (
+                  <p className="muted">
+                    {methodKey === 'card' ? 'Card (Stripe)' : 'PayPal'} checkout is Setup pending for this link — please ask your seller for a bank transfer / JazzCash / Easypaisa link instead. Do not pay through any other page.
+                  </p>
+                ) : hasPayDetails ? (
                   <ul className="list">
-                    {(pay?.bankName || pay?.accountNumber) && (
+                    {methodKey === 'bank' && (
                       <li>
                         <strong>Bank transfer{pay?.bankName ? ` (${pay.bankName})` : ''}:</strong>{' '}
                         {pay?.accountTitle ? `${pay.accountTitle} — ` : ''}{pay?.accountNumber ?? ''}
                       </li>
                     )}
-                    {pay?.jazzcash && <li><strong>JazzCash (Pakistan):</strong> {pay.jazzcash}</li>}
-                    {pay?.easypaisa && <li><strong>Easypaisa (Pakistan):</strong> {pay.easypaisa}</li>}
-                    <li className="muted">Card (Stripe) and PayPal checkout are Setup pending — pay by bank transfer above for now.</li>
+                    {methodKey === 'jazzcash' && <li><strong>JazzCash (Pakistan):</strong> {pay?.jazzcash}</li>}
+                    {methodKey === 'easypaisa' && <li><strong>Easypaisa (Pakistan):</strong> {pay?.easypaisa}</li>}
+                    {methodKey === 'cash' && <li>Pay the amount in cash to your seller, then confirm below.</li>}
                   </ul>
                 ) : (
                   <p className="muted">
-                    The seller has not added payment details yet — please contact them for the bank transfer details before paying.
+                    The seller has not added {methodLabel(rawMethod)} payment details yet — please contact them for the payment details before paying.
                   </p>
                 )}
-                <label className="block">Payment reference (optional)
+                {!gatewayPending && (
+                <label className="block">Payment reference{referenceRequired ? ' (required)' : ' (optional)'}
                   <input
                     value={reference}
                     onChange={(e) => setReference(e.target.value)}
                     placeholder="e.g. bank transfer reference"
                     aria-label="Payment reference"
+                    required={referenceRequired}
                   />
                 </label>
+                )}
                 <div className="cta-row">
                   <button
                     className="btn primary big"
-                    disabled={!hasPayDetails || submitting}
+                    disabled={!hasPayDetails || gatewayPending || submitting || (referenceRequired && !reference.trim())}
                     onClick={handleConfirmPaid}
                     style={sellerBrand ? { background: sellerBrand.accent, borderColor: sellerBrand.accent } : undefined}
                   >

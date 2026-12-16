@@ -21,6 +21,23 @@ export function effectiveYearlyFee(s: { yearlyFeePkr: number; foundingFeePkr: nu
   return saneUsdFee(s.foundingFeePkr) ?? saneUsdFee(s.yearlyFeePkr) ?? SEED_YEARLY_FEE_USD;
 }
 
+// Optional monthly extras (phone number rent, custom domain). Owner
+// settings drive the real price, but a missing / zero / absurd stored
+// value must never render as "$0/month" (that reads as free) — fall
+// back to the same seeds the settings loader uses ($5 number, $1 domain).
+export const SEED_PHONE_PRICE_USD = 5;
+export const SEED_DOMAIN_PRICE_USD = 1;
+export const MAX_MONTHLY_EXTRA_USD = 500;
+export function saneMonthlyUsd(v: number | null | undefined, seed: number): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_MONTHLY_EXTRA_USD ? v : seed;
+}
+export function effectivePhonePriceUsd(s: { phonePriceUsd: number }): number {
+  return saneMonthlyUsd(s.phonePriceUsd, SEED_PHONE_PRICE_USD);
+}
+export function effectiveDomainPriceUsd(s: { domainPriceUsd: number }): number {
+  return saneMonthlyUsd(s.domainPriceUsd, SEED_DOMAIN_PRICE_USD);
+}
+
 // USD only (Wasif, 2026-12-12 — supersedes the 2026-12-11 worldwide
 // currencies decision). Every amount in the platform — seller fee,
 // client billing, payment links, pay page, wallet/billing — is entered

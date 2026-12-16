@@ -125,7 +125,7 @@ check('notifications unread read-state; prospects demo-sent only on send + Whats
 });
 
 check('portal bookings section + client read policy; leads status/search/export; seller support button', () => {
-  assert.ok(portal.includes('Bookings ({bookings.length})'));
+  assert.ok(portal.includes('Bookings ({activeBookings.length}'), 'gapwave: cancelled excluded from count');
   assert.ok(delta.includes('bookings_client_read'));
   assert.ok(schema.includes('bookings_client_read'));
   assert.ok(realData.includes('bookings: (bookingRes.data ?? []).map(bookingFromRow)'));

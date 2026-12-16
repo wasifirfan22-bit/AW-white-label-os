@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { effectiveYearlyFee, formatUsd } from '../lib/config';
+import { SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatUsd } from '../lib/config';
 import {
-  LEGAL_PAGES, MARKETING_PAGES, buildFaq, incomeCalculator,
+  LEGAL_PAGES, MARKETING_PAGES, applyPageSeo, buildFaq, incomeCalculator,
+  resolveMarketingSlug, seoForSlug,
   type MarketingPage, type MarketingSlug,
 } from '../lib/marketing';
+import { TUTORIAL_VIDEOS, TutorialVideo } from '../components/TutorialVideo';
 import { SiteFooter, SiteHeader } from '../components/SiteChrome';
 
 interface Props {
@@ -42,7 +44,7 @@ function PageBody({ page }: { page: MarketingPage }) {
 
 function FaqBody({ settings }: { settings: PlatformSettings }) {
   const fee = effectiveYearlyFee(settings);
-  const items = buildFaq(fee, settings.phonePriceUsd, settings.domainPriceUsd);
+  const items = buildFaq(fee, effectivePhonePriceUsd(settings), effectiveDomainPriceUsd(settings));
   return (
     <>
       <section className="pricing-intro">
@@ -75,10 +77,10 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
     clients,
     pricePerClient: price,
     yearlyFeeUsd: fee,
-    numberPerClientUsd: settings.phonePriceUsd,
+    numberPerClientUsd: effectivePhonePriceUsd(settings),
     usagePerClientUsd: usage,
-    domainUsd: withDomain ? settings.domainPriceUsd : 0,
-  }), [clients, price, usage, withDomain, fee, settings.phonePriceUsd, settings.domainPriceUsd]);
+    domainUsd: withDomain ? effectiveDomainPriceUsd(settings) : 0,
+  }), [clients, price, usage, withDomain, fee, settings]);
 
   return (
     <>
@@ -87,8 +89,8 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
         <h1 className="pricing-headline">What could your client book earn?</h1>
         <p className="pricing-para">
           Example maths only. Costs included: ${fee.toLocaleString('en-US')}/year platform fee,
-          ${settings.phonePriceUsd}/month number per client, usage, and the optional
-          ${settings.domainPriceUsd}/month domain.
+          ${effectivePhonePriceUsd(settings)}/month number per client, usage, and the optional
+          ${effectiveDomainPriceUsd(settings)}/month domain.
         </p>
       </section>
       <section className="pricing-card calculator-card" aria-label="Income calculator">
@@ -107,7 +109,7 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
           </label>
           <label className="calculator-check">
             <input type="checkbox" checked={withDomain} onChange={(e) => setWithDomain(e.target.checked)} />
-            Include custom domain (${settings.domainPriceUsd}/month)
+            Include custom domain (${effectiveDomainPriceUsd(settings)}/month)
           </label>
         </div>
         <dl className="calculator-results">
@@ -125,15 +127,49 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
 
 export default function Marketing(p: Props) {
   const fee = effectiveYearlyFee(p.settings);
-  useEffect(() => { window.scrollTo(0, 0); }, [p.slug]);
-  const page = MARKETING_PAGES[p.slug] ?? LEGAL_PAGES[p.slug];
+  const slug = resolveMarketingSlug(p.slug) ?? p.slug;
+  useEffect(() => { window.scrollTo(0, 0); applyPageSeo(seoForSlug(slug)); }, [slug]);
+  const page = MARKETING_PAGES[slug] ?? LEGAL_PAGES[slug];
+  const wa = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(
+    slug === 'community' ? 'Community waitlist — please add me.' : 'Hello Wasif, I need help with AW White Label Hub.',
+  );
   return (
     <div className="pricing-page">
       <SiteHeader {...p} />
       <main className="pricing-main">
-        {p.slug === 'faq' ? <FaqBody settings={p.settings} />
-          : p.slug === 'income-calculator' ? <CalculatorBody settings={p.settings} />
+        {slug === 'faq' ? <FaqBody settings={p.settings} />
+          : slug === 'income-calculator' ? <CalculatorBody settings={p.settings} />
           : page ? <PageBody page={page} /> : null}
+        {slug === 'tutorials' && (
+          <section className="pricing-card marketing-card" aria-label="Tutorial videos">
+            <h2>Watch the tutorials</h2>
+            {TUTORIAL_VIDEOS.map((v) => <TutorialVideo key={v.id} id={v.id} compact />)}
+          </section>
+        )}
+        {(slug === 'support' || slug === 'help' || slug === 'community') && (
+          <section className="pricing-card marketing-card">
+            <h2>{slug === 'community' ? 'Join the waitlist on WhatsApp' : 'Message us on WhatsApp'}</h2>
+            <p>{slug === 'community'
+              ? 'One message adds you to the waitlist. We will only message you when the community opens.'
+              : 'Include your account email and a screenshot if something looks wrong.'}</p>
+            <div className="row-actions">
+              <a className="pill-btn black" href={wa} target="_blank" rel="noreferrer">WhatsApp us</a>
+              <a className="pill-btn outline" href="#/faq">Read the FAQ</a>
+              <a className="pill-btn outline" href="#/tutorials">Tutorials</a>
+            </div>
+          </section>
+        )}
+        {(slug === 'learn-more' || slug === 'sales-resources' || slug === 'playbook') && (
+          <section className="pricing-card marketing-card">
+            <h2>Keep exploring</h2>
+            <div className="row-actions">
+              <a className="pill-btn outline" href="#/demo">Live demo dashboard</a>
+              <a className="pill-btn outline" href="#/playbook">Seller playbook</a>
+              <a className="pill-btn outline" href="#/income-calculator">Income calculator</a>
+              <a className="pill-btn outline" href="#/pricing">Pricing</a>
+            </div>
+          </section>
+        )}
         <section className="pricing-cta">
           <p className="pricing-cta-fee">Annual Plan Fee · ${fee.toLocaleString('en-US')} USD · Billed annually</p>
           <h2>Start selling AI agents under your own brand.</h2>

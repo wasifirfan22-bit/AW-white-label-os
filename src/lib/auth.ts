@@ -106,7 +106,7 @@ export async function requestPasswordReset(email: string): Promise<{ error: stri
   if (!supabase) {
     return { error: 'Password reset is not available in demo mode — there is no real account to reset.' };
   }
-  const trimmed = email.trim();
+  const trimmed = email.trim().toLowerCase();
   if (!trimmed) return { error: 'Enter your email address first.' };
   const { error } = await supabase.auth.resetPasswordForEmail(trimmed, {
     redirectTo: passwordResetRedirectUrl(window.location.origin, window.location.pathname),
@@ -128,7 +128,7 @@ export async function updatePassword(newPassword: string): Promise<{ error: stri
 
 export async function signIn(email: string, password: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real sign-in is not configured in demo mode.' };
-  const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+  const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
   return { error: error ? error.message : null };
 }
 
@@ -137,7 +137,15 @@ export async function signUp(
   password: string,
 ): Promise<{ error: string | null; needsConfirmation: boolean }> {
   if (!supabase) return { error: 'Real sign-up is not configured in demo mode.', needsConfirmation: false };
-  const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    // Confirmation links must land back on THIS app (hash-router
+    // safe: origin + path, no hash), never a stale configured URL.
+    options: {
+      emailRedirectTo: passwordResetRedirectUrl(window.location.origin, window.location.pathname),
+    },
+  });
   if (error) return { error: error.message, needsConfirmation: false };
   // With "Confirm email" ON, sign-up returns no session until the user confirms.
   return { error: null, needsConfirmation: !data.session };

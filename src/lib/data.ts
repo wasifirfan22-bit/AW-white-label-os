@@ -64,6 +64,11 @@ export interface SubscriptionRecord {
   status: 'active' | 'expired' | 'cancelled';
 }
 
+export function isUuid(v: unknown): v is string {
+  return typeof v === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+}
+
 export function newUuid(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === 'function') return c.randomUUID();
@@ -940,7 +945,7 @@ export async function listLeads(): Promise<Lead[]> {
       phone: r.phone,
       note: r.note ?? '',
       collectedData: collected,
-      at: formatAt(r.created_at),
+      at: r.created_at,
       demo: false,
     };
   });
@@ -979,7 +984,7 @@ function callFromRow(r: CallRow): DemoCall {
     caller: r.caller_number ?? '—',
     summary: r.summary ?? '',
     durationSec: r.duration_sec ?? 0,
-    at: formatAt(r.created_at),
+    at: r.created_at,
     demo: false,
     transcript,
     recordingUrl: r.recording_url ?? null,
@@ -1052,7 +1057,7 @@ export async function listSupport(): Promise<SupportMessage[]> {
     clientId: r.client_id,
     from: r.sender === 'seller' ? 'seller' : 'client',
     text: r.body,
-    at: formatAt(r.created_at),
+    at: r.created_at,
   }));
 }
 
@@ -1066,7 +1071,7 @@ export async function replySupport(clientId: string, text: string): Promise<Supp
     .single();
   fail(error);
   const r = data as SupportRow;
-  return { id: r.id, clientId: r.client_id, from: 'seller', text: r.body, at: formatAt(r.created_at) };
+  return { id: r.id, clientId: r.client_id, from: 'seller', text: r.body, at: r.created_at };
 }
 
 // ---------- Branding + settings ----------
@@ -1546,11 +1551,13 @@ export async function createBooking(booking: Booking): Promise<Booking> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
   const row = {
-    id: booking.id,
+    id: isUuid(booking.id) ? booking.id : newUuid(),
     seller_id: sellerId,
     client_id: booking.clientId,
-    agent_id: booking.agentId || null,
-    lead_id: booking.leadId || null,
+    agent_id: isUuid(booking.agentId) ? booking.agentId : null,
+    // Only a real DB lead uuid may ride along; a local/demo lead id
+    // would fail the uuid/FK column and lose the whole booking.
+    lead_id: isUuid(booking.leadId) ? booking.leadId : null,
     name: booking.name,
     phone: booking.phone || null,
     service: booking.service ?? '',

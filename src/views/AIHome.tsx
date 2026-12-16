@@ -58,6 +58,22 @@ interface GuidedProps {
 
 // Guided build flow, in the chat column: industry picker, business name,
 // then the agent form (Agent Name / Website / What should this assistant do?).
+function guidedAgentTypeKey(draftKey: string): string {
+  return `aw-guided-agent-type:${draftKey}`;
+}
+export function loadGuidedAgentType(draftKey: string): AgentType | null {
+  try {
+    const v = window.localStorage.getItem(guidedAgentTypeKey(draftKey));
+    return v === 'voice' || v === 'chat' || v === 'both' ? v : null;
+  } catch { return null; }
+}
+function saveGuidedAgentType(draftKey: string, t: AgentType | null) {
+  try {
+    if (t) window.localStorage.setItem(guidedAgentTypeKey(draftKey), t);
+    else window.localStorage.removeItem(guidedAgentTypeKey(draftKey));
+  } catch { /* private mode */ }
+}
+
 export function GuidedBuilder(p: GuidedProps) {
   const draftKey = p.draftId ?? 'demo';
   // Restore an in-progress build saved by the autosave below (tab switch,
@@ -84,7 +100,8 @@ export function GuidedBuilder(p: GuidedProps) {
   const [webSource, setWebSource] = useState<'website' | 'pasted'>(savedDraft?.webSource ?? 'website');
   const [pasteText, setPasteText] = useState(savedDraft?.pasteText ?? '');
   const [showPaste, setShowPaste] = useState(false);
-  const agentType = p.initialAgentType ?? 'both';
+  const agentType = p.initialAgentType ?? loadGuidedAgentType(draftKey) ?? 'both';
+  useEffect(() => { saveGuidedAgentType(draftKey, agentType); }, [draftKey, agentType]);
 
   // Draft autosave: every field/step change is written (debounced) so the
   // build survives leaving the tab. 'done' never saves — the agent exists
@@ -109,13 +126,42 @@ export function GuidedBuilder(p: GuidedProps) {
     return () => window.removeEventListener('pagehide', flush);
   }, [draftKey]);
 
+  function clearWebLines(note = '') {
+    setWebLines([]);
+    setWebStatus('idle');
+    setWebNote(note);
+  }
+  function changeWebsite(v: string) {
+    setWebsite(v);
+    if (webLines.length > 0 && webSource === 'website') {
+      clearWebLines('Website changed — read the new website to rebuild the agent knowledge.');
+    }
+  }
+  function changeBusinessName(v: string) {
+    setBusinessName(v);
+    if (webLines.length > 0) {
+      clearWebLines('Business changed — the previous facts were cleared. Read the website again.');
+    }
+  }
+  function changePasteText(v: string) {
+    setPasteText(v);
+    if (webLines.length > 0 && webSource === 'pasted') {
+      clearWebLines('Pasted text changed — tap “Use pasted text” to rebuild the agent knowledge.');
+    }
+  }
+
   async function readWebsite() {
     const site = website.trim();
     if (!site) { setErr('Enter the website address first.'); return; }
     setErr('');
     setWebStatus('reading');
     setWebNote('Reading your website… this usually takes a few seconds.');
-    const result = await buildDemoFromUrl(site, businessName.trim() || 'This business');
+    const forBusiness = businessName.trim();
+    const result = await buildDemoFromUrl(site, forBusiness || 'This business');
+    if (website.trim() !== site || businessName.trim() !== forBusiness) {
+      clearWebLines('Website/business changed while reading — read it again for the current business.');
+      return;
+    }
     if (result.ok) {
       setWebLines(result.lines);
       setWebSource('website');
@@ -125,6 +171,8 @@ export function GuidedBuilder(p: GuidedProps) {
         `${result.lines.length} facts read from ${result.url}${result.usedGemini ? ' — polished by AI' : ' (AI unavailable, used the site text as written)'}. Review them below; they become the agent's knowledge.`,
       );
     } else {
+      // A failed re-read must not keep the previous site's facts.
+      setWebLines([]);
       setWebStatus('failed');
       setShowPaste(true);
       setWebNote(result.reason);
@@ -136,7 +184,12 @@ export function GuidedBuilder(p: GuidedProps) {
     setErr('');
     setWebStatus('reading');
     setWebNote('Turning the pasted text into agent knowledge…');
-    const built = await buildDemoKnowledge(pasteText, businessName.trim() || 'This business');
+    const forBusiness = businessName.trim();
+    const built = await buildDemoKnowledge(pasteText, forBusiness || 'This business');
+    if (businessName.trim() !== forBusiness) {
+      clearWebLines('Business changed while building — use the pasted text again.');
+      return;
+    }
     setWebLines(built.lines);
     setWebSource('pasted');
     setWebStatus('ready');
@@ -144,6 +197,7 @@ export function GuidedBuilder(p: GuidedProps) {
   }
 
   function pickIndustry(v: string) {
+    if (v !== industry && webLines.length > 0) clearWebLines();
     setIndustry(v);
     const t = industryTemplate(v);
     setGoal(t.voiceGoal);
@@ -176,6 +230,7 @@ export function GuidedBuilder(p: GuidedProps) {
       knowledgeSource: webLines.length > 0 ? webSource : undefined,
     });
     clearGuidedDraft(draftKey);
+    saveGuidedAgentType(draftKey, null);
     setCreatedName(agentName.trim());
     setStep('done');
     p.onCreated(id);
@@ -183,6 +238,7 @@ export function GuidedBuilder(p: GuidedProps) {
 
   function reset() {
     clearGuidedDraft(draftKey);
+    saveGuidedAgentType(draftKey, null);
     setStep('industry');
     setIndustry('');
     setBusinessName('');
@@ -221,7 +277,7 @@ export function GuidedBuilder(p: GuidedProps) {
             <textarea
               rows={5}
               value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
+              onChange={(e) => changePasteText(e.target.value)}
               placeholder="Paste homepage text — services, prices, hours, address, phone."
               aria-label="Paste your website text"
             />
@@ -265,7 +321,7 @@ export function GuidedBuilder(p: GuidedProps) {
             <div className="ai-inline-row">
               <input
                 value={businessName}
-                onChange={(e) => setBusinessName(e.target.value)}
+                onChange={(e) => changeBusinessName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && submitBusiness()}
                 placeholder="e.g. Bright Services"
                 aria-label="Business name"
@@ -278,7 +334,7 @@ export function GuidedBuilder(p: GuidedProps) {
               <label className="block">WEBSITE (optional)
                 <input
                   value={website}
-                  onChange={(e) => setWebsite(e.target.value)}
+                  onChange={(e) => changeWebsite(e.target.value)}
                   placeholder="https://yourwebsite.com"
                   aria-label="Website (optional)"
                 />
@@ -315,7 +371,7 @@ export function GuidedBuilder(p: GuidedProps) {
             <label className="block">WEBSITE (optional)
               <input
                 value={website}
-                onChange={(e) => setWebsite(e.target.value)}
+                onChange={(e) => changeWebsite(e.target.value)}
                 placeholder="https://yourwebsite.com"
                 aria-label="Website (optional)"
               />
@@ -571,6 +627,7 @@ interface ChatRecord {
   id: string;
   title: string;
   kind: 'build' | 'finder' | 'ask';
+  agentType?: AgentType;
   messages?: AskMessage[];
   prompt: string;
   results?: FinderResult[];
@@ -660,7 +717,7 @@ export default function AIHome(p: AIHomeProps) {
   }, [activeId, p.sellerId]);
   const [prompt, setPrompt] = useState('');
   const [navOpen, setNavOpen] = useState(false);
-  const [initialType, setInitialType] = useState<AgentType>('both');
+  const [initialType, setInitialType] = useState<AgentType>(() => loadGuidedAgentType(p.sellerId ?? 'demo') ?? 'both');
   const [seedPrompt, setSeedPrompt] = useState('');
   const [chatKey, setChatKey] = useState(0);
   const [listening, setListening] = useState(false);
@@ -679,7 +736,7 @@ export default function AIHome(p: AIHomeProps) {
 
   function startBuild(type: AgentType, text: string) {
     const id = uid();
-    setChats((cs) => [{ id, title: 'Build Call Agent + Chatbot', kind: 'build', prompt: text }, ...cs]);
+    setChats((cs) => [{ id, title: `Build ${typeLabel(type)}`, kind: 'build', prompt: text, agentType: type }, ...cs]);
     setActiveId(id);
     setInitialType(type);
     setSeedPrompt(text);
@@ -776,6 +833,7 @@ export default function AIHome(p: AIHomeProps) {
     // A deliberate fresh start clears any saved in-progress build, so the
     // next GuidedBuilder opens blank instead of restoring the old draft.
     clearGuidedDraft(p.sellerId ?? 'demo');
+    saveGuidedAgentType(p.sellerId ?? 'demo', null);
     setActiveId(null);
     setPrompt('');
     setSeedPrompt('');
@@ -786,7 +844,7 @@ export default function AIHome(p: AIHomeProps) {
   function openChat(c: ChatRecord) {
     setActiveId(c.id);
     if (c.kind === 'build') {
-      setInitialType('both');
+      setInitialType(c.agentType ?? loadGuidedAgentType(p.sellerId ?? 'demo') ?? 'both');
       setSeedPrompt(c.prompt);
       setChatKey((k) => k + 1);
     }

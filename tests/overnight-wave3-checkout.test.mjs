@@ -112,7 +112,9 @@ check('checkout still revalidates promo at submit and latches double-submit', ()
 check('dollar-only copy, honest phase-2/setup-pending wording kept', () => {
   assert.ok(checkout.includes('USD/year'));
   assert.ok(checkout.includes('Card (Stripe) and PayPal: Setup pending'));
-  assert.ok(!checkout.includes('PKR') && !delta.includes('Rs '));
+  // gapwave: USD price, PKR only as JazzCash/Easypaisa settlement equivalent
+  assert.ok(checkout.includes('PKR equivalent of') && checkout.includes('USD</strong>'));
+  assert.ok(!delta.includes('Rs '));
 });
 
 console.log(`\n${passed} checks passed`);

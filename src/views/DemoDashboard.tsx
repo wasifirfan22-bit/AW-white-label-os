@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Dashboard, { newAgentFields } from './Dashboard';
 import { industryTemplate, suggestGoal } from '../lib/industries';
 import type { BusinessType } from '../lib/types';
@@ -9,17 +9,52 @@ import type { AppState } from '../lib/types';
 import { buildDemoDashboardState, DEMO_SELLER_NAME } from '../lib/demoDashboard';
 import { uid } from '../lib/store';
 import { buildBookingFromCollected } from '../lib/bookings';
+import type { PlatformSettings } from '../lib/types';
+import { SEED_YEARLY_FEE_USD, effectiveYearlyFee } from '../lib/config';
+import { loadPlatformSettings } from '../lib/realData';
+import { isRealMode } from '../lib/supabase';
+import { applyPageSeo } from '../lib/marketing';
+
+const TOUR_STEPS = [
+  { title: '1 · Clients & agents', text: 'Sample clients and their agents are already loaded. Open a client to see its agent, leads and bookings — all sample data.' },
+  { title: '2 · Try the chatbot', text: 'Use “Open widget” on a sample client and chat as a customer. Bookings you make here appear in Bookings and the client portal (sample only).' },
+  { title: '3 · Try a test call', text: 'Use “Test call” to hear how an agent answers in the browser. Real phone numbers are Setup pending.' },
+  { title: '4 · Client portal', text: 'Open the portal preview to see exactly what your client sees under your brand — never another client’s data.' },
+  { title: '5 · Payments & wallet', text: 'Create a sample payment link and check the sample wallet. No real money moves in this demo; card payments are Setup pending.' },
+];
 
 // Public demo dashboard (#/demo): no signup, sample data only, every
 // action sandboxed in this browser's memory. Nothing here reads or
 // writes real seller/owner data; Reset restores the sample workspace.
-export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: () => void; onHome: () => void }) {
-  const [state, setState] = useState<AppState>(() => buildDemoDashboardState());
+export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGetStarted: () => void; onHome: () => void; settings?: PlatformSettings }) {
+  const [state, setState] = useState<AppState>(() => {
+    const s = buildDemoDashboardState();
+    // Sample brand everywhere in the demo — never the real platform
+    // brand dressed up as a seller, never a real seller's brand.
+    s.brand = { ...s.brand, name: DEMO_SELLER_NAME };
+    return s;
+  });
   const [sub, setSub] = useState<{ kind: 'widget' | 'call' | 'portal'; clientId: string } | null>(null);
   const [resetKey, setResetKey] = useState(0);
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  // Fee comes from live platform settings (same source as pricing and
+  // checkout) — never hard-coded. Seed only until settings load.
+  const [fee, setFee] = useState<number>(settings ? effectiveYearlyFee(settings) : SEED_YEARLY_FEE_USD);
+  useEffect(() => {
+    applyPageSeo({ title: 'Live demo dashboard — AW White Label Hub', description: 'Explore the seller dashboard with sample data, no signup. Changes stay in your browser.' });
+    if (settings) { setFee(effectiveYearlyFee(settings)); return; }
+    if (!isRealMode) return;
+    let cancelled = false;
+    loadPlatformSettings().then((loaded) => {
+      if (!cancelled && loaded) setFee(effectiveYearlyFee(loaded));
+    }).catch(() => { /* seed fee stays until settings load */ });
+    return () => { cancelled = true; };
+  }, [settings]);
 
   function reset() {
-    setState(buildDemoDashboardState());
+    const fresh = buildDemoDashboardState();
+    fresh.brand = { ...fresh.brand, name: DEMO_SELLER_NAME };
+    setState(fresh);
     setSub(null);
     setResetKey((k) => k + 1);
   }
@@ -27,12 +62,16 @@ export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: 
   const banner = (
     <div className="demo-banner" role="note">
       <span>
-        <strong>Live demo — sample data.</strong> Explore the seller dashboard freely; changes stay in
+        <strong>Live demo — sample data ({DEMO_SELLER_NAME}).</strong> Explore the seller dashboard freely; changes stay in
         your browser and reset anytime. Real phone numbers, WhatsApp and card payments are Setup pending.
       </span>
       <span className="demo-banner-actions">
+        <button type="button" className="btn" onClick={onHome}>Home</button>
+        <a className="btn" href="#/pricing">Pricing</a>
+        <a className="btn" href="#/faq">FAQ</a>
+        <button type="button" className="btn" onClick={() => setTourStep(0)}>Guided tour</button>
         <button type="button" className="btn" onClick={reset}>Reset demo</button>
-        <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — $249/year</button>
+        <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — ${fee.toLocaleString()}/year</button>
       </span>
     </div>
   );
@@ -145,6 +184,22 @@ export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: 
   return (
     <>
       {banner}
+      {tourStep !== null && (
+        <div className="demo-banner" role="region" aria-label="Guided tour">
+          <span>
+            <strong>{TOUR_STEPS[tourStep].title}</strong> — {TOUR_STEPS[tourStep].text}
+          </span>
+          <span className="demo-banner-actions">
+            <button type="button" className="btn" disabled={tourStep === 0} onClick={() => setTourStep((t) => Math.max(0, (t ?? 0) - 1))}>Back</button>
+            {tourStep < TOUR_STEPS.length - 1 ? (
+              <button type="button" className="btn primary" onClick={() => setTourStep((t) => Math.min(TOUR_STEPS.length - 1, (t ?? 0) + 1))}>Next</button>
+            ) : (
+              <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — ${fee.toLocaleString()}/year</button>
+            )}
+            <button type="button" className="btn" onClick={() => setTourStep(null)}>Close tour</button>
+          </span>
+        </div>
+      )}
       <Dashboard
         key={resetKey}
         state={state}

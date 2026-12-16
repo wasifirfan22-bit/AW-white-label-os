@@ -3,7 +3,8 @@ import type { PlatformSettings } from '../lib/types';
 import { loadCheckoutPaymentDetails } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
 import { saneUsdFee } from '../lib/config';
-import { PLATFORM_NAME, effectiveYearlyFee } from '../lib/config';
+import { PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee } from '../lib/config';
+import { applyPageSeo, buildFaq } from '../lib/marketing';
 import { SiteFooter, SiteHeader } from '../components/SiteChrome';
 
 interface Props {
@@ -16,18 +17,25 @@ interface Props {
 }
 
 
+// Only what actually ships today. Setup-pending items (real phone
+// numbers, WhatsApp Business, card checkout, custom-domain routing)
+// are named separately below — never dressed up as included-and-live.
 const INCLUDED = [
   'White-label dashboard',
   'AI agent builder',
   'Chatbot builder',
   'Client portal',
   'Your own branding',
+  'Seller landing page with demo builder',
   'Pricing controls',
   'Knowledge base',
   'Support chat',
   'Test links',
   'Lead capture',
   'Prospects tracker',
+  'Referral link',
+  'CSV export (leads & contacts)',
+  'Tutorial videos',
   'Platform updates',
 ];
 
@@ -47,6 +55,9 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
       if (!cancelled && d) setCheckoutBank(Boolean(d.iban?.trim() || (d.bankName?.trim() && d.accountTitle?.trim())));
     }).catch(() => { /* neutral copy stays */ });
     return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    applyPageSeo({ title: 'Pricing — AW White Label Hub', description: 'One yearly USD plan: unlimited agents and clients under your own brand. Optional phone number and domain extras billed separately; Setup-pending items labelled honestly.' });
   }, []);
   const hasBankDetails = checkoutBank ?? Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
 
@@ -99,14 +110,26 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         <section className="pricing-infra" aria-label="Optional infrastructure">
           <div className="pricing-card">
             <h2>Phone numbers</h2>
-            <p className="pricing-infra-price">${settings.phonePriceUsd}<span>/month</span></p>
+            <p className="pricing-infra-price">${effectivePhonePriceUsd(settings)}<span>/month</span></p>
             <p className="muted">Per number, billed separately. Setup pending until telephony keys connect.</p>
           </div>
           <div className="pricing-card">
             <h2>Custom domain</h2>
-            <p className="pricing-infra-price">${settings.domainPriceUsd}<span>/month</span></p>
-            <p className="muted">Your seller pages on your own domain, billed separately.</p>
+            <p className="pricing-infra-price">${effectiveDomainPriceUsd(settings)}<span>/month</span></p>
+            <p className="muted">Your seller pages on your own domain, billed separately. Domain routing is Setup pending until switched on for your account.</p>
           </div>
+        </section>
+
+        <section className="pricing-card marketing-card" aria-label="Pricing questions">
+          <h2>Affiliate, domain, support &amp; export</h2>
+          {buildFaq(fee, effectivePhonePriceUsd(settings), effectiveDomainPriceUsd(settings))
+            .filter((item) => /affiliate|custom domain|support hours|export|Setup pending/i.test(item.q))
+            .map((item) => (
+              <details key={item.q} className="faq-item">
+                <summary>{item.q}</summary>
+                <p>{item.a}</p>
+              </details>
+            ))}
         </section>
 
         <section className="pricing-card marketing-card">

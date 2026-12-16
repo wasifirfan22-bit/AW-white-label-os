@@ -123,8 +123,8 @@ interface Props {
   // DB row) and rejects with an honest error — never a fake save.
   onAddPhoneSetup?: (setup: PhoneSetup) => Promise<PhoneSetup>;
   onDeletePhoneSetup?: (id: string) => Promise<void>;
-  onOpenWidget: (clientId: string) => void;
-  onOpenCall: (clientId: string) => void;
+  onOpenWidget: (clientId: string, agentId?: string) => void;
+  onOpenCall: (clientId: string, agentId?: string) => void;
   onOpenPortal: (clientId: string) => void;
   onOpenLanding: () => void;
   onLogout: () => void;
@@ -218,7 +218,59 @@ function todayStr(): string {
 }
 
 function nowStr(): string {
-  return new Date().toLocaleString('en-GB');
+  return new Date().toISOString();
+}
+
+// Client reuse: match on email or phone first; business name alone is
+// NOT identity (two same-name businesses must not merge). Name only
+// counts together with a matching website.
+export function findReusableClient(
+  clients: Client[],
+  input: { businessName: string; email?: string; phone?: string; website?: string },
+): Client | undefined {
+  const email = (input.email ?? '').trim().toLowerCase();
+  if (email) {
+    const byEmail = clients.find((c) => (c.contactEmail ?? '').trim().toLowerCase() === email);
+    if (byEmail) return byEmail;
+  }
+  const digits = (v?: string) => (v ?? '').replace(/\D/g, '');
+  const phone = digits(input.phone);
+  if (phone.length >= 7) {
+    const byPhone = clients.find((c) => [c.contactPhone, c.phone].some((raw) => {
+      const d = digits(raw);
+      return d.length >= 7 && (d === phone || (d.length >= 9 && phone.length >= 9 && d.slice(-9) === phone.slice(-9)));
+    }));
+    if (byPhone) return byPhone;
+  }
+  const site = (v?: string) => (v ?? '').trim().toLowerCase()
+    .replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  const website = site(input.website);
+  if (website) {
+    return clients.find((c) => site(c.website) === website
+      && c.businessName.trim().toLowerCase() === input.businessName.trim().toLowerCase());
+  }
+  return undefined;
+}
+
+export function formatAtDisplay(at: string): string {
+  const t = parseNotificationAt(at);
+  return Number.isNaN(t) ? at : new Date(t).toLocaleString('en-GB');
+}
+
+export function parseNotificationAt(at: string): number {
+  const direct = Date.parse(at);
+  if (!Number.isNaN(direct)) return direct;
+  // Legacy en-GB display dates: 16/12/2026, 10:30:00
+  const m = at.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (m) {
+    return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]),
+      Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)).getTime();
+  }
+  return Number.NaN;
+}
+
+export function isActiveClient(c: Client): boolean {
+  return c.status === undefined || c.status === 'active';
 }
 
 export function newAgentFields(opts: {
@@ -290,7 +342,7 @@ export default function Dashboard(p: Props) {
     // seller's tab/studio to the next account on this browser.
     if (!isRealMode) saveDashboardNav('demo', { tab, studioId });
   }, [navOwnerKey, tab, studioId]);
-  const [dialerClientId, setDialerClientId] = useState<string | null>(null);
+  const [dialerTarget, setDialerTarget] = useState<{ clientId: string; agentId?: string } | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
 
@@ -497,17 +549,18 @@ export default function Dashboard(p: Props) {
       'Fitness & Wellness': 'gym',
       'Salon & Beauty': 'salon',
     };
-    const existing = realState.clients.find((c) => c.businessName.toLowerCase() === prospect.businessName.toLowerCase());
+    const existing = findReusableClient(realState.clients, { businessName: prospect.businessName, email: prospect.email, phone: prospect.whatsapp });
     const client: Client = existing ?? {
       id: newUuid(),
       businessName: prospect.businessName,
       type: typeMap[prospect.industry] ?? 'other',
-      phone: '—',
-      city: '—',
+      phone: prospect.whatsapp || '—',
+      city: prospect.city || '—',
       monthlyPrice: 0,
       // Keep the prospect's email on the client row: it is the address
       // portal access is sent to, and the claim matches on it.
       contactEmail: prospect.email,
+      contactPhone: prospect.whatsapp,
       demo: false,
       createdAt: todayStr(),
     };
@@ -564,10 +617,13 @@ export default function Dashboard(p: Props) {
   function realAddAgentLead(agentId: string, clientId: string, name: string, phone: string, note: string) {
     const lead = {
       id: newUuid(), clientId, agentId, name, phone, note,
-      status: 'new' as const, at: todayStr(), demo: false,
+      status: 'new' as const, at: nowStr(), demo: false,
     };
     setRealState((s) => ({ ...s, leads: [...s.leads, lead] }));
-    enqueue('Contact', async () => { await createLeadRow(lead); });
+    enqueue('Contact', async () => {
+      await createLeadRow(lead);
+      void fireWebhookEvent('lead_captured', { leadId: lead.id, clientId, agentId, name, phone, note });
+    });
   }
 
   function realUpdateLeadStatus(leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) {
@@ -586,7 +642,12 @@ export default function Dashboard(p: Props) {
   function realAddPayment(pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) {
     const record: PaymentRecord = { ...pay, id: newUuid(), demo: false, at: todayStr() };
     setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
-    enqueue('Payment record', async () => { await createInvoice(record); });
+    enqueue('Payment record', async () => {
+      await createInvoice(record);
+      if (record.status === 'Paid') {
+        void fireWebhookEvent('payment_paid', { paymentId: record.id, clientId: record.clientId, label: record.label, amountUsd: record.amount, method: record.method });
+      }
+    });
   }
 
   // ---- Real-mode payment links (Batch 5) ----
@@ -608,7 +669,10 @@ export default function Dashboard(p: Props) {
   function realVerifyPayment(id: string) {
     const record = realState.payments.find((x) => x.id === id);
     setRealState((s) => ({ ...s, payments: s.payments.map((x) => (x.id === id ? { ...x, status: 'Paid' } : x)) }));
-    if (record) enqueue('Payment record', async () => { await createInvoice({ ...record, status: 'Paid' }); });
+    if (record && record.status !== 'Paid') enqueue('Payment record', async () => {
+      await createInvoice({ ...record, status: 'Paid' });
+      void fireWebhookEvent('payment_paid', { paymentId: record.id, clientId: record.clientId, label: record.label, amountUsd: record.amount, method: record.method });
+    });
   }
 
   function realVerifyPaymentLink(link: PaymentLink) {
@@ -620,6 +684,7 @@ export default function Dashboard(p: Props) {
     setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
     enqueue('Payment record', async () => {
       await createInvoice(record);
+      void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amountUsd: link.amountPkr, method: link.method });
       // Subscription record: only when this link is clearly the client's
       // monthly agent fee (label says monthly, or amount equals the
       // client's monthly price). Generic one-off links stay payment
@@ -714,9 +779,12 @@ export default function Dashboard(p: Props) {
   // knowledge lines, and saves a draft agent. Works in demo and real mode
   // because it goes through the effective callbacks above.
   function createGuidedAgent(input: GuidedAgentInput): string {
-    const existing = eff.state.clients.find(
-      (c) => c.businessName.toLowerCase() === input.businessName.toLowerCase(),
-    );
+    const existing = findReusableClient(eff.state.clients, {
+      businessName: input.businessName, website: input.website,
+    });
+    if (existing && input.website && !existing.website) {
+      eff.onUpdateClient?.(existing.id, { website: input.website });
+    }
     const typeMap: Record<string, BusinessType> = {
       'Healthcare & Medical': 'clinic',
       'Food & Beverage': 'restaurant',
@@ -787,7 +855,7 @@ export default function Dashboard(p: Props) {
   const activeAgents = eff.state.agents.filter((a) => a.status === 'active').length;
   const chatTotal = eff.state.agents.reduce((n, a) => n + a.chatsCount, 0);
   const callTotal = eff.state.agents.reduce((n, a) => n + a.callsCount, 0);
-  const monthlyRevenue = eff.state.clients.reduce((n, c) => n + c.monthlyPrice, 0);
+  const monthlyRevenue = eff.state.clients.filter(isActiveClient).reduce((n, c) => n + c.monthlyPrice, 0);
   // Usage summary for AI Home (first screen): same real numbers as the
   // "Usage — all clients" card on Advanced Dashboard, so the seller sees
   // usage without hunting for the overview tab.
@@ -795,7 +863,7 @@ export default function Dashboard(p: Props) {
     const u = computeUsage(eff.state);
     return `${u.totalCalls} calls · ${formatMinutes(u.totalCallMin * 60)} · ${u.totalChats} chats · ${u.totalLeads} leads across ${eff.state.clients.length} client${eff.state.clients.length === 1 ? '' : 's'}`;
   })();
-  const dialerClient = dialerClientId ? eff.state.clients.find((c) => c.id === dialerClientId) : undefined;
+  const dialerClient = dialerTarget ? eff.state.clients.find((c) => c.id === dialerTarget.clientId) : undefined;
   // Seller display name: real mode gets it from the signed-in seller row
   // (App resolves it via resolveSeller); demo mode uses the seeded seller.
   const sellerName = p.sellerName ?? eff.state.sellers[0]?.name ?? '';
@@ -819,20 +887,25 @@ export default function Dashboard(p: Props) {
   }, [notifSeenKey]);
   const isNewerThanSeen = (at: string) => {
     if (!notifSeenAt) return true;
-    const t = Date.parse(at.replace(' ', 'T'));
+    const t = parseNotificationAt(at);
     const seen = Date.parse(notifSeenAt);
-    return Number.isNaN(t) || Number.isNaN(seen) ? at > notifSeenAt : t > seen;
+    if (Number.isNaN(t) || Number.isNaN(seen)) return false;
+    // Date-only legacy stamps: count the whole day as new until the
+    // next day starts (the exact time was never stored).
+    const effective = /^\d{4}-\d{2}-\d{2}$/.test(at.trim()) ? t + 24 * 60 * 60 * 1000 - 1 : t;
+    return effective > seen;
   };
   const newLeads = eff.state.leads.filter((l) => isNewerThanSeen(l.at)).length;
   const newSupport = eff.state.support.filter((s) => s.from === 'client' && isNewerThanSeen(s.at)).length;
   const notificationCount = newLeads + newSupport;
+  function markNotificationsSeen() {
+    const now = new Date().toISOString();
+    try { window.localStorage.setItem(notifSeenKey, now); } catch { /* private mode */ }
+    setNotifSeenAt(now);
+  }
   function toggleNotifications() {
     setShowNotifications((v) => {
-      if (v) {
-        const now = new Date().toISOString();
-        try { window.localStorage.setItem(notifSeenKey, now); } catch { /* private mode */ }
-        setNotifSeenAt(now);
-      }
+      if (!v) markNotificationsSeen();
       return !v;
     });
   }
@@ -885,8 +958,8 @@ export default function Dashboard(p: Props) {
         <Dialer
           businessName={dialerClient.businessName}
           defaultNumber={dialerClient.phone}
-          onStartCall={() => { setDialerClientId(null); eff.onOpenCall(dialerClient.id); }}
-          onClose={() => setDialerClientId(null)}
+          onStartCall={() => { const t = dialerTarget; setDialerTarget(null); eff.onOpenCall(dialerClient.id, t?.agentId); }}
+          onClose={() => setDialerTarget(null)}
         />
       )}
 
@@ -951,17 +1024,17 @@ export default function Dashboard(p: Props) {
                     <h3>Notifications</h3>
                     <ul className="list">
                       <li>
-                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('leads'); }}>
+                        <button className="side-item" onClick={() => { markNotificationsSeen(); setShowNotifications(false); selectTab('leads'); }}>
                           {newLeads} new lead{newLeads === 1 ? '' : 's'} ({eff.state.leads.length} total)
                         </button>
                       </li>
                       <li>
-                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('support'); }}>
+                        <button className="side-item" onClick={() => { markNotificationsSeen(); setShowNotifications(false); selectTab('support'); }}>
                           {newSupport} new client message{newSupport === 1 ? '' : 's'} ({unreadSupport} total)
                         </button>
                       </li>
                       <li>
-                        <button className="side-item" onClick={() => { setShowNotifications(false); selectTab('prospects'); }}>
+                        <button className="side-item" onClick={() => { markNotificationsSeen(); setShowNotifications(false); selectTab('prospects'); }}>
                           {eff.state.prospects.length} prospect{eff.state.prospects.length === 1 ? '' : 's'} in your list
                         </button>
                       </li>
@@ -1016,7 +1089,7 @@ export default function Dashboard(p: Props) {
                   onOpenWidget={eff.onOpenWidget}
                   onOpenCall={eff.onOpenCall}
                   onOpenPortal={eff.onOpenPortal}
-                  onOpenDialer={(clientId) => setDialerClientId(clientId)}
+                  onOpenDialer={(clientId, agentId) => setDialerTarget({ clientId, agentId })}
                   onOpenAdvanced={() => selectTab('overview')}
                   onOpenVideos={() => selectTab('videos')}
                   onUpdateClient={eff.onUpdateClient}
@@ -1072,7 +1145,7 @@ export default function Dashboard(p: Props) {
                       <div className="card wide">
                         <h2>Monthly Revenue (Based on Seller Prices)</h2>
                         <p className="big-num">{formatMoney(monthlyRevenue, sellerCurrency())}</p>
-                        <p className="muted">Total of your client prices. Demo clients are tagged "Demo".</p>
+                        <p className="muted">Total of your active client prices (pending/suspended excluded). Demo clients are tagged "Demo".</p>
                       </div>
                       <div className="card wide">
                         <h2>Usage — all clients</h2>
@@ -1117,7 +1190,7 @@ export default function Dashboard(p: Props) {
                     </>
                   )}
 
-                  {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId) => setDialerClientId(clientId)} onOpenVideos={() => selectTab('videos')} />}
+                  {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId, agentId) => setDialerTarget({ clientId, agentId })} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} realMode={realMode} />}
                   {tab === 'prospects' && <ProspectsTab {...eff} />}
                   {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} landingLink={landingLink} onDeleteClient={eff.onDeleteClient} />}
@@ -1371,8 +1444,8 @@ function ClientsTab(p: Props) {
                   {p.onUpdateClient && (
                     <button className="btn small" onClick={() => startEdit(c)}>Edit</button>
                   )}
-                  <button className="btn small" disabled={!agent} onClick={() => p.onOpenWidget(c.id)}>Widget demo</button>
-                  <button className="btn small" disabled={!agent} onClick={() => p.onOpenCall(c.id)}>Test call</button>
+                  <button className="btn small" disabled={!agent} onClick={() => agent && p.onOpenWidget(c.id, agent.id)}>Widget demo</button>
+                  <button className="btn small" disabled={!agent} onClick={() => agent && p.onOpenCall(c.id, agent.id)}>Test call</button>
                   <button className="btn small" onClick={() => p.onOpenPortal(c.id)}>Client portal</button>
                 </div>
                 <ClientAccessBox client={c} dataMode={p.dataMode} />
@@ -1878,7 +1951,7 @@ function WebhooksCard(p: Props) {
   );
 }
 
-function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string) => void; onOpenVideos?: () => void }) {
+function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string, agentId?: string) => void; onOpenVideos?: () => void }) {
   const [mode, setMode] = useState<'guided' | 'form'>('guided');
   const [createOpen, setCreateOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | AgentType>('all');
@@ -1962,9 +2035,9 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
                     {menuFor === a.id && (
                       <div className="menu-pop">
                         <button onClick={async () => { setCopied((await copyText(a.demo ? demoTestLinkFor(a, client) : testLinkFor(a.id))) ? `${a.name} test link copied.${a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
-                        <button onClick={() => { p.onOpenWidget(a.clientId); setMenuFor(null); }}>Widget demo</button>
-                        <button onClick={() => { p.onOpenCall(a.clientId); setMenuFor(null); }}>Test call</button>
-                        {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId); setMenuFor(null); }}>Dialer</button>}
+                        <button onClick={() => { p.onOpenWidget(a.clientId, a.id); setMenuFor(null); }}>Widget demo</button>
+                        <button onClick={() => { p.onOpenCall(a.clientId, a.id); setMenuFor(null); }}>Test call</button>
+                        {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId, a.id); setMenuFor(null); }}>Dialer</button>}
                         {p.onDeleteAgent && (
                           <button onClick={() => { if (window.confirm(`Delete agent "${a.name}"? Its test link will stop working. This cannot be undone.`)) { p.onDeleteAgent!(a.id); setCopied(`Agent "${a.name}" deleted.`); } setMenuFor(null); }}>Delete agent</button>
                         )}
@@ -2401,7 +2474,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
                   <strong>{a.name}</strong> <span className="tag">{statusBadge(a)}</span>
                   <div className="muted">{client?.businessName ?? '—'} · {numberLine}</div>
                 </div>
-                <button className="btn small" onClick={() => p.onOpenCall(a.clientId)}>Test call</button>
+                <button className="btn small" onClick={() => p.onOpenCall(a.clientId, a.id)}>Test call</button>
               </li>
             );
           })}
@@ -2495,8 +2568,10 @@ function ProspectsTab(p: Props) {
                       <span className="row-actions">
                         <span className="muted small">Demo ready</span>
                         <button className="btn small" onClick={() => {
-                          if (p.state.clients.some((c) => c.businessName.toLowerCase() === pr.businessName.toLowerCase())) {
-                            setMsg(`${pr.businessName} is already a client.`);
+                          const existingClient = findReusableClient(p.state.clients, { businessName: pr.businessName, email: pr.email, phone: pr.whatsapp });
+                          if (existingClient) {
+                            p.onUpdateProspect(pr.id, { status: 'Closed' });
+                            setMsg(`${pr.businessName} is already a client (matched by email/phone).`);
                             return;
                           }
                           const typeMap: Record<string, BusinessType> = { 'Healthcare & Medical': 'clinic', 'Food & Beverage': 'restaurant', 'Fitness & Wellness': 'gym', 'Salon & Beauty': 'salon' };
@@ -2667,7 +2742,7 @@ function CalendarTab(p: Props) {
                     ? <div className="muted small">Visitor said: &ldquo;{b.appointment}&rdquo;</div>
                     : <div className="muted small">No exact date/time captured — confirm with the customer. No calendar export for this one.</div>}
                   <div className="muted">{client?.businessName ?? '—'}{b.service ? ` · ${b.service}` : ''} · {b.source === 'test_call' ? 'Test call' : 'Chat widget'}</div>
-                  <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {b.at}</div>
+                  <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {formatAtDisplay(b.at)}</div>
                 </div>
                 <div className="row-actions">
                   {b.status !== 'confirmed' && (
@@ -2715,7 +2790,7 @@ function CalendarTab(p: Props) {
                   <div className="client-main">
                     <strong>{d.appointment || d.reservation}</strong> — {l.name} · {l.phone} {l.demo && <span className="tag">Demo</span>}
                     <div className="muted">{client?.businessName ?? '—'}{d.service ? ` · ${d.service}` : ''}{d.order ? ` · ${d.order}` : ''}{d.partySize ? ` · Party: ${d.partySize}` : ''}</div>
-                    <div className="muted small">Lead received: {l.at}</div>
+                    <div className="muted small">Lead received: {formatAtDisplay(l.at)}</div>
                   </div>
                   <button
                     className="btn small"
@@ -2816,7 +2891,7 @@ function LeadsTab(p: Props) {
               <li key={l.id} className="client-row">
                 <div className="client-main">
                   <strong>{l.name}</strong> · {l.phone} {l.demo && <span className="tag">Demo</span>}
-                  <div className="muted">{client?.businessName ?? '—'} · {l.at}</div>
+                  <div className="muted">{client?.businessName ?? '—'} · {formatAtDisplay(l.at)}</div>
                   <div className="muted">{l.note}</div>
                   {entries.length > 0 && (
                     <div className="collected">
@@ -3028,12 +3103,12 @@ function PaymentsTab(p: Props) {
 
 function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
   const [currency, setCurrency] = useState(sellerCurrency());
-  const total = p.state.clients.reduce((n, c) => n + c.monthlyPrice, 0);
+  const total = p.state.clients.filter(isActiveClient).reduce((n, c) => n + c.monthlyPrice, 0);
   return (
     <div className="card wide">
       <h2>Client Billing — monthly total {formatMoney(total, currency)}</h2>
       <div className="form-grid"><CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} label="Billing currency" /></div>
-      <p className="muted">Totals update as you change prices.</p>
+      <p className="muted">Active clients only — pending/suspended clients are listed but excluded from the total. Totals update as you change prices.</p>
       <ul className="list">
         {p.state.clients.map((c) => {
           const agent = p.state.agents.find((a) => a.clientId === c.id);
@@ -3222,7 +3297,7 @@ function SupportTab(p: Props) {
             {msgs.map((s) => (
               <div key={s.id} className={`bubble ${s.from === 'client' ? 'user' : 'agent'}`}>
                 <strong>{s.from === 'client' ? 'Client' : 'You (Seller)'}:</strong> {s.text}
-                <div className="muted small">{s.at}</div>
+                <div className="muted small">{formatAtDisplay(s.at)}</div>
               </div>
             ))}
           </div>

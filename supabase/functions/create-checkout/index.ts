@@ -34,7 +34,14 @@
 // on this path, and the request must belong to the signed-in seller.
 // stripe-webhook credits the wallet on checkout.session.completed.
 //
-// Amount is capped ($0.50–$10,000) after derivation. successUrl/cancelUrl must be https
+// Abuse guards: 16 KB body cap, per-IP (20/min) and per-target
+// (5/min) in-memory rate limits (per-isolate, best-effort — not a
+// durable quota), a Stripe Idempotency-Key on every session create
+// (caller-supplied idempotencyKey, else derived from target+amount+
+// hour so a double-click/retry returns the same session instead of
+// minting duplicates), and a live-seller gate: a payment link whose
+// seller is suspended/expired (or whose link itself expired) cannot
+// start a checkout. Amount is capped ($0.50–$10,000) after derivation. successUrl/cancelUrl must be https
 // (http only for localhost development), share one origin with each other,
 // and match the request Origin header when the browser sends one — so a
 // checkout can never bounce a payer to an unrelated site. The metadata is
@@ -50,13 +57,49 @@ const MIN_AMOUNT_CENTS = 50;
 const MAX_AMOUNT_CENTS = 1_000_000; // $10,000
 const MAX_LABEL_CHARS = 120;
 const TOPUP_DENOMINATIONS_CENTS = [1000, 2500, 5000, 10000];
+const MAX_BODY_BYTES = 16 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const rateStore = new Map<string, number[]>();
+
+function clientIp(headers: Headers): string {
+  const raw = headers.get('cf-connecting-ip') || headers.get('x-real-ip')
+    || headers.get('x-forwarded-for') || '';
+  const ip = String(raw).split(',')[0].trim().toLowerCase();
+  return ip && ip.length <= 45 && /^[0-9a-f:.]+$/.test(ip) ? ip : 'unknown';
+}
+
+function checkRate(key: string, limit: number): boolean {
+  const now = Date.now();
+  const stamps = (rateStore.get(key) ?? []).filter((t) => t > now - RATE_WINDOW_MS);
+  if (stamps.length >= limit) {
+    rateStore.set(key, stamps);
+    return false;
+  }
+  stamps.push(now);
+  rateStore.set(key, stamps);
+  if (rateStore.size > 10000) {
+    for (const [k, v] of rateStore) {
+      if (v.every((t) => t <= now - RATE_WINDOW_MS)) rateStore.delete(k);
+    }
+  }
+  return true;
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', ...extra },
   });
+}
+
+function rateLimited(): Response {
+  return json(
+    { error: 'Too many checkout attempts. Please wait and try again.', code: 'rate_limited' },
+    429,
+    { 'Retry-After': '60' },
+  );
 }
 
 function parseReturnUrl(raw: unknown): URL | null {
@@ -90,11 +133,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
+  if (!checkRate(`ip:${clientIp(req.headers)}`, 20)) return rateLimited();
+
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const declared = Number.parseInt(req.headers.get('Content-Length') ?? '', 10);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+    }
+    const rawText = await req.text();
+    if (new TextEncoder().encode(rawText).length > MAX_BODY_BYTES) {
+      return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+    }
+    body = JSON.parse(rawText) as Record<string, unknown>;
   } catch {
     return json({ error: 'Request body must be valid JSON.', code: 'bad_request' }, 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return json({ error: 'Request body must be a JSON object.', code: 'bad_request' }, 400);
   }
 
   // Wallet top-up: amount comes from the server-side request row only.
@@ -136,13 +192,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     const dbHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
     const sellerRes = await fetch(
-      `${supabaseUrl}/rest/v1/sellers?user_id=eq.${encodeURIComponent(userId)}&status=eq.active&select=id&limit=1`,
+      `${supabaseUrl}/rest/v1/sellers?user_id=eq.${encodeURIComponent(userId)}&status=eq.active&select=id,expires_at&limit=1`,
       { headers: dbHeaders },
     ).catch(() => null);
-    const sellerRows = sellerRes?.ok ? ((await sellerRes.json().catch(() => null)) as Array<{ id?: string }> | null) : null;
+    const sellerRows = sellerRes?.ok ? ((await sellerRes.json().catch(() => null)) as Array<{ id?: string; expires_at?: string | null }> | null) : null;
     const sellerId = Array.isArray(sellerRows) ? sellerRows[0]?.id : undefined;
     if (!sellerId) {
       return json({ error: 'Only an active seller account can top up a wallet.', code: 'forbidden' }, 403);
+    }
+    const sellerExpiry = Array.isArray(sellerRows) ? sellerRows[0]?.expires_at : null;
+    if (sellerExpiry && new Date(sellerExpiry).getTime() <= Date.now()) {
+      return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
     }
     const reqRes = await fetch(
       `${supabaseUrl}/rest/v1/topup_requests?id=eq.${encodeURIComponent(requestId)}&select=id,seller_id,amount_cents,status&limit=1`,
@@ -199,8 +259,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const path = requestId
       ? `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`
       : linkToken
-        ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=id,token,seller_id,label,amount_pkr,status&limit=1`
-        : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=id,token,seller_id,label,amount_pkr,status&limit=1`;
+        ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=id,token,seller_id,label,amount_pkr,status,expires_at&limit=1`
+        : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=id,token,seller_id,label,amount_pkr,status,expires_at&limit=1`;
     const rowRes = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers: dbHeaders }).catch(() => null);
     const rows = rowRes?.ok ? ((await rowRes.json().catch(() => null)) as Array<Record<string, unknown>> | null) : null;
     const row = Array.isArray(rows) ? rows[0] : undefined;
@@ -210,6 +270,33 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const wantStatus = requestId ? 'pending' : 'active';
     if (row.status !== wantStatus) {
       return json({ error: 'This payment is no longer awaiting payment.', code: 'bad_request' }, 400);
+    }
+    if (!requestId) {
+      // Live-seller gate: an expired link, or a suspended/expired
+      // seller's link, cannot start a card checkout.
+      const linkExpiry = typeof row.expires_at === 'string' ? row.expires_at : null;
+      if (linkExpiry && new Date(linkExpiry).getTime() <= Date.now()) {
+        return json({ error: 'This payment link has expired. Please ask the seller for a new link.', code: 'payment_link_expired' }, 400);
+      }
+      if (row.seller_id) {
+        const sellerRes2 = await fetch(
+          `${supabaseUrl}/rest/v1/sellers?id=eq.${encodeURIComponent(String(row.seller_id))}&select=status,expires_at&limit=1`,
+          { headers: dbHeaders },
+        ).catch(() => null);
+        const sellerRows2 = sellerRes2?.ok
+          ? ((await sellerRes2.json().catch(() => null)) as Array<{ status?: string; expires_at?: string | null }> | null)
+          : null;
+        const sellerRow2 = Array.isArray(sellerRows2) ? sellerRows2[0] : undefined;
+        const sellerLive = Boolean(sellerRow2)
+          && sellerRow2?.status === 'active'
+          && !(sellerRow2?.expires_at && new Date(sellerRow2.expires_at).getTime() <= Date.now());
+        if (!sellerLive) {
+          return json(
+            { error: 'This seller account is not active, so this payment link cannot be paid right now.', code: 'seller_expired' },
+            403,
+          );
+        }
+      }
     }
     const rowAmountCents = Math.round(Number(row.amount_pkr)) * 100;
     if (!Number.isInteger(rowAmountCents) || rowAmountCents <= 0) {
@@ -270,6 +357,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? body.customerEmail.trim()
       : '';
 
+  const targetId = topup ? topup.requestId : derived!.referenceId;
+  if (!checkRate(`target:${targetId}`, 5)) return rateLimited();
+
   const form = new URLSearchParams();
   form.set('mode', 'payment');
   form.set('success_url', successUrl.toString());
@@ -295,12 +385,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
     form.set('client_reference_id', derived.referenceId);
   }
 
+  // Mirror the ids into payment_intent metadata so refund/dispute
+  // events (which carry the charge, not the session) can be matched
+  // back to the exact row by stripe-webhook.
+  for (const [key, value] of [...form.entries()]) {
+    if (key.startsWith('metadata[')) {
+      form.set(`payment_intent_data[${key}]`, value);
+    }
+  }
+
+  const suppliedKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+  const idempotencyKey = /^[A-Za-z0-9._-]{8,128}$/.test(suppliedKey)
+    ? suppliedKey
+    : `aw-checkout-${targetId}-${amountCents}-${Math.floor(Date.now() / 3600000)}`;
+
   try {
     const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${secretKey}`,
         'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': idempotencyKey,
       },
       body: form.toString(),
     });

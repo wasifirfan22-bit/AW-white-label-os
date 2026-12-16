@@ -4,7 +4,7 @@
 // portal only after the seller approves it in the Clients tab. Nothing is
 // active on signup alone, so no one can self-activate a free account.
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { registerClient } from '../lib/data';
 import type { BusinessType } from '../lib/types';
@@ -13,6 +13,27 @@ import SellerBrandMark, { useSellerBrand } from '../components/SellerBrandMark';
 import { brandFromLocalBrand, type SellerBrand } from '../lib/sellerBrand';
 import type { Brand } from '../lib/types';
 
+export function normalizeSignupPhone(phone: string, dial: string): string {
+  const raw = phone.trim();
+  if (!raw) return '';
+  if (raw.startsWith('+')) return `+${raw.replace(/\D/g, '')}`;
+  const digits = raw.replace(/\D/g, '').replace(/^0+/, '');
+  const dialDigits = dial.replace(/\D/g, '');
+  if (digits.startsWith(dialDigits) && digits.length > dialDigits.length + 6) return `+${digits}`;
+  return `+${dialDigits}${digits}`;
+}
+
+export function isValidSignupPhone(phone: string, dial: string): boolean {
+  if (/[A-Za-z]/.test(phone)) return false;
+  const normalized = normalizeSignupPhone(phone, dial);
+  return /^\+[1-9]\d{6,14}$/.test(normalized);
+}
+
+interface SignupDraft {
+  businessName: string; type: BusinessType; contactName: string;
+  email: string; phone: string; country: string; city: string; website: string;
+}
+
 export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string; demoBrand?: Brand }) {
   // White-label: this is the SELLER's signup link, so it carries the
   // seller's brand (DELTA #17b RPC). Platform fallback until the RPC
@@ -20,14 +41,25 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
   // uses the seller's own in-browser brand instead.
   const remoteBrand = useSellerBrand(isSupabaseConfigured ? { sellerId } : null);
   const brand: SellerBrand = isSupabaseConfigured ? remoteBrand : brandFromLocalBrand(demoBrand);
-  const [businessName, setBusinessName] = useState('');
-  const [type, setType] = useState<BusinessType>('other');
-  const [contactName, setContactName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [country, setCountry] = useState(COUNTRIES[0].name);
-  const [city, setCity] = useState('');
-  const [website, setWebsite] = useState('');
+  // Draft (never the password) survives the email-confirmation round
+  // trip, so returning to finish registration keeps every field.
+  const draftKey = `aw-client-signup-draft:${sellerId}`;
+  const [savedDraft] = useState<Partial<SignupDraft> | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(draftKey);
+      return raw ? (JSON.parse(raw) as Partial<SignupDraft>) : null;
+    } catch { return null; }
+  });
+  const [businessName, setBusinessName] = useState(savedDraft?.businessName ?? '');
+  const [type, setType] = useState<BusinessType>(savedDraft?.type ?? 'other');
+  const [contactName, setContactName] = useState(savedDraft?.contactName ?? '');
+  const [email, setEmail] = useState(savedDraft?.email ?? '');
+  const [phone, setPhone] = useState(savedDraft?.phone ?? '');
+  const [country, setCountry] = useState(
+    COUNTRIES.some((c) => c.name === savedDraft?.country) ? savedDraft!.country! : COUNTRIES[0].name,
+  );
+  const [city, setCity] = useState(savedDraft?.city ?? '');
+  const [website, setWebsite] = useState(savedDraft?.website ?? '');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,6 +68,14 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
   // submitting again with the same email + password finishes registration
   // (sign-in, then register) instead of dead-ending on "already exists".
   const [recovering, setRecovering] = useState(false);
+  useEffect(() => {
+    if (done) {
+      try { window.localStorage.removeItem(draftKey); } catch { /* private mode */ }
+      return;
+    }
+    const draft: SignupDraft = { businessName, type, contactName, email, phone, country, city, website };
+    try { window.localStorage.setItem(draftKey, JSON.stringify(draft)); } catch { /* private mode */ }
+  }, [draftKey, done, businessName, type, contactName, email, phone, country, city, website]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -46,6 +86,11 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError('Please enter a valid email address.');
+      return;
+    }
+    const dial = COUNTRIES.find((c) => c.name === country)?.dial ?? '+1';
+    if (!isValidSignupPhone(phone, dial)) {
+      setError('Please enter a valid phone / WhatsApp number for the selected country.');
       return;
     }
     if (password.length < 6) {
@@ -63,7 +108,7 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
       type,
       contactName: contactName.trim(),
       contactEmail: cleanEmail,
-      contactPhone: phone.trim(),
+      contactPhone: normalizeSignupPhone(phone, COUNTRIES.find((c) => c.name === country)?.dial ?? '+1'),
       city: city.trim(),
       website: website.trim() || undefined,
     });
@@ -165,12 +210,12 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
             <label>Your name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Sarah Smith" required /></label>
             <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" required autoComplete="email" /></label>
             <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" required autoComplete="new-password" /></label>
-            <label>Country
-              <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
+            <label>Country (phone dial code)
+              <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country (phone dial code)">
                 {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.dial})</option>)}
               </select>
             </label>
-            <label>Phone / WhatsApp<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
+            <label>Phone / WhatsApp<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="555 000 0000 (dial code added for you)" required autoComplete="tel" /></label>
             <label>City<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="London / New York / Dubai" /></label>
             <label>Website (optional)<input type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://yourwebsite.com" /></label>
             {error && <p className="err">{error}</p>}

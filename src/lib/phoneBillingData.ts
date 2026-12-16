@@ -54,6 +54,19 @@ const EMPTY: PhoneBillingState = {
   topupRequests: [],
 };
 
+// Raw database/function errors never reach the seller UI.
+export function maskPhoneBillingError(error: { message: string } | null, fallback: string): string {
+  if (!error) return fallback;
+  const m = error.message.toLowerCase();
+  if (m.includes('does not exist') || m.includes('schema cache') || m.includes('could not find')) {
+    return 'Phone billing is not set up on the database yet (Setup pending).';
+  }
+  if (m.includes('permission') || m.includes('row-level security') || m.includes('not authorized') || m.includes('jwt')) {
+    return 'Your session could not be verified for phone billing. Sign in again and retry.';
+  }
+  return fallback;
+}
+
 function isMissingTable(error: { message: string; code?: string } | null): boolean {
   if (!error) return false;
   if (error.code === '42P01' || error.code === 'PGRST205') return true;
@@ -120,7 +133,7 @@ export async function savePhoneRate(rate: PhoneRate): Promise<{ error: string | 
     },
     { onConflict: 'country_code,direction' },
   );
-  return { error: error ? error.message : null };
+  return { error: error ? maskPhoneBillingError(error, 'The phone rate could not be saved. Please try again.') : null };
 }
 
 export async function loadPhoneBilling(): Promise<PhoneBillingState> {
@@ -152,7 +165,8 @@ export async function loadPhoneBilling(): Promise<PhoneBillingState> {
       .order('created_at', { ascending: false })
       .limit(20),
   ]);
-  if (isMissingTable(walletRes.error) || isMissingTable(txnRes.error)) {
+  if (walletRes.error || txnRes.error) {
+    // Never present a fake $0 balance when the wallet could not be read.
     return { ...EMPTY, rates };
   }
   const pricingRow = pricingRes.data as {
@@ -218,11 +232,13 @@ export async function saveSellerPhonePricing(
     },
     { onConflict: 'seller_id' },
   );
-  return { error: error ? error.message : null };
+  return { error: error ? maskPhoneBillingError(error, 'Your phone pricing could not be saved. Please try again.') : null };
 }
 
 /** Create a pending top-up request for a fixed denomination. The
  *  wallet is credited only after payment is verified server-side. */
+const topupInFlight = new Map<string, Promise<{ request: TopupRequest | null; error: string | null }>>();
+
 export async function createTopupRequest(
   amountCents: number,
   method: 'card' | 'manual',
@@ -232,23 +248,62 @@ export async function createTopupRequest(
     return { request: null, error: 'Choose one of the fixed top-up amounts.' };
   }
   const sellerId = await getSellerId();
-  const { data, error } = await supabase
-    .from('topup_requests')
-    .insert({ seller_id: sellerId, amount_cents: amountCents, method })
-    .select('id, amount_cents, method, status, created_at')
-    .single();
-  if (error || !data) return { request: null, error: error ? error.message : 'Top-up request failed.' };
-  const r = data as Record<string, unknown>;
-  return {
-    request: {
-      id: String(r.id),
-      amountCents: Number(r.amount_cents) || amountCents,
-      method: String(r.method ?? method),
-      status: String(r.status ?? 'pending'),
-      createdAt: String(r.created_at ?? '').slice(0, 10),
-    },
-    error: null,
-  };
+  // Dedupe: double-clicks / retries share one in-flight call, and an
+  // identical still-pending request is reused instead of stacking
+  // duplicate pending top-ups for the same amount + method.
+  const key = `${sellerId}:${amountCents}:${method}`;
+  const existing = topupInFlight.get(key);
+  if (existing) return existing;
+  const run = (async (): Promise<{ request: TopupRequest | null; error: string | null }> => {
+    const pending = await supabase
+      .from('topup_requests')
+      .select('id, amount_cents, method, status, created_at')
+      .eq('seller_id', sellerId)
+      .eq('amount_cents', amountCents)
+      .eq('method', method)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!pending.error && pending.data) {
+      const r = pending.data as Record<string, unknown>;
+      return {
+        request: {
+          id: String(r.id),
+          amountCents: Number(r.amount_cents) || amountCents,
+          method: String(r.method ?? method),
+          status: String(r.status ?? 'pending'),
+          createdAt: String(r.created_at ?? '').slice(0, 10),
+        },
+        error: null,
+      };
+    }
+    const { data, error } = await supabase
+      .from('topup_requests')
+      .insert({ seller_id: sellerId, amount_cents: amountCents, method })
+      .select('id, amount_cents, method, status, created_at')
+      .single();
+    if (error || !data) {
+      return { request: null, error: maskPhoneBillingError(error, 'Top-up request could not be created. Please try again.') };
+    }
+    const r = data as Record<string, unknown>;
+    return {
+      request: {
+        id: String(r.id),
+        amountCents: Number(r.amount_cents) || amountCents,
+        method: String(r.method ?? method),
+        status: String(r.status ?? 'pending'),
+        createdAt: String(r.created_at ?? '').slice(0, 10),
+      },
+      error: null,
+    };
+  })();
+  topupInFlight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    topupInFlight.delete(key);
+  }
 }
 
 /**
@@ -277,12 +332,15 @@ export async function startCardTopup(
   });
   const payload = (data ?? {}) as { url?: string; error?: string; code?: string };
   if (fnError || !payload.url) {
-    const message = payload.error ?? fnError?.message ?? 'Card checkout could not be started.';
+    const rawMessage = payload.error ?? fnError?.message ?? 'Card checkout could not be started.';
+    const setupPending = payload.code === 'not_configured' || /not configured/i.test(rawMessage);
     return {
       url: null,
       request,
-      error: message,
-      setupPending: payload.code === 'not_configured' || /not configured/i.test(message),
+      error: setupPending
+        ? 'Card top-up is Setup pending — your top-up request is saved as pending for manual payment.'
+        : maskPhoneBillingError({ message: rawMessage }, 'Card checkout could not be started. Please try again.'),
+      setupPending,
     };
   }
   return { url: payload.url, request, error: null, setupPending: false };

@@ -17,7 +17,8 @@ assert.match(landing, /href="#\/demo"[^>]*>View live demo dashboard/);
 
 // Banner + CTA + reset, honest Setup pending.
 assert.match(demo, /Live demo — sample data/);
-assert.match(demo, /Get Started — \$249\/year/);
+assert.match(demo, /Get Started — \$\{fee\.toLocaleString\(\)\}\/year/); // gapwave: fee from settings, never hard-coded $249
+assert.ok(!demo.includes('$249'), 'demo fee not hard-coded');
 assert.match(demo, /Reset demo/);
 assert.match(demo, /Setup pending/);
 assert.match(demo, /dataMode="demo"\s+demoMode/);
@@ -34,8 +35,12 @@ assert.match(lib, /s\.sellers = \[\]/);
 assert.match(lib, /s\.paymentRequests = \[\]/);
 assert.match(lib, /s\.platformLeads = \[\]/);
 
-// Sandbox: demo view never touches Supabase/data layer.
-assert.doesNotMatch(demo, /from '\.\.\/lib\/(data|realData|supabase|auth)'/);
+// Sandbox: gapwave demo reads ONLY live platform settings for the fee;
+// sample data itself never touches Supabase/data layer or auth.
+assert.match(demo, /import \{ loadPlatformSettings \} from '\.\.\/lib\/realData';/);
+assert.match(demo, /import \{ isRealMode \} from '\.\.\/lib\/supabase';/);
+assert.doesNotMatch(demo, /from '\.\.\/lib\/(data|auth)'/);
+assert.equal((demo.match(/loadPlatformSettings\(\)/g) || []).length, 1, 'settings read once, for fee only');
 assert.doesNotMatch(lib, /supabase|fetch\(/);
 // Dashboard demo guards: no announcements, no seller-key server calls/input.
 assert.match(dash, /if \(p\.demoMode\) return;/);

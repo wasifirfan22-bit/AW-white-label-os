@@ -9,6 +9,11 @@ import { formatMoney, sellerCurrency } from '../lib/config';
 import SellerBrandMark from '../components/SellerBrandMark';
 import type { SellerBrand } from '../lib/sellerBrand';
 
+function formatAtDisplay(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at : d.toLocaleString('en-GB');
+}
+
 interface Props {
   client: Client;
   agent: Agent | undefined;
@@ -38,7 +43,11 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
   const leads = state.leads.filter((l) => l.clientId === client.id);
   const bookings = (state.bookings ?? []).filter((b) => b.clientId === client.id);
   const support = state.support.filter((s) => s.clientId === client.id);
-  const chatCount = chats.filter((m) => m.role === 'user').length;
+  // Chat SESSIONS, not user messages: the agent counter counts
+  // sessions; a transcript with no counter yet is at least 1 session.
+  const chatSessions = chats.some((m) => m.role === 'user') ? 1 : 0;
+  const activeBookings = bookings.filter((b) => b.status !== 'cancelled');
+  const cancelledBookings = bookings.length - activeBookings.length;
   const [supportDraft, setSupportDraft] = useState('');
   const [supportMsg, setSupportMsg] = useState('');
 
@@ -62,7 +71,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
       }));
   const usageCallSec = usageCallRows.reduce((n, c) => n + Math.max(0, c.durationSec || 0), 0);
   const usageCalls = Math.max(totalCalls, usageCallRows.length);
-  const usageChats = Math.max(totalChats, chatCount);
+  const usageChats = Math.max(totalChats, chatSessions);
 
   return (
     <div className="portal">
@@ -111,14 +120,14 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
             ))}
           </ul>
         )}
-        <p className="muted">Total chats: {usageChats} · Total calls: {usageCalls} · Bookings: {bookings.length}</p>
+        <p className="muted">Total chats: {usageChats} · Total calls: {usageCalls} · Bookings: {activeBookings.length}{cancelledBookings > 0 ? ` (${cancelledBookings} cancelled)` : ''}</p>
         {toggleError && <p className="err">{toggleError}</p>}
       </div>
 
       <div className="card wide">
         <h2>Usage</h2>
         <p>
-          <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chats · <strong>{bookings.length}</strong> bookings · <strong>{leads.length}</strong> leads
+          <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chat sessions · <strong>{activeBookings.length}</strong> bookings{cancelledBookings > 0 ? <> · <strong>{cancelledBookings}</strong> cancelled</> : null} · <strong>{leads.length}</strong> leads
         </p>
         <p className="muted small">Counted from your real calls and chats only — nothing here is estimated. Call minutes come from the saved call records.</p>
         {phoneUsage && (
@@ -137,7 +146,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           <ul className="list">
             {usageCallRows.map((c) => (
               <li key={c.id}>
-                <strong>{c.caller}</strong> · {c.at}
+                <strong>{c.caller}</strong> · {formatAtDisplay(c.at)}
                 {c.summary && <div className="muted">{c.summary}</div>}
                 {c.durationSec > 0 && <div className="muted small">Duration: {formatMinutes(c.durationSec)}</div>}
                 {c.recordingUrl ? (
@@ -154,7 +163,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           <ul className="list">
             {testCallLeads.map((l) => (
               <li key={l.id}>
-                <strong>{l.name}</strong> · {l.phone} · {l.at}
+                <strong>{l.name}</strong> · {l.phone} · {formatAtDisplay(l.at)}
                 <div className="muted">Test call — {l.note.replace(/^Lead from test call: /, '')}</div>
               </li>
             ))}
@@ -175,7 +184,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
               {chats.slice(-50).map((m, i) => (
                 <div key={`${m.at}-${i}`} className={`bubble ${m.role === 'user' ? 'user' : 'agent'}`}>
                   <strong>{m.role === 'user' ? 'Visitor' : 'Agent'}:</strong> {m.text}
-                  {m.at && <div className="muted small">{m.at}</div>}
+                  {m.at && <div className="muted small">{formatAtDisplay(m.at)}</div>}
                 </div>
               ))}
             </div>
@@ -184,7 +193,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
       </div>
 
       <div className="card wide">
-        <h2>Bookings ({bookings.length})</h2>
+        <h2>Bookings ({activeBookings.length}{cancelledBookings > 0 ? ` · ${cancelledBookings} cancelled` : ''})</h2>
         {bookings.length === 0 ? (
           <p className="muted">No bookings yet. When a visitor books through your agent, the booking will appear here.</p>
         ) : (
@@ -245,7 +254,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
             {leads.map((l) => (
               <li key={l.id}>
                 <strong>{l.name}</strong> · {l.phone} {l.demo && <span className="tag">Demo</span>}
-                <div className="muted">{l.at} — {l.note}</div>
+                <div className="muted">{formatAtDisplay(l.at)} — {l.note}</div>
                 {l.collectedData && Object.keys(l.collectedData).length > 0 && (
                   <div className="collected">
                     {Object.entries(l.collectedData).map(([k, v]) => <span key={k} className="tag">{k}: {v}</span>)}
@@ -265,7 +274,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           {support.map((s) => (
             <div key={s.id} className={`bubble ${s.from === 'client' ? 'user' : 'agent'}`}>
               <strong>{s.from === 'client' ? 'You' : 'Seller'}:</strong> {s.text}
-              <div className="muted small">{s.at}</div>
+              <div className="muted small">{formatAtDisplay(s.at)}</div>
             </div>
           ))}
         </div>

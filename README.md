@@ -186,3 +186,34 @@ SQL: run DELTA #4 at the end of `supabase/schema.sql` (the
 
 Har feature ka hisaab `gap_checklist.md` (goal files) mein hai —
 jo cheez Phase 1 mein nahi, wo Phase 2/3 ki list mein likhi hai, gayab nahi.
+
+
+## Security wave — DELTA #21 (2026-12-16)
+
+- SQL: `supabase/delta21_gapwave.sql` (mirrored at the end of
+  `supabase/schema.sql`), run AFTER delta20 in the Supabase SQL Editor,
+  then redeploy the Edge Functions (gemini-proxy, create-checkout,
+  stripe-webhook, whatsapp-webhook, telephony-webhook, webhook-deliver).
+  Idempotent; no data deleted.
+- Anon writes are capped (platform leads / leads / bookings length,
+  status and source rules + hourly ceilings; public call/chat/counter
+  RPCs durably capped per agent). Receipt uploads are path- and
+  mime-checked (image/PDF, 10 MB). Promo uses release on reject/refund.
+  Payment links hide pay details unless active, unexpired and the
+  seller is live. Client subscriptions need a verified Paid invoice
+  as 1:1 evidence. Custom domains are unique across sellers.
+  Announcements are seller/admin-only; client usage/booking reads
+  require a live seller.
+- Gemini: platform key is the `GEMINI_API_KEY` Edge Function secret
+  only — never a `VITE_*` browser variable (`.env.example` carries
+  only the Supabase URL + anon key, and `.env*` is gitignored except
+  the example). Signed-in non-sellers and expired sellers fail closed
+  in gemini-proxy; the browser does not fall back to a browser key
+  after `seller_expired` / `seller_key_failed` / `not_a_seller`.
+- Stripe: set `STRIPE_LIVEMODE=true` in production (`false` in test)
+  on stripe-webhook, or let it derive from `STRIPE_SECRET_KEY`;
+  unconfigured fails closed. A verified card payment activates the
+  seller in the same transaction; refunds/disputes are marked with
+  an audit row for the owner to act on.
+- Function rate limits are in-memory/per-isolate unless stated
+  otherwise — abuse blunting, not a durable quota guarantee.

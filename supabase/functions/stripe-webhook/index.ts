@@ -27,12 +27,24 @@
 // event is also recorded
 // in public.webhook_events (best effort).
 //
+// Livemode check (fail-closed): event.livemode must match this
+// deployment — STRIPE_LIVEMODE=true/false when set, else the
+// STRIPE_SECRET_KEY prefix. Unconfigured = 503; a test event never
+// activates a seller live, and vice versa. A paid payment_request
+// activates the seller via the service-role-only
+// activate_seller_from_payment_request RPC (DELTA #21: claim +
+// create/extend + subscription + audit, replay-safe); failure is
+// 503 so Stripe retries. charge.refunded / charge.dispute.* mark
+// the matching row refunded/disputed (won dispute restores) with an
+// owner-audit row; access is not auto-revoked.
+//
 // Deploy with --no-verify-jwt (Stripe sends no Supabase JWT; the Stripe
 // signature is the authentication):
 //   supabase functions deploy stripe-webhook --no-verify-jwt
 // Webhook URL: https://<project-ref>.supabase.co/functions/v1/stripe-webhook
 
 const SIGNATURE_TOLERANCE_SEC = 300;
+const MAX_BODY_BYTES = 512 * 1024;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -90,6 +102,16 @@ async function verifyStripeSignature(
   return signatures.some((sig) => timingSafeEqual(sig, expected));
 }
 
+function expectedLivemode(): boolean | null {
+  const raw = (Deno.env.get('STRIPE_LIVEMODE') ?? '').trim().toLowerCase();
+  if (raw === 'true' || raw === '1' || raw === 'live') return true;
+  if (raw === 'false' || raw === '0' || raw === 'test') return false;
+  const key = (Deno.env.get('STRIPE_SECRET_KEY') ?? '').trim();
+  if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return true;
+  if (key.startsWith('sk_test_') || key.startsWith('rk_test_')) return false;
+  return null;
+}
+
 // ---------- Supabase REST (service role, no SDK import) ----------
 
 interface DbConfig {
@@ -145,6 +167,98 @@ interface CheckoutSession {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+
+interface ChargeLike {
+  id?: string;
+  payment_intent?: string | { id?: string };
+  amount?: number;
+  amount_refunded?: number;
+  refunded?: boolean;
+  status?: string;
+  metadata?: Record<string, string>;
+}
+
+function paymentIntentId(obj: ChargeLike): string {
+  if (typeof obj.payment_intent === 'string') return obj.payment_intent;
+  return obj.payment_intent?.id ?? '';
+}
+
+// Mark refund/dispute on the matching row (stored Stripe reference
+// first, metadata ids as fallback) + owner-audit row. Mark only:
+// access/wallet reversal stays an owner decision.
+async function markRefundOrDispute(
+  db: DbConfig,
+  kind: 'refunded' | 'disputed' | 'restored',
+  obj: ChargeLike,
+): Promise<string> {
+  const reference = paymentIntentId(obj);
+  const metadata = obj.metadata ?? {};
+  const now = new Date().toISOString();
+  const audit = async (targetType: string, targetId: string) => {
+    await dbFetch(db, 'owner_audit_log', {
+      method: 'POST',
+      body: {
+        actor_user_id: null,
+        action: kind === 'disputed' ? 'payment_disputed' : 'payment_refunded',
+        target_type: targetType,
+        target_id: targetId,
+        detail: `Stripe ${kind} (reference ${reference || obj.id || 'unknown'})`,
+      },
+      prefer: 'return=minimal',
+    });
+  };
+  const attempt = async (
+    table: string,
+    filter: string,
+    from: string,
+    to: string,
+    patch: Record<string, unknown>,
+    targetType: string,
+  ): Promise<boolean> => {
+    if (!filter) return false;
+    const { ok, data } = await dbFetch(
+      db,
+      `${table}?${filter}&status=eq.${from}&select=id`,
+      { method: 'PATCH', body: { status: to, ...patch }, prefer: 'return=representation' },
+    );
+    const rows = data as Array<{ id?: string }> | null;
+    if (ok && Array.isArray(rows) && rows[0]?.id) {
+      await audit(targetType, rows[0].id);
+      return true;
+    }
+    return false;
+  };
+  const requestId = (metadata.payment_request_id ?? '').trim();
+  const linkId = (metadata.payment_link_id ?? '').trim();
+  const topupId = (metadata.topup_request_id ?? '').trim();
+  const enc = encodeURIComponent;
+  if (await attempt(
+    'payment_requests',
+    reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(requestId) ? `id=eq.${enc(requestId)}` : '',
+    kind === 'restored' ? 'disputed' : 'verified',
+    kind === 'restored' ? 'verified' : kind,
+    kind === 'refunded' ? { refunded_at: now } : kind === 'disputed' ? { disputed_at: now } : {},
+    'payment_request',
+  )) return `payment_request_${kind}`;
+  if (await attempt(
+    'payment_links',
+    reference ? `reference=eq.${enc(reference)}` : UUID_RE.test(linkId) ? `id=eq.${enc(linkId)}` : '',
+    kind === 'restored' ? 'disputed' : 'paid',
+    kind === 'restored' ? 'paid' : kind,
+    {},
+    'payment_link',
+  )) return `payment_link_${kind}`;
+  if (await attempt(
+    'topup_requests',
+    reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(topupId) ? `id=eq.${enc(topupId)}` : '',
+    kind === 'restored' ? 'disputed' : 'paid',
+    kind === 'restored' ? 'paid' : kind,
+    {},
+    'topup_request',
+  )) return `topup_request_${kind}`;
+  return `${kind}_unmatched`;
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method !== 'POST') {
     return json({ error: 'Method not allowed. Use POST.', code: 'method_not_allowed' }, 405);
@@ -153,7 +267,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const webhookSecret = (Deno.env.get('STRIPE_WEBHOOK_SECRET') ?? '').trim();
   if (!webhookSecret) return notConfigured('Stripe webhook (STRIPE_WEBHOOK_SECRET)');
 
+  const declared = Number.parseInt(req.headers.get('Content-Length') ?? '', 10);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+  }
   const rawBody = await req.text();
+  if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+    return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+  }
   const signatureHeader = req.headers.get('Stripe-Signature') ?? '';
   const verified = await verifyStripeSignature(webhookSecret, rawBody, signatureHeader);
   if (!verified) {
@@ -168,22 +289,50 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return notConfigured('Stripe webhook database access (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)');
   }
 
-  let event: { id?: string; type?: string; data?: { object?: CheckoutSession } };
+  let event: { id?: string; type?: string; livemode?: boolean; data?: { object?: CheckoutSession & ChargeLike } };
   try {
     event = JSON.parse(rawBody);
   } catch {
     return json({ error: 'Request body must be valid JSON.', code: 'bad_request' }, 400);
   }
 
+  const expected = expectedLivemode();
+  if (expected === null) {
+    return notConfigured('Stripe livemode (set STRIPE_LIVEMODE=true/false or STRIPE_SECRET_KEY)');
+  }
+  if (typeof event.livemode !== 'boolean' || event.livemode !== expected) {
+    console.warn('[stripe-webhook] livemode mismatch — event ignored');
+    return json(
+      { error: 'Stripe event livemode does not match this deployment.', code: 'livemode_mismatch', handled: 'ignored_livemode_mismatch' },
+      400,
+    );
+  }
+
   const eventType = event.type ?? 'unknown';
-  const session: CheckoutSession = event.data?.object ?? {};
+  const session: CheckoutSession & ChargeLike = event.data?.object ?? {};
   const metadata = session.metadata ?? {};
 
   let handled = 'ignored';
 
-  if (eventType === 'checkout.session.completed') {
+  if (eventType === 'charge.refunded') {
+    const full = session.refunded === true
+      || (typeof session.amount === 'number' && typeof session.amount_refunded === 'number'
+        && session.amount > 0 && session.amount_refunded >= session.amount);
+    handled = full ? await markRefundOrDispute(db, 'refunded', session) : 'partial_refund_recorded';
+  } else if (eventType === 'charge.dispute.created') {
+    handled = await markRefundOrDispute(db, 'disputed', session);
+  } else if (eventType === 'charge.dispute.closed') {
+    handled = session.status === 'won'
+      ? await markRefundOrDispute(db, 'restored', session)
+      : session.status === 'lost'
+        ? await markRefundOrDispute(db, 'refunded', session)
+        : 'dispute_closed_recorded';
+  } else if (eventType === 'checkout.session.completed') {
     if (session.payment_status !== 'paid') {
       handled = 'ignored_unpaid_session';
+    } else if (typeof (session as { livemode?: boolean }).livemode === 'boolean'
+      && (session as { livemode?: boolean }).livemode !== expected) {
+      handled = 'ignored_livemode_mismatch';
     } else if ((session.currency ?? '').toLowerCase() !== 'usd') {
       console.warn('[stripe-webhook] non-USD session — nothing marked paid');
       handled = 'ignored_currency_mismatch';
@@ -235,7 +384,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             } else {
               await dbFetch(db, `topup_requests?id=eq.${encodeURIComponent(topupRequestId)}&status=eq.pending`, {
                 method: 'PATCH',
-                body: { status: 'paid', paid_at: new Date().toISOString() },
+                body: { status: 'paid', paid_at: new Date().toISOString(), stripe_reference: reference },
                 prefer: 'return=minimal',
               });
               handled = 'wallet_topup_credited';
@@ -251,10 +400,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
             ? `token=eq.${encodeURIComponent(linkToken)}`
             : `id=eq.${encodeURIComponent(linkId)}`;
           // Amount is verified against the DB row, never metadata alone.
-          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,amount_pkr,status&limit=1`);
-          const rowRows = rowRes.data as Array<{ id?: string; amount_pkr?: number; status?: string }> | null;
+          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,seller_id,client_id,label,amount_pkr,status,expires_at&limit=1`);
+          const rowRows = rowRes.data as Array<{ id?: string; seller_id?: string; client_id?: string; label?: string; amount_pkr?: number; status?: string; expires_at?: string | null }> | null;
           const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
-          if (!row?.id || row.status !== 'active') {
+          const linkExpired = Boolean(row?.expires_at && new Date(row.expires_at).getTime() <= Date.now());
+          if (!row?.id || row.status !== 'active' || linkExpired) {
             handled = 'payment_link_not_active';
           } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
             console.warn('[stripe-webhook] payment link amount mismatch — nothing marked paid');
@@ -265,24 +415,60 @@ Deno.serve(async (req: Request): Promise<Response> => {
               body: { status: 'paid', method: 'card', reference, paid_at: new Date().toISOString() },
               prefer: 'return=representation',
             });
-            handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_link_paid' : 'payment_link_not_active';
+            if (ok && Array.isArray(data) && data.length > 0) {
+              handled = 'payment_link_paid';
+              // Verified-invoice evidence (DELTA #21): one Paid
+              // invoice per link; duplicates on replay are ignored.
+              if (row.seller_id) {
+                await dbFetch(db, 'invoices', {
+                  method: 'POST',
+                  body: {
+                    seller_id: row.seller_id,
+                    client_id: row.client_id ?? null,
+                    amount_pkr: Math.round(Number(row.amount_pkr)),
+                    method: 'card',
+                    status: 'paid',
+                    link_id: row.id,
+                    label: `${row.label ?? 'Payment'} (payment link)`,
+                  },
+                  prefer: 'return=minimal',
+                });
+              }
+            } else {
+              handled = 'payment_link_not_active';
+            }
           }
         } else if (requestId && UUID_RE.test(requestId)) {
           const rowRes = await dbFetch(db, `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`);
           const rowRows = rowRes.data as Array<{ id?: string; amount_pkr?: number; status?: string }> | null;
           const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
-          if (!row?.id || row.status !== 'pending') {
+          if (!row?.id || (row.status !== 'pending' && row.status !== 'verified')) {
             handled = 'payment_request_not_pending';
           } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
             console.warn('[stripe-webhook] payment request amount mismatch — nothing marked paid');
             handled = 'ignored_amount_mismatch';
           } else {
-            const { ok, data } = await dbFetch(db, `payment_requests?id=eq.${encodeURIComponent(row.id)}&status=eq.pending`, {
-              method: 'PATCH',
-              body: { status: 'verified' },
-              prefer: 'return=representation',
+            // Activate in one transaction (DELTA #21 RPC): claim +
+            // create/extend seller + subscription + audit.
+            const activation = await dbFetch(db, 'rpc/activate_seller_from_payment_request', {
+              method: 'POST',
+              body: {
+                p_payment_request_id: row.id,
+                p_reference: reference,
+                p_session_id: session.id ?? null,
+              },
             });
-            handled = ok && Array.isArray(data) && data.length > 0 ? 'payment_request_verified' : 'payment_request_not_pending';
+            const result = activation.data as { status?: string } | null;
+            if (!activation.ok || !result?.status) {
+              console.warn('[stripe-webhook] seller activation failed with status', activation.status);
+              handled = 'activation_failed';
+            } else if (result.status === 'activated') {
+              handled = 'payment_request_verified_seller_activated';
+            } else if (result.status === 'already_verified') {
+              handled = 'payment_request_already_verified';
+            } else {
+              handled = `payment_request_${result.status}`;
+            }
           }
         } else {
           handled = 'ignored_no_metadata_target';
@@ -292,8 +478,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  if (handled === 'topup_credit_failed') {
-    return json({ error: 'Wallet credit failed; please retry.', code: 'credit_failed', handled }, 503);
+  if (handled === 'topup_credit_failed' || handled === 'activation_failed') {
+    return json({ error: 'Payment processing failed; please retry.', code: 'processing_failed', handled }, 503);
   }
 
   // Audit trail (best effort — the payment update above is what matters).
@@ -304,6 +490,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       event_type: eventType,
       payload: {
         stripe_event_id: event.id ?? null,
+        livemode: event.livemode ?? null,
         session_id: session.id ?? null,
         amount_total: session.amount_total ?? null,
         currency: session.currency ?? null,

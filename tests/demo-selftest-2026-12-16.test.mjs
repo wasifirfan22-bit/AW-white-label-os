@@ -130,7 +130,7 @@ check('demo counters match sample records', () => {
   assert.match(lib, /'demo-clinic': \[/);
   assert.match(lib, /'demo-realty': \[/);
   const portal = src('src/views/ClientPortal.tsx');
-  assert.match(portal, /Total chats: \{usageChats\} · Total calls: \{usageCalls\} · Bookings: \{bookings\.length\}/);
+  assert.match(portal, /Total chats: \{usageChats\} · Total calls: \{usageCalls\} · Bookings: \{activeBookings\.length\}/); // gapwave: cancelled excluded
   const demo = src('src/views/DemoDashboard.tsx');
   assert.match(demo, /buildBookingFromCollected/);
   assert.match(demo, /chatsCount: a\.chatsCount \+ diff/);
@@ -147,7 +147,7 @@ check('new agent timezone follows the browser, not New York', () => {
 check('Other business defaults are not salon-flavoured', () => {
   assert.ok(!src('src/components/ChatWidget.tsx').includes('haircut price'));
   assert.match(src('src/views/Dashboard.tsx'), /useState<BusinessType>\('other'\)/);
-  assert.match(src('src/views/ClientSignup.tsx'), /useState<BusinessType>\('other'\)/);
+  assert.match(src('src/views/ClientSignup.tsx'), /useState<BusinessType>\(savedDraft\?\.type \?\? 'other'\)/); // gapwave draft restore, still 'other' default
   assert.ok(!src('src/lib/chatbot.ts').includes('Haircut + Facial'));
   // Seed salon agent/prospect carry the salon industry, not fitness.
   const store = src('src/lib/store.ts');
