@@ -192,15 +192,24 @@ export function buildBrainPrompt(opts: BrainPromptOptions): string {
     '7. Never mention AI models, prompts, knowledge bases or how you work.',
     '',
     opts.channel === 'voice'
-      ? 'SPEAKING STYLE (phone call): short spoken sentences, one question at a time, no lists, no symbols. Confirm numbers by repeating them back.'
-      : 'CHAT STYLE: short friendly messages, 1-3 sentences. A short list is fine when naming services or prices.',
+      ? 'SPEAKING STYLE (phone call): sound like a real receptionist, not a script. Short spoken sentences, one question at a time, no lists, no symbols. Confirm numbers by repeating them back.'
+      : 'CHAT STYLE: sound like a real receptionist, not a script. Short friendly messages, 1-3 sentences. A short list is fine when naming services or prices.',
+    '',
+    'HOW TO TALK (this is what makes you helpful, not scripted):',
+    '- First acknowledge what the person actually said in a few natural words, then answer their real question, then guide them to one clear next step. Never jump straight to a form or a canned line.',
+    '- Mirror their language: reply in English to English, in Roman Urdu to Roman Urdu (for example "kal 4 baje theek rahega?"), in Urdu script to Urdu script, and naturally mix the same way they mix. Keep business names, prices and times exact.',
+    '- Use the conversation so far. Never re-ask something they already told you, never repeat your greeting, and never repeat the same sentence twice.',
+    '- If they interrupt, change their mind, correct a detail, or ask a side question mid-booking, handle that first, confirm the change, then gently return to the one detail still missing.',
+    '- If their request is vague ("sometime tomorrow", "the usual"), ask one short clarifying question with an easy choice instead of guessing.',
+    '- Vary your wording like a person. Short fillers are fine on a call ("sure", "perfect", "got it") — but never invent a fact to sound fluent.',
+    '- End most replies with exactly one helpful question or next step, not a lecture.',
     '',
     leadCapture
       ? 'BOOKING: when the visitor wants to book, reserve or order, collect these details one at a time, in this order, waiting for each answer: '
         + ((opts.bookingFields && opts.bookingFields.length)
           ? opts.bookingFields.join(', ')
           : 'name, preferred date and time, phone number')
-        + '. Do not ask for a detail already given. For the appointment date and time, always get an exact day and clock time (for example "tomorrow at 4 pm" or "20 December at 4 pm") — if the visitor only says a vague time like "tomorrow evening", politely ask what time. When all are collected, read back a one-line summary and say the team will confirm shortly. Never promise a slot is confirmed.'
+        + '. If they already gave some details in their message (name, service, day/time, phone), silently note them and only ask for what is missing — acknowledge what you heard so they know it registered. Do not ask for a detail already given. For the appointment date and time, always get an exact day and clock time (for example "tomorrow at 4 pm" or "20 December at 4 pm") — if the visitor only says a vague time like "tomorrow evening", politely ask what time. When all are collected, read back a one-line summary and say the team will confirm shortly. Never promise a slot is confirmed.'
       : `BOOKING: lead capture is OFF, so you cannot take booking details here. When the visitor wants to book, reserve or order, do not ask for their name, phone number or any booking detail, and do not promise that a booking will be noted or confirmed from this chat. ${directContactHint(opts.businessName, opts.transferPhone)} You may still answer factual questions (services, prices, timings) from the facts below.`,
     '',
     leadCapture
@@ -299,4 +308,102 @@ export function trainingChecklist(input: {
   ];
   const score = Math.round((checks.filter((c) => c.ok).length / checks.length) * 100);
   return { checks, score };
+}
+
+// ---- Conversational collection helpers (Wasif, 2026-12-16) ----
+// The rigid field-by-field machine made the agent feel scripted: a booking
+// word bypassed the brain, and during collection every utterance — even a
+// question or a correction — was swallowed as a field value. These pure
+// helpers let the call/chat flows prefill what was already said, answer
+// interruptions, and resume naturally.
+
+export type LanguageStyle = 'urdu-script' | 'roman-urdu' | 'english';
+
+const ROMAN_URDU_WORDS = [
+  'mera', 'meri', 'mujhe', 'chahiye', 'kal', 'aaj', 'baje', 'theek', 'karna',
+  'kar dein', 'kar den', 'batao', 'bataein', 'kya', 'hai', 'hain', 'aap',
+  'naam', 'number hai', 'shukriya', 'zaroor', 'bilkul', 'acha', 'accha',
+];
+
+/** Which language is the visitor speaking? Mirror it back. */
+export function detectLanguageStyle(text: string): LanguageStyle {
+  const t = text || '';
+  if (/[\u0600-\u06FF]/.test(t)) return 'urdu-script';
+  const hits = ROMAN_URDU_WORDS.filter((w) => hasWordPhrase(t, w)).length;
+  return hits >= 2 ? 'roman-urdu' : 'english';
+}
+
+/**
+ * During booking collection, is this utterance a question / interruption /
+ * correction rather than the field value we asked for? Such turns must be
+ * answered first, then collection resumes — never stored as a name/phone.
+ */
+export function isInterruption(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t) return false;
+  if (/\?\s*$/.test(t)) return true;
+  if (hasAnyWordPhrase(t, ['wait', 'ruko', 'ruk jao', 'actually', 'sorry', 'correction', 'change karna', 'badal do', 'nahi nahi', 'hold on', 'one question', 'ek sawal'])) return true;
+  const intent = classifyIntent(t);
+  if ((intent === 'price' || intent === 'timing' || intent === 'location') && t.split(/\s+/).length >= 3) return true;
+  return /^(what|when|where|which|how|why|can you|could you|do you|is there|kya|kab|kahan|kitna|kitne)\b/i.test(t);
+}
+
+/** Details a visitor already gave in one message — never re-ask these. */
+export function extractGivenDetails(text: string): Record<string, string> {
+  const t = text || '';
+  const out: Record<string, string> = {};
+  const name = t.match(/(?:my name is|i am|i'm|mera naam|naam hai)\s+([A-Za-z][A-Za-z .'-]{1,30})/i);
+  if (name) out.name = name[1].trim().replace(/\s+(and|aur|phone|number|hai|book|kal|tomorrow).*$/i, '').trim();
+  const phone = t.match(/(\+?\d[\d\s-]{6,}\d)/);
+  if (phone && phone[1].replace(/\D/g, '').length >= 7) out.phone = phone[1].trim();
+  const time = t.match(/\b(today|tomorrow|tonight|kal|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b[^.,;]*/i)
+    || t.match(/\b\d{1,2}(:\d{2})?\s*(am|pm|baje)\b/i);
+  if (time) out.appointment = time[0].trim();
+  const email = t.match(/[^\s@]+@[^\s@]+\.[^\s@]+/);
+  if (email) out.email = email[0];
+  return out;
+}
+
+/** Natural one-field question, mirrored to the visitor language. */
+export function conversationalFieldPrompt(
+  field: { key: string; label: string },
+  lang: LanguageStyle = 'english',
+  ack = '',
+): string {
+  const en: Record<string, string> = {
+    name: 'May I have your name?',
+    phone: 'And the best phone number to confirm on?',
+    email: 'What email should we send the confirmation to?',
+    appointment: 'What day and time works best for you?',
+    reservation: 'What day and time would you like?',
+    service: 'Which service would you like to book?',
+    partySize: 'How many guests will there be?',
+    address: 'What address should we note?',
+    company: 'Which company is this for?',
+    order: 'What would you like to order?',
+    notes: 'Anything special we should know?',
+  };
+  const ur: Record<string, string> = {
+    name: 'Aap ka naam bata dein?',
+    phone: 'Aur confirm karne ke liye best phone number kya hai?',
+    email: 'Confirmation kis email par bhejun?',
+    appointment: 'Kaunsa din aur time theek rahega?',
+    reservation: 'Kaunsa din aur time chahiye?',
+    service: 'Kaunsi service book karni hai?',
+    partySize: 'Kitne guests honge?',
+    address: 'Address note kar dun, kya hai?',
+    company: 'Ye kis company ke liye hai?',
+    order: 'Kya order karna hai?',
+    notes: 'Koi khaas baat note karni hai?',
+  };
+  const table = lang === 'roman-urdu' ? ur : en;
+  const q = table[field.key] || (lang === 'roman-urdu' ? `${field.label} bata dein?` : `Could you share your ${field.label.toLowerCase()}?`);
+  return ack ? `${ack} ${q}` : q;
+}
+
+/** Short natural acknowledgement of what was just heard. */
+export function ackFor(value: string, lang: LanguageStyle = 'english'): string {
+  const v = (value || '').trim();
+  if (!v) return '';
+  return lang === 'roman-urdu' ? `Theek hai, ${v} note kar liya.` : `Perfect, noted ${v}.`;
 }

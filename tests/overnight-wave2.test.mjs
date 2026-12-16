@@ -54,7 +54,7 @@ check('exportList routes header and every result field through csvCell', () => {
 check('TestCall booking intent checks botLeadCapture === false before collecting', () => {
   const bookingAt = testCall.indexOf('if (isBookingIntent(text))');
   const offAt = testCall.indexOf('agent.botLeadCapture === false');
-  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: 0, purpose: 'booking' }");
+  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: firstMissing, purpose: 'booking' }");
   assert.ok(bookingAt !== -1 && offAt > bookingAt, 'lead-capture-off branch inside booking intent');
   assert.ok(collectAt > offAt, 'off branch runs before field collection starts');
   // The off branch returns, so collection cannot start when it is off.
@@ -66,7 +66,7 @@ check('TestCall booking intent checks botLeadCapture === false before collecting
 
 check('TestCall lead-capture-off reply is informational, no callback promise', () => {
   const offAt = testCall.indexOf('agent.botLeadCapture === false');
-  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: 0, purpose: 'booking' }");
+  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: firstMissing, purpose: 'booking' }");
   const offBranch = testCall.slice(offAt, collectAt);
   assert.match(offBranch, /can't take booking details on this call/);
   assert.match(offBranch, /answer questions about/);
@@ -75,7 +75,7 @@ check('TestCall lead-capture-off reply is informational, no callback promise', (
 
 check('TestCall lead-capture-off offers transferPhone, else direct contact', () => {
   const offAt = testCall.indexOf('agent.botLeadCapture === false');
-  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: 0, purpose: 'booking' }");
+  const collectAt = testCall.indexOf("collectingRef.current = { fields, index: firstMissing, purpose: 'booking' }");
   const offBranch = testCall.slice(offAt, collectAt);
   assert.match(offBranch, /agent\.transferPhone/);
   assert.match(offBranch, /contact \$\{client\.businessName\} directly on \$\{transferPhone\}/);
@@ -84,7 +84,7 @@ check('TestCall lead-capture-off offers transferPhone, else direct contact', () 
 
 check('TestCall default (undefined/true) booking collection unchanged', () => {
   assert.match(testCall, /const fields = enabledFields\(agent\);/);
-  assert.match(testCall, /I'll take a few details to complete your booking/);
+  assert.match(testCall, /let's get you booked/);
   // Only an explicit false disables capture — no truthiness check that
   // would also block the undefined default.
   assert.doesNotMatch(testCall, /!agent\.botLeadCapture/);

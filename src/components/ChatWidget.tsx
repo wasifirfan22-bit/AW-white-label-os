@@ -5,6 +5,7 @@ import {
   offlineState, validateField, waitTimeMs,
 } from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
+import { ackFor, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
 import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
 interface Props {
@@ -310,6 +311,18 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         setLeadNote('');
       }
 
+      // Side question mid-booking: answer it, then resume collection.
+      if (collectingNow && currentField && isInterruption(text)) {
+        const history = withUser.slice(0, -1).slice(-6).map((m) => ({ role: m.role, text: m.text }));
+        const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, {
+          agent, history, channel: 'chat', leadCapture, forceAnon: demoMode,
+        });
+        if (!mountedRef.current) return;
+        setAnswerSource(answerSourceLabel(result.source));
+        await agentReply(withUser, `${result.text} ${conversationalFieldPrompt(currentField, detectLanguageStyle(text))}`, startedAt);
+        return;
+      }
+
       // Data-collection flow: ask each enabled field in turn.
       if (collectingNow && currentField) {
         const err = validateField(currentField, text);
@@ -324,7 +337,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           await finishCollection(withUser, data, startedAt);
         } else {
           setFieldIdx(next);
-          await agentReply(withUser, fieldPrompt(fields[next]), startedAt);
+          await agentReply(withUser, conversationalFieldPrompt(fields[next], detectLanguageStyle(text), ackFor(text.trim(), detectLanguageStyle(text))), startedAt);
         }
         return;
       }
@@ -335,14 +348,27 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       // captured booking is promised. Whole-word matching, so "facebook"
       // and "border" never trigger this.
       if (leadCapture && isLeadIntent(text)) {
+        const given = extractGivenDetails(text);
+        const lang = detectLanguageStyle(text);
+        const prefilled: Record<string, string> = {};
+        for (const f of fields) if (given[f.key]) prefilled[f.key] = given[f.key];
+        const firstMissing = fields.findIndex((f) => !prefilled[f.key]);
         setLeadOnly(false);
-        setCollecting(true);
-        setFieldIdx(0);
-        setCollected({});
         setLeadNote(`Lead from widget: "${text}"`);
+        if (firstMissing === -1) {
+          setCollected(prefilled);
+          await finishCollection(withUser, prefilled, startedAt);
+          return;
+        }
+        setCollecting(true);
+        setFieldIdx(firstMissing);
+        setCollected(prefilled);
+        const heard = Object.values(given).filter(Boolean).join(', ');
         await agentReply(
           withUser,
-          `Certainly! I just need a few details to complete your booking. ${fieldPrompt(fields[0])}`,
+          lang === 'roman-urdu'
+            ? `Zaroor, booking kar deta hoon.${heard ? ` ${heard} note kar liya.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`
+            : `Of course, let's get you booked.${heard ? ` I've noted ${heard}.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`,
           startedAt,
         );
         return;
@@ -352,7 +378,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       // question; keyword matcher stays the fallback. The lead-capture
       // flag travels with the question so neither brain asks for a
       // name/phone when the seller turned capture off.
-      const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+      const history = withUser.slice(0, -1).slice(-6).map((m) => ({ role: m.role, text: m.text }));
       const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, {
         agent,
         history,

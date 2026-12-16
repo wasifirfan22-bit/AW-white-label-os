@@ -8,7 +8,7 @@ import {
   isBookingIntent,
   validateField,
 } from '../lib/chatbot';
-import { bookingSummary } from '../lib/brain';
+import { ackFor, bookingSummary, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
 import type { Agent, CallDoneResult, Client, DataField, KnowledgeSource } from '../lib/types';
 
 interface Props {
@@ -156,6 +156,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       const synth = window.speechSynthesis;
       const u = new SpeechSynthesisUtterance(text);
       u.rate = 1.02;
+      u.lang = /urdu/i.test(agent.language || '') ? 'ur-PK' : 'en-US';
       let done = false;
       const finish = () => {
         if (done) return;
@@ -213,7 +214,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     recognitionRef.current = null;
     try {
       const rec = new Ctor();
-      rec.lang = 'en-US';
+      rec.lang = /urdu/i.test(agent.language || '') ? 'ur-PK' : 'en-US';
       rec.interimResults = true;
       rec.continuous = false;
       let gotFinal = false;
@@ -280,6 +281,17 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     pushTurn('caller', text);
     const knowledge = buildKnowledge(agent, sources, 'voice');
     const collecting = collectingRef.current;
+    if (collecting && isInterruption(text)) {
+      // Side question / correction mid-booking: answer it like a person,
+      // then gently resume the one detail still missing.
+      const lang = detectLanguageStyle(text);
+      const history = turnsRef.current.slice(0, -1).slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
+      const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history, channel: 'voice', forceAnon: demoMode });
+      if (stageRef.current !== 'live') return;
+      setAnswerSource(answerSourceLabel(result.source));
+      agentSay(`${result.text} ${conversationalFieldPrompt(collecting.fields[collecting.index], lang)}`);
+      return;
+    }
     if (collecting) {
       const field = collecting.fields[collecting.index];
       const problem = validateField(field, text);
@@ -291,7 +303,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
       const nextIndex = collecting.index + 1;
       if (nextIndex < collecting.fields.length) {
         collectingRef.current = { fields: collecting.fields, index: nextIndex, purpose: collecting.purpose };
-        agentSay(fieldPrompt(collecting.fields[nextIndex]));
+        agentSay(conversationalFieldPrompt(collecting.fields[nextIndex], detectLanguageStyle(text), ackFor(text.trim(), detectLanguageStyle(text))));
       } else {
         const purpose = collecting.purpose;
         collectingRef.current = null;
@@ -316,14 +328,28 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
         return;
       }
       const fields = enabledFields(agent);
-      collectingRef.current = { fields, index: 0, purpose: 'booking' };
-      agentSay(`Of course! I'll take a few details to complete your booking. ${fieldPrompt(fields[0])}`);
+      const given = extractGivenDetails(text);
+      const lang = detectLanguageStyle(text);
+      for (const f of fields) if (given[f.key]) collectedRef.current[f.key] = given[f.key];
+      const firstMissing = fields.findIndex((f) => !collectedRef.current[f.key]);
+      if (firstMissing === -1) {
+        const summary = bookingSummary(fields, collectedRef.current);
+        agentSay(lang === 'roman-urdu'
+          ? `Perfect, sab note ho gaya: ${summary}. Team jald confirm karegi. Aur kuch help karun?`
+          : `Perfect, I have everything: ${summary}. The team confirms shortly. Anything else I can help with?`);
+        return;
+      }
+      collectingRef.current = { fields, index: firstMissing, purpose: 'booking' };
+      const heard = Object.values(given).filter(Boolean).join(', ');
+      agentSay(lang === 'roman-urdu'
+        ? `Zaroor, booking kar deta hoon.${heard ? ` ${heard} note kar liya.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`
+        : `Of course, let's get you booked.${heard ? ` I've noted ${heard}.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`);
       return;
     }
     // Batch 9: the agent's own prompt + the last turns go to Gemini with
     // the question, so answers follow the conversation instead of starting
     // fresh every time. Keyword matcher stays the fallback.
-    const history = turnsRef.current.slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
+    const history = turnsRef.current.slice(0, -1).slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
     const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history, channel: 'voice', forceAnon: demoMode });
     if (stageRef.current !== 'live') return;
     setAnswerSource(answerSourceLabel(result.source));
@@ -389,7 +415,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
   return (
     <div className="call-screen">
       <p className="sim-banner">This is a simulation — real phone calls will work once telephony provider keys are connected (Setup pending).</p>
-      <div className="call-avatar" style={{ background: accent }}>{client.businessName.slice(0, 1)}</div>
+      <div className={`call-avatar call-orb${listening ? ' is-listening' : ''}${speaking ? ' is-speaking' : ''}`} style={{ background: accent }} aria-hidden="true">{client.businessName.slice(0, 1)}</div>
       <h2>{client.businessName}</h2>
       <p className="muted">{agent.name} · {agent.voiceProvider} — {agent.voiceName}</p>
       <p className="muted small">Voice: browser speech — the {agent.voiceProvider} voice is Setup pending (server-side voice key), not from this browser.</p>

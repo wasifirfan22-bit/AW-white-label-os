@@ -2170,3 +2170,18 @@ input:focus, select:focus, textarea:focus {
 .tutorial-video video{width:100%;border-radius:12px;display:block;background:#0b1220}
 .tutorial-video figcaption{font-size:13px;color:#5b6b82;margin-top:6px}
 .tutorial-play{width:100%;aspect-ratio:16/9;border:0;border-radius:12px;background:#0b1220;color:#fff;font-size:15px;cursor:pointer}
+
+/* Conversational call polish (2026-12-16): React Bits-inspired pulse/shine
+   orb, own implementation, no dependency. Theme fits the call screen only. */
+.call-orb { position: relative; box-shadow: 0 18px 44px rgba(17,17,17,.28), inset 0 2px 10px rgba(255,255,255,.35); transition: transform .35s ease, box-shadow .35s ease; }
+.call-orb::after { content: ''; position: absolute; inset: -10px; border-radius: 50%; border: 2px solid rgba(17,17,17,.16); opacity: 0; }
+.call-orb.is-listening { transform: scale(1.04); }
+.call-orb.is-listening::after { opacity: 1; animation: call-orb-pulse 1.6s ease-out infinite; }
+.call-orb.is-speaking { transform: scale(1.02); box-shadow: 0 18px 52px rgba(37,99,235,.35), inset 0 2px 10px rgba(255,255,255,.4); }
+@keyframes call-orb-pulse { 0% { transform: scale(.92); opacity: .7; } 100% { transform: scale(1.22); opacity: 0; } }
+.call-screen .bubble { animation: bubble-in .28s ease both; }
+@keyframes bubble-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .call-orb::after, .call-screen .bubble { animation: none; }
+  .call-orb { transition: none; }
+}
