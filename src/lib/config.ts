@@ -94,4 +94,19 @@ export const TIMEZONES = [
   'Asia/Singapore', 'Asia/Kuala_Lumpur', 'Australia/Sydney', 'Pacific/Auckland',
   'Africa/Johannesburg', 'Africa/Lagos', 'Asia/Tokyo', 'UTC',
 ];
-export const DEFAULT_TIMEZONE = 'America/New_York';
+export const DEFAULT_TIMEZONE = 'UTC';
+
+/**
+ * Default timezone for a NEW agent: the seller's own browser timezone
+ * (a Karachi seller creating an Other business must not silently get
+ * America/New_York bookings). Falls back to UTC when the browser does
+ * not report a usable IANA name. Existing agents keep their saved zone.
+ */
+export function defaultTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && /^[A-Za-z_]+(?:\/[A-Za-z_+-]+)+$/.test(tz)) return tz;
+    if (tz === 'UTC') return 'UTC';
+  } catch { /* no Intl timezone — UTC below */ }
+  return DEFAULT_TIMEZONE;
+}

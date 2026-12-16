@@ -19,6 +19,8 @@ interface Props {
   onClose: () => void;
   onCallDone?: (result: CallDoneResult) => void;
   closeLabel?: string;
+  /** Demo sandbox: anon rate-limited AI path, ignore any session. */
+  demoMode?: boolean;
 }
 
 interface Turn {
@@ -72,7 +74,7 @@ interface Collecting {
 // If the visitor says they want to book, the agent asks for the enabled
 // booking fields one by one and records the visitor's actual spoken
 // answers. If nobody speaks, no answers appear — nothing is scripted.
-export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel }: Props) {
+export default function TestCall({ client, agent, sources, accent, onClose, onCallDone, closeLabel, demoMode }: Props) {
   const [stage, setStage] = useState<'ringing' | 'live' | 'ended'>('ringing');
   const [turns, setTurns] = useState<Turn[]>([]);
   // Batch 9: which brain answered last (AI platform key / keyword) — shown
@@ -322,7 +324,7 @@ export default function TestCall({ client, agent, sources, accent, onClose, onCa
     // the question, so answers follow the conversation instead of starting
     // fresh every time. Keyword matcher stays the fallback.
     const history = turnsRef.current.slice(-6).map((t) => ({ role: t.who === 'agent' ? 'agent' as const : 'user' as const, text: t.text }));
-    const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history, channel: 'voice' });
+    const result = await answerQuestionDetailed(text, knowledge, client.businessName, { agent, history, channel: 'voice', forceAnon: demoMode });
     if (stageRef.current !== 'live') return;
     setAnswerSource(answerSourceLabel(result.source));
     if (result.needsLead) {

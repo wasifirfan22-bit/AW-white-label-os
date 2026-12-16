@@ -17,6 +17,7 @@ import type { AppState, Brand, PaymentLink } from '../lib/types';
 import { formatMoney, sellerCurrency } from '../lib/config';
 import SellerBrandMark from '../components/SellerBrandMark';
 import { brandFromLocalBrand } from '../lib/sellerBrand';
+import type { DemoPaySnapshot } from '../lib/demoLinks';
 
 interface Props {
   token: string;
@@ -24,6 +25,8 @@ interface Props {
   // May be async: resolve true/void on success, false (or throw) on failure.
   onConfirmPaid: (token: string, reference: string) => Promise<boolean> | boolean | void;
   onHome: () => void;
+  /** Sample snapshot link (#/demo-pay/…): no real payment can be taken. */
+  demoSnapshot?: DemoPaySnapshot;
 }
 
 type Resolved =
@@ -40,7 +43,7 @@ function methodLabel(method: string): string {
   return 'Other';
 }
 
-export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) {
+export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnapshot }: Props) {
   const [resolved, setResolved] = useState<Resolved | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -68,6 +71,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
   }
 
   useEffect(() => {
+    if (demoSnapshot) return;
     const local = state.paymentLinks.find((l) => l.token === token);
     if (local) {
       setResolved({ kind: 'local', link: local, brand: state.brand });
@@ -135,9 +139,34 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
   return (
     <div className="page-center">
       <div className="card wide">
-        <p className="muted small">SECURE PAYMENT LINK</p>
+        <p className="muted small">{demoSnapshot ? 'SAMPLE PAYMENT LINK — DEMO ONLY' : 'SECURE PAYMENT LINK'}</p>
+        {demoSnapshot && (
+          <>
+            <h2>{demoSnapshot.businessName}</h2>
+            <p className="muted">{demoSnapshot.label} (Sample)</p>
+            <p className="big-amount">{formatMoney(demoSnapshot.amount, sellerCurrency())}</p>
+            <p className="muted">Pay by {methodLabel(demoSnapshot.method.toLowerCase())}</p>
+            <p className="muted">
+              This is a sample link from the public demo dashboard. No real payment can be taken
+              here and no bank details are shown. A real seller account creates live payment
+              links like this one for clients.
+            </p>
+            {demoSnapshot.status === 'active' && !done && (
+              <div className="cta-row">
+                <button className="btn primary big" onClick={() => setDone(true)}>I Have Paid (sample)</button>
+              </div>
+            )}
+            {demoSnapshot.status !== 'active' && !done && (
+              <p className="muted">Sample link status: {demoSnapshot.status}.</p>
+            )}
+            {done && <p className="ok">Sample confirmation recorded in this browser only — no money moved and nothing was sent to a seller.</p>}
+            <div className="cta-row">
+              <button className="btn" onClick={onHome}>Back to home</button>
+            </div>
+          </>
+        )}
         {loading && <p className="muted">Loading your payment link…</p>}
-        {!loading && !resolved && (
+        {!demoSnapshot && !loading && !resolved && (
           <>
             <h2>Payment link not found</h2>
             <p className="muted">
@@ -149,7 +178,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome }: Props) 
             </div>
           </>
         )}
-        {resolved && (
+        {!demoSnapshot && resolved && (
           <>
             {sellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
             <h2>{businessName}</h2>

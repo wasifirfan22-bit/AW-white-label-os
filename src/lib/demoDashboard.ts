@@ -77,13 +77,15 @@ export function buildDemoDashboardState(): AppState {
     voiceName: 'Alloy',
     dataFields: structuredClone(DEFAULT_DATA_FIELDS),
     widget: structuredClone(DEFAULT_WIDGET),
-    callsCount: 128,
-    chatsCount: 86,
+    callsCount: 1,
+    chatsCount: 1,
     createdAt: '2026-12-04',
   });
+  // Counters match the sample call/chat records below exactly, so the
+  // dashboard, portal Usage and the Chats/Calls lists tell one story.
   const counts: Record<string, [number, number]> = {
-    'demo-agent-salon': [214, 167],
-    'demo-agent-clinic': [156, 98],
+    'demo-agent-salon': [2, 1],
+    'demo-agent-clinic': [1, 1],
   };
   for (const a of s.agents) {
     const c = counts[a.id];
@@ -120,6 +122,14 @@ export function buildDemoDashboardState(): AppState {
     'demo-salon': [
       { role: 'user', text: 'How much is a bridal package? (Sample chat)', at: '2026-12-05 18:20' },
       { role: 'agent', text: 'Bridal packages start at $499 and include a trial makeup session. Would you like to book a trial? (Sample)', at: '2026-12-05 18:20' },
+    ],
+    'demo-clinic': [
+      { role: 'user', text: 'What is the consultation fee? (Sample chat)', at: '2026-12-06 11:04' },
+      { role: 'agent', text: 'The consultation fee is $60. Would you like me to book an appointment? (Sample)', at: '2026-12-06 11:04' },
+    ],
+    'demo-realty': [
+      { role: 'user', text: 'Do you offer free valuations? (Sample chat)', at: '2026-12-06 10:10' },
+      { role: 'agent', text: 'Yes, home valuations are free and take about 30 minutes. Shall I book one for Saturday? (Sample)', at: '2026-12-06 10:10' },
     ],
   };
   return s;

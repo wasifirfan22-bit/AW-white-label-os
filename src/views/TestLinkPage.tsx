@@ -19,22 +19,25 @@ interface Props {
   demoBrand?: Brand;
   onCallDone: (result: CallDoneResult) => void;
   onHome: () => void;
+  /** Sample snapshot link (#/demo-test/…): agent/client come from the
+   *  link itself, labelled sample, nothing saved to any account. */
+  demoSnapshot?: boolean;
 }
 
 // Public demo page a prospect opens from the shared test link.
 // Real mode: the agent is loaded from Supabase (active agents are publicly
 // readable for test links) and test leads are saved to public.leads.
 // Demo mode: the agent is resolved from this browser's local store.
-export default function TestLinkPage({ agentId, agent, client, sources, accent, demoBrand, onCallDone, onHome }: Props) {
+export default function TestLinkPage({ agentId, agent, client, sources, accent, demoBrand, onCallDone, onHome, demoSnapshot }: Props) {
   const [calling, setCalling] = useState(false);
   const [chatting, setChatting] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [bundle, setBundle] = useState<PublicAgentBundle | null>(null);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode && !demoSnapshot ? 'loading' : 'ready');
   const [saveNotice, setSaveNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    if (!isRealMode) return;
+    if (!isRealMode || demoSnapshot) return;
     let cancelled = false;
     loadPublicAgent(agentId).then((b) => {
       if (cancelled) return;
@@ -50,16 +53,20 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     };
   }, [agentId]);
 
-  const realAgent = isRealMode ? bundle?.agent : agent;
-  const realClient = isRealMode ? bundle?.client : client;
-  const realSources = isRealMode ? bundle?.sources ?? [] : sources;
+  const realAgent = isRealMode && !demoSnapshot ? bundle?.agent : agent;
+  const realClient = isRealMode && !demoSnapshot ? bundle?.client : client;
+  const realSources = isRealMode && !demoSnapshot ? bundle?.sources ?? [] : sources;
   // White-label: the seller behind this demo link, not the platform.
   // Platform fallback until DELTA #17b / no branding set.
-  const sellerBrand = isRealMode ? bundle?.sellerBrand : brandFromLocalBrand(demoBrand);
+  const sellerBrand = isRealMode && !demoSnapshot ? bundle?.sellerBrand : brandFromLocalBrand(demoBrand);
   const brandAccent = sellerBrand?.isSellerBrand ? sellerBrand.accent : accent;
 
   function handleCallDone(result: CallDoneResult) {
     const data = result.collected;
+    if (demoSnapshot) {
+      setSaveNotice({ ok: true, text: 'Sample demo — your test details stay in this browser and were not sent to any business.' });
+      return;
+    }
     if (isRealMode && bundle) {
       const summary = Object.entries(data).map(([k, v]) => `${k}: ${v}`).join(' · ');
       const appointment = appointmentFromCollected(data);
@@ -148,7 +155,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     onCallDone(result);
   }
 
-  if (isRealMode && loadState === 'loading') {
+  if (isRealMode && !demoSnapshot && loadState === 'loading') {
     return (
       <div className="testlink-wrap">
         <div className="card testlink-card">
@@ -179,7 +186,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   // Batch 9: the seller behind this demo is suspended or expired — the
   // link is paused instead of opening the agent. Same card for both
   // reasons, so the reason is not leaked to the visitor.
-  if (isRealMode && bundle?.sellerPaused) {
+  if (isRealMode && !demoSnapshot && bundle?.sellerPaused) {
     return (
       <div className="testlink-wrap">
         <div className="card testlink-card">
@@ -195,7 +202,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
   }
 
   // Draft/paused agent in demo mode: warn instead of pretending live.
-  if (!isRealMode && realAgent.status !== 'active') {
+  if (!isRealMode && !demoSnapshot && realAgent.status !== 'active') {
     return (
       <div className="testlink-wrap">
         <div className="card testlink-card">
@@ -221,6 +228,7 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
         sources={realSources}
         accent={brandAccent}
         onClose={() => setCalling(false)}
+        demoMode={demoSnapshot}
         onCallDone={handleCallDone}
         closeLabel="Back to demo card"
       />
@@ -232,7 +240,8 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
     <div className="testlink-wrap">
       <div className="card testlink-card">
         {sellerBrand?.isSellerBrand && <SellerBrandMark brand={sellerBrand} size="small" />}
-        <p className="eyebrow">AI AGENT DEMO</p>
+        <p className="eyebrow">AI AGENT DEMO{demoSnapshot ? ' — SAMPLE' : ''}</p>
+        {demoSnapshot && <p className="muted small">Live sample — this agent was created in the public demo dashboard. Nothing here is saved to a real business account.</p>}
         <p className="ready-line"><span className="ready-dot" aria-hidden="true" /> Ready to test</p>
         <span className="business-pill">{realClient.businessName.replace(/ \(Demo\)$/, '')}</span>
         <h1>Meet {realAgent.name}</h1>
@@ -273,10 +282,11 @@ export default function TestLinkPage({ agentId, agent, client, sources, accent, 
                       : { ok: true, text: 'Thank you — your details were saved and sent to the business.' });
                   });
                 } else {
-                  setSaveNotice({ ok: true, text: 'Demo chat lead captured in this browser.' });
+                  setSaveNotice({ ok: true, text: 'Sample demo — chat details stay in this browser and were not sent to any business.' });
                 }
               }}
               accent={brandAccent}
+              demoMode={demoSnapshot}
             />
           </div>
         )}

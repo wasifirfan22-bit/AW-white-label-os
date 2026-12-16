@@ -125,6 +125,11 @@ let directFailedThisSession = false;
 // Cached connection status, initialised by initGeminiStatus below and
 // upgraded to 'ready' the moment the proxy actually answers.
 let cachedGeminiStatus: GeminiConnectionStatus | null = null;
+// Last proxy failure, for honest UI copy ("AI busy — rate limit" vs
+// "AI not connected"). Never contains a key or user content.
+export interface GeminiFailure { status: number; code: string; retryAfterSeconds?: number }
+let lastGeminiFailure: GeminiFailure | null = null;
+export function getLastGeminiFailure(): GeminiFailure | null { return lastGeminiFailure; }
 
 /** Honest proxy state for the UI: 'verified' only after a real proxy
  *  answer this session, 'unavailable' after a failed attempt. */
@@ -143,6 +148,7 @@ export function resetGeminiProxySession(): void {
   directVerified = false;
   directFailedThisSession = false;
   cachedGeminiStatus = null;
+  lastGeminiFailure = null;
 }
 
 interface GeminiProxyPayload {
@@ -193,7 +199,11 @@ export function proxyCooldownMs(status: number, retryAfterSeconds?: number): num
  * (which sets the session flag). Never sends any Gemini key — only the
  * public Supabase anon key the rest of the app already uses.
  */
-async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): Promise<GeminiAnswer | null> {
+async function tryGeminiProxy(
+  payload: GeminiProxyPayload,
+  timeoutMs: number,
+  opts: { forceAnon?: boolean; attempt?: number } = {},
+): Promise<GeminiAnswer | null> {
   const config = getGeminiProxyConfig();
   if (!config || Date.now() < proxyRetryAfterMs) return null;
   const controller = new AbortController();
@@ -203,8 +213,14 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
     // seller's own encrypted key server-side when one is saved (Wave 5).
     // Public widget/demo visitors have no session and keep the anon key;
     // the proxy treats anon as platform-key only. Never log the token.
+    // Demo sandbox (forceAnon): never inherit whatever seller session
+    // happens to be signed in in this browser. An expired/suspended
+    // seller session (403 seller_expired) or a seller's own broken key
+    // (502 seller_key_failed) made the public demo read OFFLINE even
+    // though the rate-limited anon platform path was healthy
+    // (self-test 2026-12-16). Demo answers are anon + platform key.
     let bearer = config.anonKey;
-    try {
+    if (!opts.forceAnon) try {
       // Dynamic import keeps this module loadable in plain node tests
       // (extensionless static imports are not) and avoids a cycle.
       const { supabase } = await import('./supabase');
@@ -236,15 +252,34 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
       res = await callProxy(config.anonKey);
     }
     if (!res.ok) {
-      proxyFailedThisSession = true;
-      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
       const retryAfter = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
-      proxyRetryAfterMs = Date.now() + proxyCooldownMs(res.status, retryAfter);
       let reason = '';
+      let code = '';
       try {
         const errBody = (await res.json()) as { error?: string; code?: string };
+        code = String(errBody.code ?? '');
         reason = String(errBody.error ?? errBody.code ?? '');
       } catch { /* non-JSON error body — status alone is enough */ }
+      // One short retry for transient failures: a 429 whose window
+      // opens within 3s, or a provider 502. A burst of self-test asks
+      // must not read as "AI not connected" when waiting a moment
+      // would answer. Longer rate limits stay honest offline + busy.
+      const attempt = opts.attempt ?? 0;
+      if (attempt === 0 && ((res.status === 429 && Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 3)
+        || (res.status === 502 && (code === 'provider_error' || code === 'empty_answer')))) {
+        const waitMs = res.status === 429 ? retryAfter * 1000 : 800;
+        console.warn('[Gemini] transient proxy failure (status', res.status, ') — retrying once');
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        return tryGeminiProxy(payload, timeoutMs, { ...opts, attempt: 1 });
+      }
+      proxyFailedThisSession = true;
+      if (!proxyVerified && !directVerified) cachedGeminiStatus = 'failed';
+      proxyRetryAfterMs = Date.now() + proxyCooldownMs(res.status, retryAfter);
+      lastGeminiFailure = {
+        status: res.status,
+        code,
+        retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : undefined,
+      };
       console.warn(
         '[Gemini] server proxy unavailable (status', res.status,
         reason ? `, ${reason}` : '', ') — will retry after a short cooldown',
@@ -261,6 +296,7 @@ async function tryGeminiProxy(payload: GeminiProxyPayload, timeoutMs: number): P
       return null;
     }
     proxyVerified = true;
+    lastGeminiFailure = null;
     proxyFailedThisSession = false;
     proxyRetryAfterMs = 0;
     cachedGeminiStatus = 'ready';
@@ -298,6 +334,8 @@ export interface AskGeminiOptions {
   history?: ChatTurn[];
   /** 0.1 (precise) … 0.7 (chatty). Default 0.3. */
   temperature?: number;
+  /** Demo sandbox: anon platform-key path only, ignore any session. */
+  forceAnon?: boolean;
 }
 
 export interface GeminiAnswer {
@@ -447,6 +485,7 @@ export async function askGeminiDetailed(
     // Server allows the provider 20s; a shorter client timeout aborted
     // slow-but-good answers (cold start) and read as "AI not connected".
     25000,
+    { forceAnon: opts.forceAnon },
   );
   if (proxied) return proxied;
   const key = (opts.apiKey ?? '').trim() || getPlatformGeminiKey();
@@ -536,7 +575,7 @@ export function getGeminiStatus(): GeminiConnectionStatus {
  */
 export async function askSellerAssistant(
   question: string,
-  context: { sellerName: string; brandName: string; agentCount: number; clientCount: number; leadCount: number },
+  context: { sellerName: string; brandName: string; agentCount: number; clientCount: number; leadCount: number; forceAnon?: boolean },
   history: ChatTurn[] = [],
 ): Promise<GeminiAnswer | null> {
   const model = DEFAULT_GEMINI_MODEL;
@@ -561,6 +600,7 @@ export async function askSellerAssistant(
       brainPrompt: system,
     },
     25000,
+    { forceAnon: context.forceAnon },
   );
   if (proxied) return proxied;
   const key = getPlatformGeminiKey();

@@ -13,6 +13,7 @@ import { formatKnowledgeItems, parseKnowledgeItems } from '../lib/knowledge';
 import { contactsToCsv, parseContactsCsv } from '../lib/contactsCsv';
 import type { KnowledgeChannel } from '../lib/types';
 import { TutorialVideo } from './TutorialVideo';
+import { demoTestLinkFor } from '../lib/demoLinks';
 
 interface Props {
   agent: Agent;
@@ -542,7 +543,13 @@ export default function AgentStudio(p: Props) {
   }
 
   const embedBase = `${window.location.origin}${window.location.pathname.replace(/[^/]*$/, '')}`;
-  const embedSnippet = `<script src="${escapeHtmlAttr(`${embedBase}widget.js`)}" data-agent="${escapeHtmlAttr(a.id)}" data-business="${escapeHtmlAttr(previewBusinessName)}" data-position="${escapeHtmlAttr(widget.position === 'left' ? 'left' : 'right')}" data-color="${escapeHtmlAttr(widgetThemeColor(widget))}" async></script>\n<!-- Opens the chat panel for this agent on the client website. Test it first in the widget demo: ${testLinkFor(a.id)} -->`;
+  // Demo sandbox: the agent exists only in this browser, so its test
+  // link carries a sample snapshot and resolves anywhere; a real
+  // website embed needs a real (signed-up, published) agent.
+  const ownTestLink = p.realMode ? testLinkFor(a.id) : demoTestLinkFor(previewAgent, p.client);
+  const embedSnippet = p.realMode
+    ? `<script src="${escapeHtmlAttr(`${embedBase}widget.js`)}" data-agent="${escapeHtmlAttr(a.id)}" data-business="${escapeHtmlAttr(previewBusinessName)}" data-position="${escapeHtmlAttr(widget.position === 'left' ? 'left' : 'right')}" data-color="${escapeHtmlAttr(widgetThemeColor(widget))}" async></script>\n<!-- Opens the chat panel for this agent on the client website. Test it first in the widget demo: ${ownTestLink} -->`
+    : `<!-- Sample demo link — opens this agent's test page in any browser. A real website embed snippet is created after signup, when the agent is published. -->\n<a href="${escapeHtmlAttr(ownTestLink)}">Chat with ${escapeHtmlAttr(name)} (sample demo)</a>`;
   const filteredVoices = VOICES[voiceProvider].filter(
     (v) => v.name.toLowerCase().includes(voiceSearch.toLowerCase()) || v.style.toLowerCase().includes(voiceSearch.toLowerCase()),
   );
@@ -565,7 +572,7 @@ export default function AgentStudio(p: Props) {
           <div className="studio-top-right">
             <button className="btn" onClick={openDialer}>Dialer</button>
             {p.onOpenAdvanced && <button className="btn" onClick={p.onOpenAdvanced}>Advanced</button>}
-            <button className="btn" onClick={() => void doCopy('Test link', testLinkFor(a.id)).then(() => {
+            <button className="btn" onClick={() => void doCopy('Test link', ownTestLink).then(() => {
               if (a.status !== 'active') {
                 setCopied(`Test link copied. Note: this agent is ${a.status} — the link shows a paused card until you Publish it.`);
               }
@@ -650,7 +657,7 @@ export default function AgentStudio(p: Props) {
                 </div>
                 <label>Timezone
                   <select value={timezone} onChange={(e) => setTimezone(e.target.value)} aria-label="Timezone">
-                    {TIMEZONES.map((t) => <option key={t}>{t}</option>)}
+                    {[...new Set([timezone, ...TIMEZONES])].map((t) => <option key={t}>{t}</option>)}
                   </select>
                 </label>
                 <label>Language
@@ -1137,6 +1144,7 @@ export default function AgentStudio(p: Props) {
               )}
               <ChatWidget
                 preview
+                demoMode={!p.realMode}
                 agent={previewAgent}
                 businessName={previewBusinessName}
                 messages={previewMessages}
@@ -1358,7 +1366,7 @@ export default function AgentStudio(p: Props) {
               </div>
               <div className="card">
                 <h3>Connect Chatbot</h3>
-                <p className="muted">Snippet for the client website. Test via Widget demo.</p>
+                <p className="muted">{p.realMode ? 'Snippet for the client website. Test via Widget demo.' : 'Sample demo link — opens in any browser. The real website embed snippet comes after signup, when the agent is published.'}</p>
                 <textarea rows={4} readOnly value={embedSnippet} aria-label="Embed snippet" />
                 <button className="btn small" onClick={() => doCopy('Embed snippet', embedSnippet)}>Copy Snippet</button>
                 <button className="btn small" onClick={() => p.onOpenWidget(a.clientId)}>Widget demo</button>

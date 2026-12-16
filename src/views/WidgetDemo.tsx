@@ -11,9 +11,10 @@ interface Props {
   onLead: (name: string, phone: string, note: string, collectedData: Record<string, string>) => void | boolean | Promise<boolean | void>;
   accent: string;
   onBack: () => void;
+  demoMode?: boolean;
 }
 
-export default function WidgetDemo({ client, agent, sources, messages, onMessages, onLead, accent, onBack }: Props) {
+export default function WidgetDemo({ client, agent, sources, messages, onMessages, onLead, accent, onBack, demoMode }: Props) {
   const leadCapture = leadCaptureEnabled(agent);
   const offline = offlineState(agent);
   return (
@@ -42,7 +43,7 @@ export default function WidgetDemo({ client, agent, sources, messages, onMessage
             : 'Visitors get answers even at night, so no lead is ever missed.'}</p></div>
         </div>
       </div>
-      <ChatWidget agent={agent} businessName={client.businessName} sources={sources} messages={messages} onMessages={onMessages} onLead={onLead} accent={accent} />
+      <ChatWidget agent={agent} businessName={client.businessName} sources={sources} messages={messages} onMessages={onMessages} onLead={onLead} accent={accent} demoMode={demoMode} />
     </div>
   );
 }

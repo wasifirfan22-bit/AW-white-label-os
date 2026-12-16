@@ -199,7 +199,7 @@ check('app: embed route, trailing slash, async confirm, portal links, clicked-ag
   const app = read('src/App.tsx');
   assert.ok(app.includes("kind: 'embed'"));
   // Wave 5/7: routes go through parseHashRoute's param regex (join|pay|embed|test|portal|s).
-  assert.ok(app.includes('(join|pay|embed|test|portal|s)'));
+  assert.ok(app.includes('(join|pay|embed|test|portal|s|demo-pay|demo-test)'));
   assert.ok(app.includes('loadPublicAgent'));
   assert.ok(app.includes('ChatWidget'));
   assert.ok(app.includes('async function confirmPaymentLinkPaid'));

@@ -21,7 +21,7 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
   const remoteBrand = useSellerBrand(isSupabaseConfigured ? { sellerId } : null);
   const brand: SellerBrand = isSupabaseConfigured ? remoteBrand : brandFromLocalBrand(demoBrand);
   const [businessName, setBusinessName] = useState('');
-  const [type, setType] = useState<BusinessType>('salon');
+  const [type, setType] = useState<BusinessType>('other');
   const [contactName, setContactName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -152,7 +152,7 @@ export default function ClientSignup({ sellerId, demoBrand }: { sellerId: string
           </>
         ) : (
           <form onSubmit={submit}>
-            <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" required /></label>
+            <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Bright Services" required /></label>
             <label>Industry
               <select value={type} onChange={(e) => setType(e.target.value as BusinessType)}>
                 <option value="salon">Salon</option>

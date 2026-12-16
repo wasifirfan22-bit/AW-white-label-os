@@ -6,7 +6,7 @@ import type { Agent, DataField, KnowledgeSource } from './types';
 import type { ChatTurn } from './gemini';
 import {
   buildBrainPrompt, classifyIntent, directContactHint, escalationReply,
-  hasWordPhrase, unknownReply,
+  hasWordPhrase, isInstructionLikeLine, looksLikePromptLeak, unknownReply,
   type BrainChannel, type BrainIntent,
 } from './brain.ts';
 import { knowledgeForChannel } from './knowledge.ts';
@@ -192,6 +192,8 @@ export function parseKnowledge(knowledge: string): KnowledgeEntry[] {
   for (const raw of knowledge.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
+    // Instructions (goal / system prompt) are never visitor answers.
+    if (isInstructionLikeLine(line)) continue;
     const qa = line.match(/^Q:\s*(.+?)\s*A:\s*(.+)$/i);
     if (qa) {
       entries.push({ question: qa[1], answer: qa[2] });
@@ -290,6 +292,8 @@ export interface AnswerContext {
   history?: ChatTurn[];
   /** Override for the agent's botLeadCapture setting (default: from agent). */
   leadCapture?: boolean;
+  /** Demo sandbox: anon platform-key AI path, ignore any session. */
+  forceAnon?: boolean;
 }
 
 export interface AnswerResult {
@@ -392,10 +396,12 @@ export async function answerQuestionDetailed(
         brainPrompt,
         history: ctx.history,
         temperature,
+        forceAnon: ctx.forceAnon,
       });
-      if (ai) {
+      if (ai && !looksLikePromptLeak(ai.text)) {
         return { text: ai.text, source: 'ai-platform', model: ai.model, intent, needsLead: false };
       }
+      if (ai) console.info('[Gemini] answer looked like an instruction leak — using keyword answers');
       console.info('[Gemini] no AI answer — using keyword answers');
     }
   } catch {
@@ -495,7 +501,7 @@ export function demoCallerAnswer(field: DataField): string {
     case 'appointment': return 'Tomorrow at 4 pm works for me.';
     case 'reservation': return 'Friday at 8 pm.';
     case 'partySize': return 'There will be 4 guests.';
-    case 'service': return 'I would like a haircut and a facial.';
+    case 'service': return 'I would like to book the main service.';
     case 'notes': return 'I prefer a window table.';
     default: return 'Okay, please note that down.';
   }
@@ -512,7 +518,7 @@ export function demoCallerValue(field: DataField): string {
     case 'appointment': return 'Tomorrow at 4 pm';
     case 'reservation': return 'Friday 8 pm';
     case 'partySize': return '4';
-    case 'service': return 'Haircut + Facial';
+    case 'service': return 'Main service';
     case 'notes': return 'Window table';
     default: return 'Noted from test call';
   }

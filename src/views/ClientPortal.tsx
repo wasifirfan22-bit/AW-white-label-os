@@ -3,6 +3,7 @@ import type { Agent, AppState, Client, DemoCall } from '../lib/types';
 import type { PortalCall, PortalPhoneUsage, PortalSubscription } from '../lib/realData';
 import { formatCents } from '../lib/phoneBilling';
 import { paymentLinkFor, testLinkFor } from '../components/AgentStudio';
+import { demoPayLinkFor, demoTestLinkFor } from '../lib/demoLinks';
 import { formatMinutes } from '../lib/usage';
 import { formatMoney, sellerCurrency } from '../lib/config';
 import SellerBrandMark from '../components/SellerBrandMark';
@@ -88,7 +89,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
                   <div className="muted">Chats: {a.chatsCount} · Calls: {a.callsCount}</div>
                   {a.status === 'active' && (
                     <div className="row-actions">
-                      <a className="btn small" href={testLinkFor(a.id)} target="_blank" rel="noreferrer">Test my agent</a>
+                      <a className="btn small" href={a.demo ? demoTestLinkFor(a, client) : testLinkFor(a.id)} target="_blank" rel="noreferrer">Test my agent</a>
                     </div>
                   )}
                 </div>
@@ -101,14 +102,14 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
             ))}
           </ul>
         )}
-        <p className="muted">Total chats: {totalChats || chatCount} · Total calls: {totalCalls || localCalls.length}</p>
+        <p className="muted">Total chats: {usageChats} · Total calls: {usageCalls} · Bookings: {bookings.length}</p>
         {toggleError && <p className="err">{toggleError}</p>}
       </div>
 
       <div className="card wide">
         <h2>Usage</h2>
         <p>
-          <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chats · <strong>{leads.length}</strong> leads
+          <strong>{formatMinutes(usageCallSec)}</strong> of calls · <strong>{usageCalls}</strong> calls · <strong>{usageChats}</strong> chats · <strong>{bookings.length}</strong> bookings · <strong>{leads.length}</strong> leads
         </p>
         <p className="muted small">Counted from your real calls and chats only — nothing here is estimated. Call minutes come from the saved call records.</p>
         {phoneUsage && (
@@ -160,7 +161,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
           <p className="muted">No chats yet. When a visitor chats with your website chatbot, the conversation will appear here.</p>
         ) : (
           <>
-            <p className="muted small">Latest {Math.min(chats.length, 50)} saved messages, oldest first.</p>
+            <p className="muted small">Latest {Math.min(chats.length, 50)} saved messages, oldest first. Total chats above counts chat sessions; this list shows the saved transcript messages.</p>
             <div className="transcript">
               {chats.slice(-50).map((m, i) => (
                 <div key={`${m.at}-${i}`} className={`bubble ${m.role === 'user' ? 'user' : 'agent'}`}>
@@ -216,7 +217,7 @@ export default function ClientPortal({ client, agent, agents, calls, subscriptio
                   </div>
                   {l.status === 'active' && (
                     <div className="row-actions">
-                      <a className="btn small" href={paymentLinkFor(l.token)} target="_blank" rel="noreferrer">Pay now</a>
+                      <a className="btn small" href={l.demo ? demoPayLinkFor(l, client.businessName) : paymentLinkFor(l.token)} target="_blank" rel="noreferrer">{l.demo ? 'Open sample pay link' : 'Pay now'}</a>
                     </div>
                   )}
                 </li>

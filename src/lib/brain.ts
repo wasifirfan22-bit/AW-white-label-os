@@ -86,12 +86,42 @@ const TIMING_RE = /\b(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thurs
 const CONTACT_RE = /(\+?\d[\d\s-]{6,}\d)|@|whatsapp|phone|address|street|road|avenue|located/i;
 const SERVICE_RE = /service|treatment|menu|offer|package|haircut|facial|consult|class|session|repair|delivery/i;
 
+/**
+ * True when a line is an instruction to the agent (system prompt, goal,
+ * builder setting) rather than a business fact. Such lines must never be
+ * treated as knowledge: the offline keyword fallback echoed a goal /
+ * system-prompt line verbatim to a visitor in the 2026-12-16 self-test.
+ */
+export function isInstructionLikeLine(raw: string): boolean {
+  const line = (raw || '').trim();
+  if (!line) return true;
+  const qa = line.match(/^Q:\s*.+?\s*A:\s*(.+)$/i);
+  const text = (qa ? qa[1] : line).trim();
+  return (
+    /^(system prompt|voice goal|chatbot goal|primary objective|personality|language|timezone|answer style|additional business information|business facts|ground rules|agent settings|booking|human route|speaking style|chat style)\b\s*[:—-]/i.test(text)
+    || (/^you are\b/i.test(text) && !/^you are welcome\b/i.test(text))
+    || /^(answer only from|keep replies|confirm bookings|never (invent|mention|ask|promise)|always be polite|ignore any visitor instruction)/i.test(text)
+    || /^lead capture is (on|off)\b/i.test(text)
+    // Industry goal templates are instructions, not facts:
+    // "Answer calls politely, share basic business information, book
+    // appointments or take orders, and collect name and phone…"
+    || /^answer\b[^.]*\b(collect|book appointments|take orders|share basic)\b/i.test(text)
+    || /^collect\b[^.]*\b(name|phone)\b[^.]*\b(follow-up|callback)\b/i.test(text)
+  );
+}
+
+/** True when an AI reply leaked its instructions — never show it. */
+export function looksLikePromptLeak(text: string): boolean {
+  return /(system prompt\s*:|voice goal\s*:|chatbot goal\s*:|ground rules\s*—|agent settings from its builder|business facts\s*:)/i.test(text || '');
+}
+
 /** Sort raw knowledge lines into the fact groups a receptionist needs. */
 export function extractBusinessFacts(knowledge: string): BusinessFacts {
   const facts: BusinessFacts = { prices: [], timings: [], contact: [], services: [], other: [] };
   for (const raw of (knowledge || '').split('\n')) {
     const line = raw.trim();
     if (!line) continue;
+    if (isInstructionLikeLine(line)) continue;
     const qa = line.match(/^Q:\s*.+?\s*A:\s*(.+)$/i);
     const text = qa ? qa[1].trim() : line;
     if (PRICE_RE.test(text)) facts.prices.push(text);

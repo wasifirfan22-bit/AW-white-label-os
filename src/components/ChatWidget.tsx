@@ -34,6 +34,8 @@ interface Props {
   // builder preview keeps everything in local state (nothing saved),
   // the embed page and seller widget demo persist (DELTA #16).
   preview?: boolean;
+  /** Demo sandbox: anon rate-limited AI path, ignore any session. */
+  demoMode?: boolean;
 }
 
 interface PendingLead {
@@ -84,7 +86,7 @@ export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon;
   );
 }
 
-export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent, preview }: Props) {
+export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent, preview, demoMode }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
@@ -331,6 +333,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         history,
         channel: 'chat',
         leadCapture,
+        forceAnon: demoMode,
       });
       if (!mountedRef.current) return;
       setAnswerSource(answerSourceLabel(result.source));
@@ -411,7 +414,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={currentField ? fieldPlaceholder(currentField) : 'Type your question… e.g. haircut price?'}
+          placeholder={currentField ? fieldPlaceholder(currentField) : 'Type your question…'}
           aria-label="Type your question"
           disabled={busy}
         />

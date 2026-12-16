@@ -14,6 +14,7 @@ import { TutorialVideo } from '../components/TutorialVideo';
 import {
   askSellerAssistant,
   getGeminiStatus,
+  getLastGeminiFailure,
   initGeminiStatus,
   type ChatTurn,
   type GeminiConnectionStatus,
@@ -265,7 +266,7 @@ export function GuidedBuilder(p: GuidedProps) {
                 value={businessName}
                 onChange={(e) => setBusinessName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && submitBusiness()}
-                placeholder="e.g. Rose Salon"
+                placeholder="e.g. Bright Services"
                 aria-label="Business name"
               />
               <button className="btn primary" onClick={submitBusiness}>Next</button>
@@ -591,6 +592,9 @@ interface AIHomeProps {
   // Seller id for the GuidedBuilder draft key ('demo' when absent).
   sellerId?: string;
   prospects: Prospect[];
+  /** Public demo sandbox: AI answers via the anon rate-limited proxy,
+   *  never via whatever seller session is signed in in this browser. */
+  demoMode?: boolean;
   onCreate: (input: GuidedAgentInput) => string;
   onCreated: (agentId: string) => void;
   onOpenAdvanced: () => void;
@@ -735,17 +739,21 @@ export default function AIHome(p: AIHomeProps) {
       agentCount: p.agentCount,
       clientCount: p.clientCount,
       leadCount: p.leadCount,
+      forceAnon: p.demoMode,
     }, history);
     // A first successful proxy answer flips the honest status to ready.
     setAiStatus(getGeminiStatus());
+    const failure = ai ? null : getLastGeminiFailure();
     const reply: AskMessage = ai
       ? { role: 'agent', text: ai.text, source: 'ai' }
       : {
           role: 'agent',
           source: 'offline',
-          text: aiStatus === 'ready'
-            ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of salons in London" to search your prospects and draft an outreach email.'
-            : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of salons in London" to search your prospects and draft an outreach email.',
+          text: failure?.status === 429
+            ? `The AI is busy right now (rate limit${failure.retryAfterSeconds ? ` — try again in about ${failure.retryAfterSeconds} seconds` : ' — please try again in a moment'}). Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.`
+            : aiStatus === 'ready' || failure
+              ? 'The AI could not answer just now — please try again in a moment. Meanwhile: use the chips below to build an agent, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.'
+              : 'AI is not connected in this build yet, so I cannot answer freely. You can still build an agent with the chips below, or type "find me 10 emails of businesses in London" to search your prospects and draft an outreach email.',
         };
     setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...withUser, reply] } : c)));
     setAsking(false);

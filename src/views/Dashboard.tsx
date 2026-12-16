@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
-import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
+import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, defaultTimezone, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
 import { contactsToCsv } from '../lib/contactsCsv';
 import CurrencySelect from '../components/CurrencySelect';
 import { isRealMode, isSupabaseConfigured } from '../lib/supabase';
@@ -41,6 +41,7 @@ import {
 } from '../lib/data';
 import { clientLinkIsMonthlyFee, recordClientAgentSubscription } from '../lib/realData';
 import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
+import { demoPayLinkFor, demoTestLinkFor } from '../lib/demoLinks';
 import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../lib/clientShare';
 import { sellerLandingLink } from '../lib/sellerLanding';
 import { computeUsage, formatMinutes } from '../lib/usage';
@@ -256,7 +257,7 @@ export function newAgentFields(opts: {
       knowledge: opts.knowledge,
     }),
     personalityDefault: true,
-    timezone: 'America/New_York',
+    timezone: defaultTimezone(),
     language: 'English',
     llmModel: 'gemini-3.5-flash-lite',
     responsiveness: 50,
@@ -735,8 +736,10 @@ export default function Dashboard(p: Props) {
     const t = industryTemplate(input.industry);
     const knowledge = [
       // Website facts first — the business's own words, read from its site.
+      // The goal is an instruction to the agent, NOT a business fact: it
+      // must never sit in knowledge, where the offline keyword fallback
+      // would echo it verbatim to a visitor (self-test fail 2026-12-16).
       ...(input.knowledge ?? []),
-      `Q: What does ${input.businessName} do? A: ${input.goal}`,
       ...t.knowledge,
     ].join('\n');
     const agentId = eff.onSaveAgent(newAgentFields({
@@ -1034,6 +1037,7 @@ export default function Dashboard(p: Props) {
                       brandName={eff.state.brand.name}
                       landingLink={landingLink}
                       prospects={eff.state.prospects}
+                      demoMode={p.demoMode}
                       onCreate={createGuidedAgent}
                       onCreated={openStudio}
                       onOpenAdvanced={() => selectTab('overview')}
@@ -1152,7 +1156,7 @@ function ClientsTab(p: Props) {
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [type, setType] = useState<BusinessType>('salon');
+  const [type, setType] = useState<BusinessType>('other');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
   const [price, setPrice] = useState('499');
@@ -1165,7 +1169,7 @@ function ClientsTab(p: Props) {
 
   function clearForm() {
     setName(''); setContactName(''); setContactEmail(''); setContactPhone('');
-    setPhone(''); setCity(''); setPrice('499'); setType('salon');
+    setPhone(''); setCity(''); setPrice('499'); setType('other');
     setReviewUrl('');
     setEditingId(null);
   }
@@ -1280,7 +1284,7 @@ function ClientsTab(p: Props) {
         <h2>{editingId ? 'Edit Client' : 'Add New Client'}</h2>
         <p className="muted">Visible to you and the platform owner.</p>
         <div className="form-grid">
-          <label>Business name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
+          <label>Business name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Bright Services" /></label>
           <label>Contact person name<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="e.g. Ayesha Khan" /></label>
           <label>Contact email<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="owner@business.com" /></label>
           <label>Contact phone / WhatsApp<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" /></label>
@@ -1957,7 +1961,7 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
                     <button className="btn small" onClick={() => setMenuFor(menuFor === a.id ? null : a.id)} aria-label={`More actions for ${a.name}`} aria-expanded={menuFor === a.id}>…</button>
                     {menuFor === a.id && (
                       <div className="menu-pop">
-                        <button onClick={async () => { setCopied((await copyText(testLinkFor(a.id))) ? `${a.name} test link copied.${a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
+                        <button onClick={async () => { setCopied((await copyText(a.demo ? demoTestLinkFor(a, client) : testLinkFor(a.id))) ? `${a.name} test link copied.${a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
                         <button onClick={() => { p.onOpenWidget(a.clientId); setMenuFor(null); }}>Widget demo</button>
                         <button onClick={() => { p.onOpenCall(a.clientId); setMenuFor(null); }}>Test call</button>
                         {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId); setMenuFor(null); }}>Dialer</button>}
@@ -2432,7 +2436,7 @@ function ProspectsTab(p: Props) {
         <h2>Prospects — Demo First, Pitch Later</h2>
         <p className="muted">Create a demo agent per prospect and send the test link.</p>
         <div className="form-grid">
-          <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Rose Salon" /></label>
+          <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Bright Services" /></label>
           <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
           <label>WhatsApp (optional)<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+44 20 7946 0958" /></label>
           <label>City (optional)<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. London" /></label>
@@ -2462,11 +2466,11 @@ function ProspectsTab(p: Props) {
                   <td>
                     {pr.testAgentId ? (
                       <span className="row-actions">
-                        <a href={testLinkFor(pr.testAgentId)} target="_blank" rel="noreferrer">Test link</a>
-                        <button className="btn small" onClick={async () => setMsg((await copyText(testLinkFor(pr.testAgentId))) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
-                        <a className="btn small" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${testLinkFor(pr.testAgentId)}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
+                        <a href={(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()} target="_blank" rel="noreferrer">Test link</a>
+                        <button className="btn small" onClick={async () => setMsg((await copyText((() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })())) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
+                        <a className="btn small" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
                         {pr.whatsapp && waDigits(pr.whatsapp).length >= 7 && (
-                          <a className="btn small" target="_blank" rel="noreferrer" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`https://wa.me/${waDigits(pr.whatsapp)}?text=${encodeURIComponent(`Hello, I built a demo AI agent for ${pr.businessName}. Test it here: ${testLinkFor(pr.testAgentId)}`)}`}>WhatsApp demo</a>
+                          <a className="btn small" target="_blank" rel="noreferrer" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`https://wa.me/${waDigits(pr.whatsapp)}?text=${encodeURIComponent(`Hello, I built a demo AI agent for ${pr.businessName}. Test it here: ${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}`)}`}>WhatsApp demo</a>
                         )}
                       </span>
                     ) : (
@@ -2923,7 +2927,7 @@ function PaymentsTab(p: Props) {
           if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
           const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.max(1, Number(linkAmount) || 0), currency: linkCurrency, method: linkMethod });
           setLinkLabel('');
-          setLinkMsg(`Payment link created: ${paymentLinkFor(link.token)}`);
+          setLinkMsg(`Payment link created: ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
@@ -2959,7 +2963,7 @@ function PaymentsTab(p: Props) {
         <ul className="list">
           {[...p.state.paymentLinks].reverse().map((link) => {
             const client = p.state.clients.find((c) => c.id === link.clientId);
-            const url = paymentLinkFor(link.token);
+            const url = link.demo ? demoPayLinkFor(link, client?.businessName ?? 'Sample business') : paymentLinkFor(link.token);
             const alreadyVerified = p.state.payments.some((x) =>
               x.status === 'Paid' &&
               // Batch 9: match by link id when present; old records (no

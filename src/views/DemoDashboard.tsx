@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import Dashboard from './Dashboard';
+import Dashboard, { newAgentFields } from './Dashboard';
+import { industryTemplate, suggestGoal } from '../lib/industries';
+import type { BusinessType } from '../lib/types';
 import WidgetDemo from './WidgetDemo';
 import TestCall from './TestCall';
 import ClientPortal from './ClientPortal';
 import type { AppState } from '../lib/types';
 import { buildDemoDashboardState, DEMO_SELLER_NAME } from '../lib/demoDashboard';
 import { uid } from '../lib/store';
+import { buildBookingFromCollected } from '../lib/bookings';
 
 // Public demo dashboard (#/demo): no signup, sample data only, every
 // action sandboxed in this browser's memory. Nothing here reads or
@@ -47,10 +50,37 @@ export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: 
               sources={state.knowledgeSources}
               accent="#111111"
               messages={state.chats[client.id] ?? []}
-              onMessages={(msgs) => setState((s) => ({ ...s, chats: { ...s.chats, [client.id]: msgs } }))}
+              onMessages={(msgs) => setState((s) => {
+                // Chat counter moves with the transcript, so portal
+                // Usage and the Chats list never disagree.
+                const prevUser = (s.chats[client.id] ?? []).filter((m) => m.role === 'user').length;
+                const nextUser = msgs.filter((m) => m.role === 'user').length;
+                const diff = Math.max(0, nextUser - prevUser);
+                return {
+                  ...s,
+                  chats: { ...s.chats, [client.id]: msgs },
+                  agents: diff ? s.agents.map((a) => (a.id === agent.id ? { ...a, chatsCount: a.chatsCount + diff } : a)) : s.agents,
+                };
+              })}
               onLead={(name, phone, note, collectedData) =>
-                setState((s) => ({ ...s, leads: [{ id: uid(), clientId: client.id, agentId: agent.id, name, phone, note, collectedData, at: new Date().toLocaleString('en-GB'), demo: true }, ...s.leads] }))}
+                setState((s) => {
+                  const leadId = uid();
+                  // A demo booking must land in Bookings/Calendar/portal
+                  // too, not only as a lead (self-test 2026-12-16).
+                  const booking = buildBookingFromCollected({
+                    leadId, clientId: client.id, agentId: agent.id, name, phone,
+                    collected: collectedData, source: 'chat_widget', timezone: agent.timezone,
+                  });
+                  return {
+                    ...s,
+                    leads: [{ id: leadId, clientId: client.id, agentId: agent.id, name, phone, note, collectedData, at: new Date().toLocaleString('en-GB'), demo: true }, ...s.leads],
+                    bookings: booking
+                      ? [{ ...booking, id: uid(), demo: true, at: new Date().toLocaleString('en-GB') }, ...s.bookings]
+                      : s.bookings,
+                  };
+                })}
               onBack={() => setSub(null)}
+              demoMode
             />
           </>
         );
@@ -63,13 +93,29 @@ export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: 
               agent={agent}
               sources={state.knowledgeSources}
               accent="#111111"
+              demoMode
               onClose={() => setSub(null)}
               onCallDone={(data) =>
-                setState((s) => ({
-                  ...s,
-                  calls: [{ id: uid(), clientId: client.id, agentId: agent.id, caller: 'Demo test call (Sample)', summary: 'Demo test call from the public demo dashboard.', durationSec: data.durationSec, at: new Date().toLocaleString('en-GB'), demo: true, transcript: data.transcript }, ...s.calls],
-                  agents: s.agents.map((a) => (a.id === agent.id ? { ...a, callsCount: a.callsCount + 1 } : a)),
-                }))}
+                setState((s) => {
+                  const leadId = uid();
+                  const name = data.collected.name || 'Demo test caller (Sample)';
+                  const phone = data.collected.phone || '—';
+                  const booking = buildBookingFromCollected({
+                    leadId, clientId: client.id, agentId: agent.id, name, phone,
+                    collected: data.collected, source: 'test_call', timezone: agent.timezone,
+                  });
+                  return {
+                    ...s,
+                    calls: [{ id: uid(), clientId: client.id, agentId: agent.id, caller: 'Demo test call (Sample)', summary: 'Demo test call from the public demo dashboard.', durationSec: data.durationSec, at: new Date().toLocaleString('en-GB'), demo: true, transcript: data.transcript }, ...s.calls],
+                    leads: data.collected.name || data.collected.phone
+                      ? [{ id: leadId, clientId: client.id, agentId: agent.id, name, phone, note: 'Lead from test call (Sample)', collectedData: data.collected, at: new Date().toLocaleString('en-GB'), demo: true }, ...s.leads]
+                      : s.leads,
+                    bookings: booking
+                      ? [{ ...booking, id: uid(), demo: true, at: new Date().toLocaleString('en-GB') }, ...s.bookings]
+                      : s.bookings,
+                    agents: s.agents.map((a) => (a.id === agent.id ? { ...a, callsCount: a.callsCount + 1 } : a)),
+                  };
+                })}
             />
           </>
         );
@@ -132,7 +178,43 @@ export default function DemoDashboard({ onGetStarted, onHome }: { onGetStarted: 
         onSupportReply={(clientId, text) => setState((s) => ({ ...s, support: [...s.support, { id: uid(), clientId, from: 'seller', text, at: new Date().toLocaleString('en-GB') }] }))}
         onAddProspect={(p) => setState((s) => ({ ...s, prospects: [...s.prospects, { ...p, id: uid(), demo: true, testAgentId: '', createdAt: new Date().toISOString().slice(0, 10) }] }))}
         onUpdateProspect={(id, patch) => setState((s) => ({ ...s, prospects: s.prospects.map((p) => (p.id === id ? { ...p, ...patch } : p)) }))}
-        onCreateProspectDemo={() => { /* sample prospect demo is already seeded */ }}
+        onCreateProspectDemo={(prospectId) => setState((s) => {
+          const prospect = s.prospects.find((x) => x.id === prospectId);
+          if (!prospect || prospect.testAgentId) return s;
+          const typeMap: Record<string, BusinessType> = {
+            'Healthcare & Medical': 'clinic', 'Food & Beverage': 'restaurant',
+            'Fitness & Wellness': 'gym', 'Salon & Beauty': 'salon',
+          };
+          const existing = s.clients.find((c) => c.businessName.toLowerCase() === prospect.businessName.toLowerCase());
+          const client = existing ?? {
+            id: uid(), businessName: prospect.businessName,
+            type: typeMap[prospect.industry] ?? 'other' as BusinessType,
+            phone: '—', city: prospect.city || '—', monthlyPrice: 0,
+            contactEmail: prospect.email, demo: true, status: 'active' as const,
+            createdAt: new Date().toISOString().slice(0, 10),
+          };
+          const t = industryTemplate(prospect.industry);
+          const agent = {
+            ...newAgentFields({
+              clientId: client.id,
+              name: `${prospect.businessName.split(' ')[0]} Assistant`,
+              businessName: prospect.businessName,
+              industry: prospect.industry,
+              agentType: 'both',
+              voiceGoal: suggestGoal(prospect.industry, prospect.businessName, 'voice'),
+              chatbotGoal: suggestGoal(prospect.industry, prospect.businessName, 'chat'),
+              firstMessage: `Hello! Welcome to ${prospect.businessName}. How can I help you today?`,
+              knowledge: t.knowledge.join('\n'),
+            }),
+            id: uid(), demo: true, status: 'active' as const, active: true,
+          };
+          return {
+            ...s,
+            clients: existing ? s.clients : [...s.clients, client],
+            agents: [...s.agents, agent],
+            prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id } : x)),
+          };
+        })}
         onAddSource={(src) => setState((s) => ({ ...s, knowledgeSources: [...s.knowledgeSources, { ...src, id: uid(), demo: true }] }))}
         onUpdateSource={(src) => setState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === src.id ? src : x)) }))}
         onAddAgentLead={(agentId, clientId, name, phone, note) =>

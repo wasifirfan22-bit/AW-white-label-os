@@ -8,7 +8,7 @@
 import { supabase } from './supabase';
 import { chatRowsToAgentRecord, chatRowsToRecord, MAX_CHAT_SESSIONS_LOADED, type ChatSessionRow } from './chatPersist';
 import { resolveGeminiModel } from './gemini';
-import { PLATFORM_NAME } from './config';
+import { PLATFORM_NAME , defaultTimezone } from './config';
 import { formatKnowledgeItems, normalizeChannel, parseKnowledgeItems } from './knowledge';
 import {
   DEFAULT_DATA_FIELDS,
@@ -412,7 +412,7 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     firstMessage: r.first_message || r.greeting,
     systemPrompt: r.system_prompt ?? '',
     personalityDefault: r.personality_default !== false,
-    timezone: r.timezone || 'America/New_York',
+    timezone: r.timezone || defaultTimezone(),
     language: r.language || 'English',
     llmModel: resolveGeminiModel(r.llm_model),
     responsiveness: r.responsiveness ?? 50,

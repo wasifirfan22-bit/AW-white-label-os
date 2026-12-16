@@ -1,7 +1,7 @@
 import type { Agent, AppState } from './types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from './types';
 import { resolveGeminiModel } from './gemini';
-import { PLATFORM_NAME } from './config';
+import { PLATFORM_NAME, defaultTimezone } from './config';
 import { generateSystemPrompt, industryTemplate } from './industries';
 import { isRealMode } from './supabase';
 
@@ -33,7 +33,7 @@ function seedAgent(partial: Partial<Agent> & Pick<Agent, 'id' | 'clientId' | 'na
       knowledge: partial.knowledge,
     }),
     personalityDefault: true,
-    timezone: 'America/New_York',
+    timezone: defaultTimezone(),
     language: 'English',
     llmModel: 'gemini-3.5-flash-lite',
     responsiveness: 50,
@@ -72,7 +72,7 @@ export function normalizeAgent(a: Agent, businessName: string): Agent {
       a.systemPrompt ??
       generateSystemPrompt({ businessName, agentName: a.name, industry, voiceGoal, chatbotGoal, knowledge: a.knowledge }),
     personalityDefault: a.personalityDefault ?? true,
-    timezone: a.timezone ?? 'America/New_York',
+    timezone: a.timezone ?? defaultTimezone(),
     language: a.language === 'English+Urdu mix' ? 'English' : a.language ?? 'English',
     llmModel: resolveGeminiModel(a.llmModel),
     responsiveness: a.responsiveness ?? 50,
@@ -213,7 +213,7 @@ const seed: AppState = {
         id: 'demo-agent-salon',
         clientId: 'demo-salon',
         name: 'Glow Assistant',
-        industry: 'Fitness & Wellness',
+        industry: 'Salon & Beauty',
         greeting: 'Hello! Welcome to Glow Studio Salon. I can help you with bookings and answer your questions.',
         knowledge: [
           'Q: What is the haircut price? A: Haircuts start at $25, or $40 with styling.',
@@ -262,7 +262,7 @@ const seed: AppState = {
       id: 'demo-prospect-1',
       businessName: 'Rose Salon (Demo Prospect)',
       email: 'rose@example.com',
-      industry: 'Fitness & Wellness',
+      industry: 'Salon & Beauty',
       testAgentId: '',
       status: 'New',
       demo: true,

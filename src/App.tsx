@@ -8,6 +8,7 @@ import ClientPortal from './views/ClientPortal';
 import ClientSignup from './views/ClientSignup';
 import SellerLanding from './views/SellerLanding';
 import DemoDashboard from './views/DemoDashboard';
+import { decodeDemoPaySnapshot, decodeDemoTestSnapshot } from './lib/demoLinks';
 import PayPage from './views/PayPage';
 import OwnerDashboard from './views/OwnerDashboard';
 import { addYear, expiryLabel, isSellerExpired } from './lib/expiry';
@@ -75,6 +76,8 @@ type Screen =
   | { kind: 'join'; sellerId: string }
   | { kind: 'sellerLanding'; sellerId: string }
   | { kind: 'pay'; token: string }
+  | { kind: 'demoPay'; snapshot: string }
+  | { kind: 'demoTest'; snapshot: string }
   | { kind: 'test'; agentId: string }
   | { kind: 'embed'; agentId: string }
   | { kind: 'notfound' };
@@ -89,6 +92,8 @@ type Screen =
 //   #/join/<sellerId>     client self-signup
 //   #/s/<sellerId>        per-seller white-label landing page
 //   #/pay/<token>         public payment-link page
+//   #/demo-pay/<snap>     sample pay link (demo snapshot, no real payment)
+//   #/demo-test/<snap>    sample agent test link (demo snapshot)
 //   #/test/<agentId>      public test link
 //   #/embed/<agentId>     public chat embed
 //   #/portal/<clientId>   client portal / seller preview
@@ -125,7 +130,7 @@ export function parseHashRoute(rawHash: string): Screen | null {
   if (['white-label','platform-overview','ai-call-agents','website-chatbots','ai-powered-landing-page','client-portal','how-it-works','use-cases','ai-voice-library','ai-integrations','income-calculator','faq','terms','privacy','refund-policy','cookie-policy','acceptable-use','data-processing'].includes(marketingSlug)) {
     return { kind: 'marketing', slug: marketingSlug as MarketingSlug };
   }
-  const param = path.match(/^#\/(join|pay|embed|test|portal|s)\/([^/]+)$/i);
+  const param = path.match(/^#\/(join|pay|embed|test|portal|s|demo-pay|demo-test)\/([^/]+)$/i);
   if (param) {
     let id: string;
     try {
@@ -138,6 +143,8 @@ export function parseHashRoute(rawHash: string): Screen | null {
       case 'join': return { kind: 'join', sellerId: id };
       case 's': return { kind: 'sellerLanding', sellerId: id };
       case 'pay': return { kind: 'pay', token: id };
+      case 'demo-pay': return { kind: 'demoPay', snapshot: id };
+      case 'demo-test': return { kind: 'demoTest', snapshot: id };
       case 'embed': return { kind: 'embed', agentId: id };
       case 'test': return { kind: 'test', agentId: id };
       default: return { kind: 'portal', clientId: id };
@@ -423,6 +430,7 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
         onLead={handleLead}
         accent={brandAccent}
         preview
+        demoMode={!isRealMode}
       />
     </div>
   );
@@ -1543,6 +1551,7 @@ export default function App() {
         'Healthcare & Medical': 'clinic',
         'Food & Beverage': 'restaurant',
         'Fitness & Wellness': 'gym',
+        'Salon & Beauty': 'salon',
       };
       const existing = s.clients.find((c) => c.businessName.toLowerCase() === prospect.businessName.toLowerCase());
       const client: Client = existing ?? {
@@ -2081,6 +2090,59 @@ export default function App() {
         key={screen.sellerId}
         sellerId={screen.sellerId}
         demoBrand={state.brand}
+        onHome={goHome}
+      />
+    );
+  }
+
+  if (screen.kind === 'demoTest') {
+    const snap = decodeDemoTestSnapshot(screen.snapshot);
+    if (!snap) {
+      return (
+        <div className="card wide">
+          <h2>Sample demo link not available</h2>
+          <p className="muted">This sample link is incomplete or was copied incorrectly. Open the live demo dashboard and copy a fresh test link.</p>
+          <div className="cta-row">
+            <a className="btn primary" href="#/demo">Open live demo dashboard</a>
+            <button className="btn" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <TestLinkPage
+        agentId={snap.agent.id}
+        agent={snap.agent}
+        client={snap.client}
+        sources={[]}
+        accent={accent}
+        demoSnapshot
+        onCallDone={() => { /* sample only — nothing saved */ }}
+        onHome={goHome}
+      />
+    );
+  }
+
+  if (screen.kind === 'demoPay') {
+    const snap = decodeDemoPaySnapshot(screen.snapshot);
+    if (!snap) {
+      return (
+        <div className="card wide">
+          <h2>Sample payment link not available</h2>
+          <p className="muted">This sample link is incomplete or was copied incorrectly. Open the live demo dashboard and create a fresh sample pay link.</p>
+          <div className="cta-row">
+            <a className="btn primary" href="#/demo">Open live demo dashboard</a>
+            <button className="btn" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <PayPage
+        token=""
+        state={effState}
+        demoSnapshot={snap}
+        onConfirmPaid={() => true}
         onHome={goHome}
       />
     );
