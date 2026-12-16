@@ -275,6 +275,16 @@ type SellerKeyResolution =
   | { kind: 'failed' }
   | { kind: 'expired' };
 
+// Defensive: an older deployed resolver returned null on the anon/demo
+// path and the caller crashed reading `.kind` (500, 2026-12-16). Any
+// null/unknown resolution is the platform-key path, never a crash.
+function normalizeSellerResolution(value) {
+  if (!value || typeof value !== 'object') return { kind: 'none' };
+  if (value.kind === 'key' && typeof value.key === 'string' && value.key) return value;
+  if (value.kind === 'failed' || value.kind === 'expired' || value.kind === 'none') return value;
+  return { kind: 'none' };
+}
+
 async function resolveSellerGeminiKey(authorization: string): Promise<SellerKeyResolution> {
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
   const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
@@ -494,7 +504,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // Seller's own key when this is a signed-in seller session with one
   // saved — and then ONLY that key. Platform key for anon/demo and for
   // sellers who never saved a key. Expired/suspended seller: honest 403.
-  const sellerResolution = await resolveSellerGeminiKey(authorization);
+  const sellerResolution = normalizeSellerResolution(
+    await resolveSellerGeminiKey(authorization),
+  ) as SellerKeyResolution;
   if (sellerResolution.kind === 'expired') {
     return json(
       { error: 'Your seller account is not active. Please renew or contact support to continue.', code: 'seller_expired' },
