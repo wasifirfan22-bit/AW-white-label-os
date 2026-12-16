@@ -88,9 +88,9 @@ check('Ava fee sane-guard, keys copy, sane demo prices, mic auto-resume', () => 
   assert.ok(!pricing.includes('Bring your own API keys'));
 });
 
-check('mobile hero head visible; landing editor fields render', () => {
+check('mobile hero head visible; landing simplified (Wasif 2026-12-16)', () => {
   assert.ok(styles.includes('Mobile hero head visible'));
-  assert.ok(landing.includes('landingHeadline') && landing.includes('landingFeatures') && landing.includes('landingFaq'));
+  assert.ok(landing.includes('Your brand. Your business.') && landing.includes('Seller community — waitlist'));
 });
 
 check('pricing/checkout bank from narrow RPC; checkout confirm email + draft + 100% no receipt', () => {

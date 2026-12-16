@@ -216,6 +216,20 @@ export default function LandingDemoAgent({
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const [micError, setMicError] = useState('');
+  const [interim, setInterim] = useState('');
+  // Recognition language: English default, Urdu toggle for Roman Urdu /
+  // Urdu speakers (en-US garbles Urdu speech so Ava 'does not understand').
+  const [recLang, setRecLang] = useState<'en-US' | 'ur-PK'>(() => {
+    try {
+      const saved = window.localStorage.getItem('ava-rec-lang');
+      if (saved === 'ur-PK' || saved === 'en-US') return saved;
+    } catch { /* ignore */ }
+    return typeof navigator !== 'undefined' && /^ur/i.test(navigator.language || '') ? 'ur-PK' : 'en-US';
+  });
+  const recLangRef = useRef(recLang);
+  recLangRef.current = recLang;
+  const finalBufferRef = useRef('');
+  const finalTimerRef = useRef<number | undefined>(undefined);
   const [micAvailable] = useState(() => getRecognitionCtor() !== null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -448,7 +462,7 @@ export default function LandingDemoAgent({
     window.setTimeout(() => {
       setMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
       setTyping(false);
-    }, 600);
+    }, 120);
   }
 
   async function send(raw?: string) {
@@ -545,7 +559,7 @@ export default function LandingDemoAgent({
     try {
       cancelSpeech();
       const rec = new Ctor();
-      rec.lang = 'en-US';
+      rec.lang = recLangRef.current;
       rec.interimResults = true;
       // Continuous: the mic must stay on while the user thinks or pauses.
       // With continuous=false Chrome ends the session after a few silent
@@ -561,16 +575,25 @@ export default function LandingDemoAgent({
           else interim += result[0].transcript;
         }
         if (finalText.trim()) {
-          const text = finalText.trim();
-          setDraft(text);
-          // Stop the mic before answering: in continuous mode the session
-          // would otherwise keep listening while Ava speaks.
-          listeningRef.current = false;
-          setListening(false);
-          resumeMicRef.current = true;
-          try { rec.stop(); } catch { /* already stopped */ }
-          void sendRef.current(text);
+          // Accumulate final chunks and send after a short silence, so a
+          // full sentence is heard instead of the first fragment.
+          finalBufferRef.current = `${finalBufferRef.current} ${finalText.trim()}`.trim();
+          setInterim(finalBufferRef.current);
+          setDraft(finalBufferRef.current);
+          window.clearTimeout(finalTimerRef.current);
+          finalTimerRef.current = window.setTimeout(() => {
+            const text = finalBufferRef.current.trim();
+            finalBufferRef.current = '';
+            setInterim('');
+            if (!text) return;
+            listeningRef.current = false;
+            setListening(false);
+            resumeMicRef.current = true;
+            try { rec.stop(); } catch { /* already stopped */ }
+            void sendRef.current(text);
+          }, 900);
         } else if (interim) {
+          setInterim(interim);
           setDraft(interim);
         }
       };
@@ -763,9 +786,13 @@ export default function LandingDemoAgent({
           </button>
           <p className="voice-hint">
             {micAvailable
-              ? 'Tap the mic and ask Ava — voice only.'
+              ? 'Tap the mic and ask Ava — voice only. Urdu mein baat karni hai to اردو select karein.'
               : 'Voice input needs Chrome or Edge to talk to Ava.'}
           </p>
+          <div className="chips" role="group" aria-label="Ava listening language">
+            <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => { setRecLang('en-US'); try { window.localStorage.setItem('ava-rec-lang', 'en-US'); } catch { /* ignore */ } }}>English</button>
+            <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => { setRecLang('ur-PK'); try { window.localStorage.setItem('ava-rec-lang', 'ur-PK'); } catch { /* ignore */ } }}>اردو / Roman Urdu</button>
+          </div>
           {micError && <p className="voice-error" role="alert">{micError}</p>}
         </>
       )}
@@ -774,6 +801,7 @@ export default function LandingDemoAgent({
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
         {typedGreeting && <div className="bubble agent">{typedGreeting}<span className="caret" aria-hidden="true" /></div>}
+        {listening && interim && <div className="bubble user" aria-live="polite">🎙 {interim}</div>}
         {typing && <div className="bubble agent typing">Typing…</div>}
       </div>
       {!landingPanel && (

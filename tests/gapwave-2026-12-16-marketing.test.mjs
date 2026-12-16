@@ -61,9 +61,8 @@ assert.ok(index.includes('<title>AW White Label Hub'));
 for (const href of ['#/platform-overview', '#/demo', '#/pricing', '#/playbook', '#/faq', '#/community']) {
   assert.ok(landing.includes(href), `landing nav ${href}`);
 }
-assert.ok(landing.includes('Capabilities') && landing.includes('How it works and use cases'));
-assert.ok(landing.includes("MARKETING_PAGES['how-it-works']") && landing.includes("MARKETING_PAGES['use-cases']"));
-assert.ok(landing.includes('buildFaq(effectiveFee'), 'landing FAQ from existing content, live fee');
+// Wasif 2026-12-16: front page simplified — hero + 3 cards only, FAQ on its own page.
+assert.ok(!landing.includes('aria-label="Capabilities"') && !landing.includes('aria-label="Frequently asked questions"'));
 assert.ok(landing.includes('waitlist') && landing.includes('not live yet'));
 assert.ok(!landing.includes('Join the conversation'), 'no fake live community');
 assert.ok(landing.includes('Setup pending'));
