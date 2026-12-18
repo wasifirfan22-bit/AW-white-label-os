@@ -20,10 +20,10 @@ check('schema.sql mirrors delta15 verbatim (append-only)', () => {
   assert.ok(schema.indexOf('DELTA #15') > schema.indexOf('DELTA #14'), 'delta15 after delta14');
 });
 
-check('amount derived server-side from settings, $249 seed, sane USD range', () => {
+check('amount derived server-side from settings, Rs 69,900 seed, sane PKR range', () => {
   assert.ok(delta.includes('founding_fee_pkr between 1 and 5000'));
   assert.ok(delta.includes('yearly_fee_pkr between 1 and 5000'));
-  assert.ok(delta.includes('else 249'));
+  assert.ok(read('supabase/delta23_pkr_safepay_wallet.sql').includes('else 69900'));
   assert.ok(delta.includes('new.amount_pkr := round(v_fee * (100 - coalesce(v_pct, 0)) / 100.0)::int'));
 });
 
@@ -109,11 +109,11 @@ check('checkout still revalidates promo at submit and latches double-submit', ()
   assert.ok(checkout.includes('submittingRef.current = true'));
 });
 
-check('dollar-only copy, honest phase-2/setup-pending wording kept', () => {
-  assert.ok(checkout.includes('USD/year'));
-  assert.ok(checkout.includes('Card (Stripe) and PayPal: Setup pending'));
-  // gapwave: USD price, PKR only as JazzCash/Easypaisa settlement equivalent
-  assert.ok(checkout.includes('PKR equivalent of') && checkout.includes('USD</strong>'));
+check('PKR checkout copy, honest setup-pending wording kept', () => {
+  assert.ok(checkout.includes('formatPkr(total)}/year'));
+  assert.ok(!checkout.includes('Card (Stripe)'), 'seller subscription is bank transfer only');
+  assert.ok(checkout.includes('Bank transfer (PKR)') && checkout.includes('Copy the IBAN exactly'));
+  assert.ok(checkout.includes('payment screenshot') && checkout.includes('Pending owner verification'));
   assert.ok(!delta.includes('Rs '));
 });
 

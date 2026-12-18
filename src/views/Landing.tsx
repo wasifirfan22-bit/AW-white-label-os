@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
 import { applyPageSeo, DEFAULT_SEO } from '../lib/marketing';
 import LandingDemoAgent from '../components/LandingDemoAgent';
 import { SiteFooter } from '../components/SiteChrome';
@@ -88,7 +88,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   const padRef = useRef<PadNodes | null>(null);
 
   const effectiveFee = effectiveYearlyFee(settings);
-  const feeText = `$${effectiveFee.toLocaleString('en-US')} USD/year`;
+  const feeText = `${formatPkr(effectiveFee)}/year`;
 
   useEffect(() => { applyPageSeo(DEFAULT_SEO); }, []);
 
@@ -335,7 +335,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <p>
             <span className="cine-fee-line">
               {feeText}
-              {settings.foundingFeePkr !== null && settings.foundingFeePkr > 0 && settings.foundingFeePkr <= 5000 ? ` · ${settings.foundingLabel}` : ''}
+              {settings.foundingFeePkr !== null && sanePkrFee(settings.foundingFeePkr) !== null ? ` · ${settings.foundingLabel}` : ''}
             </span>
             <span>Unlimited agents and clients for a full year, worldwide.</span>
           </p>

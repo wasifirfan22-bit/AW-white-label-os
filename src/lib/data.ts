@@ -1137,6 +1137,7 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     founding_label: string;
     phone_price_usd: number | string;
     domain_price_usd: number | string;
+    usd_pkr_rate?: number | string | null;
     support_email: string | null;
     landing_headline?: string | null;
     landing_features?: string | null;
@@ -1157,11 +1158,13 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     r = data as Row;
   }
   return {
-    yearlyFeePkr: Number(r.yearly_fee_pkr) || 249,
+    yearlyFeePkr: Number(r.yearly_fee_pkr) || 69900,
     foundingFeePkr: r.founding_fee_pkr,
     foundingLabel: r.founding_label || 'Founding seller offer',
     phonePriceUsd: Number.isFinite(Number(r.phone_price_usd)) ? Number(r.phone_price_usd) : 5,
     domainPriceUsd: Number.isFinite(Number(r.domain_price_usd)) ? Number(r.domain_price_usd) : 1,
+    usdPkrRate: r.usd_pkr_rate === null || r.usd_pkr_rate === undefined || !Number.isFinite(Number(r.usd_pkr_rate))
+      ? null : Number(r.usd_pkr_rate),
     bankName: null,
     accountTitle: null,
     iban: null,
@@ -1187,6 +1190,7 @@ function invoiceMethodToUi(m: string | null): PaymentRecord['method'] {
 }
 
 function invoiceMethodToDb(m: PaymentRecord['method']): string | null {
+  if (m === 'Safepay') return 'safepay';
   if (m === 'Card') return 'card';
   if (m === 'JazzCash') return 'jazzcash';
   if (m === 'Easypaisa') return 'easypaisa';
@@ -1260,9 +1264,15 @@ interface PaymentLinkRow {
   reference: string | null;
   paid_at: string | null;
   created_at: string;
+  currency?: string | null;
+  provider?: string | null;
+  amount_usd_minor?: number | string | null;
+  fx_rate_pkr_per_usd?: number | string | null;
+  amount_pkr_minor?: number | string | null;
 }
 
-function paymentLinkMethodToUi(m: string | null): PaymentLink['method'] {
+function paymentLinkMethodToUi(m: string | null, provider?: string | null): PaymentLink['method'] {
+  if (provider === 'safepay' || m === 'safepay') return 'Safepay';
   if (m === 'card') return 'Card';
   if (m === 'paypal') return 'PayPal';
   if (m === 'jazzcash') return 'JazzCash';
@@ -1273,6 +1283,7 @@ function paymentLinkMethodToUi(m: string | null): PaymentLink['method'] {
 }
 
 function paymentLinkMethodToDb(m: PaymentLink['method']): string | null {
+  if (m === 'Safepay') return 'safepay';
   if (m === 'Card') return 'card';
   if (m === 'JazzCash') return 'jazzcash';
   if (m === 'Easypaisa') return 'easypaisa';
@@ -1290,7 +1301,12 @@ function paymentLinkRowToUi(r: PaymentLinkRow): PaymentLink {
     clientId: r.client_id ?? '',
     label: r.label,
     amountPkr: r.amount_pkr ?? 0,
-    method: paymentLinkMethodToUi(r.method),
+    currency: r.currency ?? 'USD',
+    provider: r.provider === 'safepay' ? 'safepay' : null,
+    amountUsdMinor: r.amount_usd_minor === null || r.amount_usd_minor === undefined ? null : Number(r.amount_usd_minor),
+    fxRatePkrPerUsd: r.fx_rate_pkr_per_usd === null || r.fx_rate_pkr_per_usd === undefined ? null : Number(r.fx_rate_pkr_per_usd),
+    amountPkrMinor: r.amount_pkr_minor === null || r.amount_pkr_minor === undefined ? null : Number(r.amount_pkr_minor),
+    method: paymentLinkMethodToUi(r.method, r.provider),
     status: (['active', 'claimed', 'paid', 'cancelled', 'refunded', 'disputed'].includes(r.status) ? r.status : 'active') as PaymentLink['status'],
     reference: r.reference ?? undefined,
     paidAt: r.paid_at ?? undefined,
@@ -1310,7 +1326,7 @@ export async function listPaymentLinks(): Promise<PaymentLink[]> {
 export async function createPaymentLink(link: PaymentLink): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('payment_links').insert({
+  const row: Record<string, unknown> = {
     id: link.id,
     token: link.token,
     seller_id: sellerId,
@@ -1319,7 +1335,20 @@ export async function createPaymentLink(link: PaymentLink): Promise<void> {
     amount_pkr: link.amountPkr,
     method: paymentLinkMethodToDb(link.method),
     status: 'active',
-  });
+  };
+  // Currency/provider/snapshot columns arrive with delta23. Only Safepay
+  // links send them, so existing manual USD links keep working before
+  // that SQL runs. The delta23 trigger re-derives fx_rate/amount_pkr_minor
+  // from the owner rate server-side — client values are a preview only,
+  // and creation fails honest Setup pending when the owner rate is unset.
+  if (link.method === 'Safepay') {
+    row.currency = 'USD';
+    row.provider = 'safepay';
+    row.amount_usd_minor = link.amountUsdMinor ?? null;
+    row.fx_rate_pkr_per_usd = link.fxRatePkrPerUsd ?? null;
+    row.amount_pkr_minor = link.amountPkrMinor ?? null;
+  }
+  const { error } = await sb.from('payment_links').insert(row);
   fail(error);
 }
 

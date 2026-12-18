@@ -19,8 +19,12 @@
 //          successUrl, cancelUrl, customerEmail? }
 //   (metadata.payment_link_token / payment_link_id / payment_request_id
 //    are accepted as aliases for the row reference only.)
-//   payment_links row must be 'active', payment_requests row 'pending';
-//   amount_pkr on those rows holds whole USD, charged as USD cents.
+//   payment_links row must be 'active'; amount_pkr on manual USD links
+//   holds whole USD, charged as USD cents. Seller subscription
+//   payment_requests are PKR bank-transfer only (2026-12-18) and are
+//   REJECTED here — a PKR amount must never be charged as USD. Safepay
+//   Safepay USD-priced/PKR-charged links are likewise rejected
+//   (safepay-create-checkout owns them; provider check, not currency).
 //   200  { id, url }                       (redirect the payer to url)
 //   400  { error, code: 'bad_request' }    (amount / URL validation)
 //   401  { error, code: 'unauthorized' }
@@ -263,7 +267,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
         400,
       );
     }
-    if ((linkId && !UUID_RE.test(linkId)) || (requestId && !UUID_RE.test(requestId))) {
+    if (requestId) {
+      return json({ error: 'Seller subscription is paid by PKR bank transfer at checkout, not by card.', code: 'bad_request' }, 400);
+    }
+    if (linkId && !UUID_RE.test(linkId)) {
       return json({ error: 'Payment reference is not valid.', code: 'bad_request' }, 400);
     }
     const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
@@ -283,7 +290,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (!row) {
       return json({ error: 'Payment not found.', code: 'bad_request' }, 400);
     }
-    const wantStatus = requestId ? 'pending' : 'active';
+    if (row.provider === 'safepay' || row.currency === 'PKR') {
+      return json({ error: 'This is a Safepay payment link — use Safepay checkout.', code: 'bad_request' }, 400);
+    }
+    const wantStatus = 'active';
     if (row.status !== wantStatus) {
       return json({ error: 'This payment is no longer awaiting payment.', code: 'bad_request' }, 400);
     }

@@ -29,11 +29,11 @@ assert.doesNotMatch(marketing + view + chrome, /create-account|invitation/i);
 const faqCount = (marketing.match(/\{ q: '/g) || []).length;
 assert.equal(faqCount, 28, `FAQ count ${faqCount}`); // gapwave added 6 (affiliate/domain/support/export/pending/community)
 assert.match(view, /effectiveYearlyFee\(settings\)/);
-assert.match(marketing, /buildFaq\(feeUsd/);
-assert.doesNotMatch(marketing, /\$249|99,900|69,900|PKR/);
+assert.match(marketing, /buildFaq\(feePkr/);
+assert.doesNotMatch(marketing, /\$249/); // seller fee PKR from settings, never hard-coded $249
 
 // Calculator includes costs, not revenue only.
-assert.match(marketing, /yearlyFeeUsd\) \/ 12/);
+assert.match(marketing, /yearlyFeePkr/); // PKR fee kept out of USD calculator totals
 assert.match(marketing, /numberPerClientUsd/);
 assert.match(marketing, /usagePerClientUsd/);
 assert.match(marketing, /breakEvenClients/);

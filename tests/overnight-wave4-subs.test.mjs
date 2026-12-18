@@ -72,22 +72,22 @@ check('insert dedupes on seller+kind(+client)+period_end before inserting', () =
   assert.ok(fn.includes("check.is('client_id', null)"), 'seller_platform dedupe uses null client');
   assert.ok(fn.indexOf('alreadyExisted') < fn.indexOf(".insert({"), 'pre-check before insert');
   assert.ok(fn.includes("status: 'active'"));
-  assert.ok(fn.includes('amount_pkr: Math.round(args.amountUsd)'), 'int column, USD amount');
+  assert.ok(fn.includes('amount_pkr: Math.round(args.amount)'), 'int column amount');
 });
 
-check('amount unit documented honestly: amount_pkr holds USD, no PKR copy added', () => {
-  assert.ok(real.includes('amount_pkr likewise'));
-  assert.ok(real.includes('stores the USD amount for BOTH kinds'));
-  assert.ok(real.includes('never as PKR'));
+check('amount unit documented honestly: seller PKR, client USD by kind', () => {
+  assert.ok(real.includes('genuinely PKR'));
+  assert.ok(real.includes('stores PKR for seller_platform rows'));
+  assert.ok(real.includes('USD for client_agent rows'));
   for (const src of [real, owner, dash]) {
-    assert.ok(!/PKR\s*[0-9]|Rs\.?\s*[0-9]|rupees/i.test(src), 'no PKR pricing copy');
+    assert.ok(!/Rs\.?\s*249\b/.test(src), 'never Rs 249');
   }
 });
 
 check('owner verify records seller_platform after extension, failure is a warning not a failed verify', () => {
   const fn = real.slice(real.indexOf('export async function verifyPaymentRequest'), real.indexOf('export async function rejectPaymentRequest'));
   assert.ok(fn.includes('recordSellerPlatformSubscription({'));
-  assert.ok(fn.includes('amountUsd: req.amountPkr'), 'verified amount, USD');
+  assert.ok(fn.includes('amount: req.amountPkr'), 'verified amount, PKR');
   assert.ok(fn.includes('base,') && fn.includes('newExpiryIso: newExpiry'), 'period aligned with expiry logic');
   assert.ok(fn.includes('subscriptionWarning'), 'failure surfaced');
   assert.ok(fn.includes('return { error: null, subscriptionRecorded, subscriptionWarning }'), 'verify still succeeds');
@@ -105,7 +105,7 @@ check('seller verify wires client_agent only behind monthly evidence, invoice fi
   const fn = dash.slice(dash.indexOf('function realVerifyPaymentLink'), dash.indexOf('// Phone setups (real mode)'));
   assert.ok(fn.indexOf('await createInvoice(record)') < fn.indexOf('recordClientAgentSubscription'), 'Paid record first');
   assert.ok(fn.includes('clientLinkIsMonthlyFee(link.label, link.amountPkr, client.monthlyPrice)'));
-  assert.ok(fn.includes('amountUsd: link.amountPkr'));
+  assert.ok(fn.includes('amount: link.amountPkr'));
   assert.ok(fn.includes('subscription record could not be saved'), 'honest failure, payment stands');
   assert.ok(fn.includes('await loadReal(false)'), 'Billing/portal reflect saved row');
 });
@@ -123,10 +123,10 @@ check('demo mode untouched: no fake subscription rows claimed', () => {
   assert.ok(portal.includes('No subscription record yet'), 'portal empty state stays honest');
 });
 
-check('readers already display dollars (no display fix needed)', () => {
+check('readers display seller fee in PKR, client amounts in USD', () => {
   assert.ok(portal.includes('formatMoney(subscription.amountPkr, sellerCurrency())'));
   assert.ok(dash.includes('formatMoney(sub.amountPkr, currency)'));
-  assert.ok(owner.includes('${latest.amountPkr.toLocaleString()}'));
+  assert.ok(owner.includes('formatPkr(latest.amountPkr)'));
 });
 
 console.log(`\n${passed} checks passed`);

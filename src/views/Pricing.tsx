@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
 import { loadCheckoutPaymentDetails } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
-import { saneUsdFee } from '../lib/config';
-import { PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee } from '../lib/config';
+import { PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
 import { applyPageSeo, buildFaq } from '../lib/marketing';
 import { SiteFooter, SiteHeader } from '../components/SiteChrome';
 
@@ -57,7 +56,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
-    applyPageSeo({ title: 'Pricing — AW White Label Hub', description: 'One yearly USD plan: unlimited agents and clients under your own brand. Optional phone number and domain extras billed separately; Setup-pending items labelled honestly.' });
+    applyPageSeo({ title: 'Pricing — AW White Label Hub', description: 'One yearly PKR plan: unlimited agents and clients under your own brand. Optional phone number and domain extras billed separately; Setup-pending items labelled honestly.' });
   }, []);
   const hasBankDetails = checkoutBank ?? Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
 
@@ -70,7 +69,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <span className="eyebrow-pill">Pricing</span>
           <h1 className="pricing-headline">One plan. Your brand.<br />Your clients.</h1>
           <p className="pricing-para">
-            Build and sell AI agents under your own name. One yearly USD fee covers your
+            Build and sell AI agents under your own name. One yearly fee in Pakistani rupees covers your
             dashboard, agents and clients — unlimited, worldwide. You set your client prices.
           </p>
         </section>
@@ -78,11 +77,11 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         <section className="pricing-split" aria-label="Annual plan">
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
-            <p className="pricing-fee-amount">${fee.toLocaleString()}</p>
-            <p className="pricing-fee-note">USD, billed annually. Card (Stripe) and PayPal: Setup pending. {hasBankDetails ? 'Bank transfer (USD) available — details at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
-            {settings.foundingFeePkr !== null && (
+            <p className="pricing-fee-amount">{formatPkr(fee)}</p>
+            <p className="pricing-fee-note">Pakistani rupees, billed annually. Pay by normal bank transfer to the IBAN shown at checkout, upload your payment screenshot, and your account activates only after owner verification. {hasBankDetails ? 'Bank transfer details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
+            {sanePkrFee(settings.foundingFeePkr) !== null && (
               <p className="pricing-fee-sub">
-                {settings.foundingLabel} · Regular fee ${(saneUsdFee(settings.yearlyFeePkr) ?? fee).toLocaleString()}
+                {settings.foundingLabel} · Regular fee {formatPkr(sanePkrFee(settings.yearlyFeePkr) ?? fee)}
               </p>
             )}
             <p className="pricing-fee-sub">Unlimited agents and clients for a full year.</p>
@@ -142,7 +141,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
 
         <section className="pricing-cta">
-          <p className="pricing-cta-fee">Annual Plan Fee · ${fee.toLocaleString()} · Billed annually</p>
+          <p className="pricing-cta-fee">Annual Plan Fee · {formatPkr(fee)} · Billed annually</p>
           <h2>Start selling AI agents under your own brand.</h2>
           <button type="button" className="pill-btn black big" onClick={onGetStarted}>Get Started</button>
         </section>

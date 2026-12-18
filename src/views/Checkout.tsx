@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatPkr } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { loadCheckoutPaymentDetails, submitPaymentRequest, validatePromo } from '../lib/realData';
 import { clearCheckoutDraft, loadCheckoutDraft, saveCheckoutDraft } from '../lib/drafts';
@@ -35,7 +35,7 @@ interface AppliedPromo {
 const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello, I need help with my ${PLATFORM_NAME} checkout.`);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const METHOD_LABELS: Record<CheckoutMethod, string> = {
-  bank: 'Bank transfer (USD)',
+  bank: 'Bank transfer (PKR)',
   jazzcash: 'JazzCash',
   easypaisa: 'Easypaisa',
 };
@@ -66,7 +66,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
         <span className="co-copy-label">{label}</span>
         <strong>{value}</strong>
       </div>
-      <button type="button" className="pill-btn outline small" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+      <button type="button" className="pill-btn outline small" onClick={copy} aria-label={`Copy ${label}`}>{copied ? 'Copied' : 'Copy'}</button>
     </div>
   );
 }
@@ -126,7 +126,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    applyPageSeo({ title: 'Checkout — AW White Label Hub', description: 'Start your yearly white-label seller account. Pay by the methods shown at checkout; card and PayPal are Setup pending.' });
+    applyPageSeo({ title: 'Checkout — AW White Label Hub', description: 'Start your yearly white-label seller account. Pay the PKR fee by bank transfer to the IBAN shown, upload your payment screenshot, and activation follows owner verification.' });
   }, []);
 
   const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
@@ -273,7 +273,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         setAppliedPromo(updated);
         submittingRef.current = false;
         setSubmitting(false);
-        setSubmitNotice(`Promo updated: your total is now $${discountedFee(baseFee, percentOff).toLocaleString()}. Please review and submit again.`);
+        setSubmitNotice(`Promo updated: your total is now ${formatPkr(discountedFee(baseFee, percentOff))}. Please review and submit again.`);
         return;
       }
       snapshotPromo = appliedPromo;
@@ -345,7 +345,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         </button>
         <div className="checkout-brand-bottom">
           <h1>Build your AI agent business.</h1>
-          <p>Your brand, your clients — worldwide. One yearly USD plan, unlimited agents and clients.</p>
+          <p>Your brand, your clients — worldwide. One yearly PKR plan, unlimited agents and clients.</p>
         </div>
       </aside>
 
@@ -363,11 +363,11 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 <span>Annual plan — 1 year</span>
                 {appliedPromo ? (
                   <span>
-                    <s>${baseFee.toLocaleString()}</s>{' '}
-                    <strong>${total.toLocaleString()}</strong>
+                    <s>{formatPkr(baseFee)}</s>{' '}
+                    <strong>{formatPkr(total)}</strong>
                   </span>
                 ) : (
-                  <strong>${total.toLocaleString()} USD/year</strong>
+                  <strong>{formatPkr(total)}/year</strong>
                 )}
               </div>
               {appliedPromo && (
@@ -378,7 +378,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               )}
               <div className="co-summary-row co-summary-total">
                 <span>Total to pay</span>
-                <strong>${total.toLocaleString()} USD</strong>
+                <strong>{formatPkr(total)}</strong>
               </div>
             </div>
 
@@ -386,7 +386,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               <div className="co-summary" role="alert">
                 <p><strong>{isRealMode && !checkoutDetails ? 'Checking payment options…' : 'Payment methods are not set up yet.'}</strong></p>
                 <p className="muted">
-                  Card (Stripe) and PayPal are Setup pending.
+                  Seller subscription payment is by bank transfer in Pakistani rupees.
                   {isRealMode && !checkoutDetails
                     ? ' One moment while we load the available methods.'
                     : ' You can fill this form, but before paying please message us on WhatsApp for current payment details — do not send money to any other account.'}
@@ -397,8 +397,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               </div>
             ) : (
               <p className="muted small">
-                Payment available at Step 2: {availableMethods.map((m) => METHOD_LABELS[m]).join(' · ')}.
-                Card (Stripe) and PayPal: Setup pending.
+                Payment available at Step 2: {availableMethods.map((m) => METHOD_LABELS[m]).join(' · ')}. Copy the IBAN, transfer the PKR amount, then upload your payment screenshot. Your account activates only after owner verification.
               </p>
             )}
 
@@ -423,7 +422,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 {promoBusy ? 'Checking…' : 'Apply'}
               </button>
             </div>
-            {appliedPromo && <p className="ok">Promo applied — your total is now ${total.toLocaleString()}.</p>}
+            {appliedPromo && <p className="ok">Promo applied — your total is now {formatPkr(total)}.</p>}
             {promoError && <p className="err">{promoError}</p>}
             {!isRealMode && <p className="muted small">Demo mode: try promo code WELCOME10 (10% off, demo).</p>}
 
@@ -482,7 +481,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 <a href="#/terms" target="_blank" rel="noreferrer">Terms of Service</a>,{' '}
                 <a href="#/privacy" target="_blank" rel="noreferrer">Privacy Policy</a> and{' '}
                 <a href="#/refund-policy" target="_blank" rel="noreferrer">Refund Policy</a>,
-                and understand my account is activated after payment verification.
+                and understand my account stays pending and is activated only after the owner verifies my payment screenshot and bank transfer.
               </span>
             </label>
 
@@ -503,11 +502,11 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
           <>
             <button type="button" className="co-text-btn co-back" onClick={() => setStep(1)}>← Back to Step 1</button>
             <p className="co-step">Step 2 of 2</p>
-            <h2 className="co-title">Pay ${total.toLocaleString()}</h2>
+            <h2 className="co-title">Pay {formatPkr(total)}</h2>
             {totalZero ? (
               <p className="muted">Promo covers the full fee — nothing to pay. Submit and we will verify and activate your account.</p>
             ) : (
-              <p className="muted">Pay in USD below, then upload your receipt. We verify and activate your account. Card (Stripe) and PayPal: Setup pending.</p>
+              <p className="muted">Transfer {formatPkr(total)} by normal bank transfer to the IBAN below, then upload your payment screenshot. Your request stays pending until the owner verifies the payment; only then is your seller account activated.</p>
             )}
 
             {totalZero ? (
@@ -515,7 +514,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 {submitNotice && <p className="ok">{submitNotice}</p>}
                 {submitError && <p className="err">{submitError}</p>}
                 <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
-                  {submitting ? 'Submitting…' : 'Submit — $0 with promo'}
+                  {submitting ? 'Submitting…' : 'Submit — Rs 0 with promo'}
                 </button>
               </>
             ) : availableMethods.length === 0 ? (
@@ -526,10 +525,6 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
               </div>
             ) : (
               <>
-                <div className="co-methods" aria-label="Setup pending">
-                  <button type="button" className="co-method" disabled title="Setup pending">Card (Stripe) — Setup pending</button>
-                  <button type="button" className="co-method" disabled title="Setup pending">PayPal — Setup pending</button>
-                </div>
                 <div className="co-methods" role="radiogroup" aria-label="Payment method">
                   {availableMethods.map((m) => (
                     <button
@@ -559,28 +554,21 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                   {selectedMethod === 'easypaisa' && settings.easypaisa?.trim() && (
                     <CopyField label="Easypaisa number" value={settings.easypaisa.trim()} />
                   )}
-                  {(selectedMethod === 'jazzcash' || selectedMethod === 'easypaisa') ? (
-                    <p className="muted small">
-                      {METHOD_LABELS[selectedMethod]} settles in PKR: send the PKR equivalent of{' '}
-                      <strong>${total.toLocaleString()} USD</strong>
-                      {appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''} at the exchange
-                      rate on the day you pay. If you are unsure of the exact PKR amount, message us
-                      on WhatsApp before sending and we will confirm it — then upload the receipt
-                      showing the amount sent.
-                    </p>
-                  ) : (
-                    <p className="muted small">Send ${total.toLocaleString()} USD to the details above{appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}, then upload the receipt below.</p>
-                  )}
+                  <p className="muted small">
+                    Send <strong>{formatPkr(total)}</strong> to the details above
+                    {appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}. Copy the IBAN exactly,
+                    complete the transfer in your banking app, then upload the payment screenshot below.
+                  </p>
                 </div>
 
                 <div className="co-upload">
-                  <p className="co-upload-label">Payment receipt (image or PDF, required)</p>
+                  <p className="co-upload-label">Payment screenshot / receipt (image or PDF, required)</p>
                   <input
                     ref={fileRef}
                     type="file"
                     accept="image/*,.pdf"
                     onChange={onReceiptChange}
-                    aria-label="Upload payment receipt"
+                    aria-label="Upload payment screenshot or receipt"
                   />
                   {receipt && (
                     <p className="ok">
@@ -602,7 +590,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
                   {submitting ? 'Submitting…' : 'Submit payment request'}
                 </button>
-                {!receipt && <p className="muted small">Upload your receipt to submit.</p>}
+                {!receipt && <p className="muted small">Upload your payment screenshot to submit. Without it, the request cannot be verified.</p>}
               </>
             )}
             {helpLine}
@@ -612,14 +600,16 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         {step === 3 && (
           <div className="co-success">
             <span className="co-success-mark" aria-hidden="true">✓</span>
-            <h2 className="co-title">Payment request received</h2>
+            <h2 className="co-title">Payment request received — pending verification</h2>
             <p>
-              We verify it and activate your account. After approval, sign up or sign in
-              with the same email to claim it.
+              Your seller account is not active yet. The owner will check your payment
+              screenshot and bank transfer; only after verification is your account
+              activated. Then sign up or sign in with the same email to claim it.
             </p>
             <div className="co-summary">
               <div className="co-summary-row"><span>Email</span><strong>{email.trim().toLowerCase()}</strong></div>
-              <div className="co-summary-row"><span>Amount</span><strong>${total.toLocaleString()}</strong></div>
+              <div className="co-summary-row"><span>Amount</span><strong>{formatPkr(total)}</strong></div>
+              <div className="co-summary-row"><span>Status</span><strong>Pending owner verification</strong></div>
               <div className="co-summary-row"><span>Method</span><strong>{selectedMethod ? METHOD_LABELS[selectedMethod] : '—'}</strong></div>
               {appliedPromo && (
                 <div className="co-summary-row"><span>Promo</span><strong>{appliedPromo.code} (−{appliedPromo.percentOff}%)</strong></div>

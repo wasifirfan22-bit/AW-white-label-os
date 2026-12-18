@@ -29,3 +29,10 @@ verify_jwt = false
 
 [functions.stripe-webhook]
 verify_jwt = false
+
+[functions.safepay-create-checkout]
+verify_jwt = true
+
+# Safepay sends no Supabase JWT; X-SFPY-SIGNATURE HMAC is the auth.
+[functions.safepay-webhook]
+verify_jwt = false

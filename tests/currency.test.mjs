@@ -1,21 +1,28 @@
-// USD-only currency + yearly-fee guard tests (Wasif 2026-12-12).
+// Currency tests: seller fee PKR (Wasif 2026-12-18), client billing USD.
 // Run: node tests/currency.test.mjs
 import assert from 'node:assert/strict';
-import { CURRENCIES, COUNTRIES, SEED_YEARLY_FEE_USD, effectiveYearlyFee, formatMoney } from '../src/lib/config.ts';
+import { CURRENCIES, COUNTRIES, SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatMoney, formatPkr, sanePkrFee } from '../src/lib/config.ts';
 
 let passed = 0;
 function check(name, fn) { fn(); passed += 1; console.log(`ok - ${name}`); }
 
-check('seed fee is $249/year', () => assert.equal(SEED_YEARLY_FEE_USD, 249));
-check('old PKR fee 69900 falls back to seed, never $69,900', () =>
-  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 69900, foundingFeePkr: null }), 249));
-check('old test fee 10000 falls back to seed', () =>
-  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 10000, foundingFeePkr: null }), 249));
-check('owner USD fee is respected', () =>
-  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 399, foundingFeePkr: null }), 399));
-check('founding USD fee wins, insane founding ignored', () => {
-  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 399, foundingFeePkr: 199 }), 199);
-  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 399, foundingFeePkr: 49900 }), 399);
+check('seed seller fee is Rs 69,900/year PKR (2026-12-18)', () => assert.equal(SEED_YEARLY_FEE_PKR, 69900));
+check('USD-era stored 249 never renders as Rs 249 — falls back to seed', () =>
+  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 249, foundingFeePkr: null }), 69900));
+check('any USD-sized stored value <=5000 falls back to seed', () => {
+  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 5000, foundingFeePkr: null }), 69900);
+  assert.equal(sanePkrFee(249), null);
+  assert.equal(sanePkrFee(5001), 5001);
+});
+check('owner PKR fee is respected', () =>
+  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 85000, foundingFeePkr: null }), 85000));
+check('founding PKR fee wins, USD-sized founding ignored', () => {
+  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 85000, foundingFeePkr: 49900 }), 49900);
+  assert.equal(effectiveYearlyFee({ yearlyFeePkr: 85000, foundingFeePkr: 199 }), 85000);
+});
+check('formatPkr renders rupees', () => {
+  assert.equal(formatPkr(69900), 'Rs 69,900');
+  assert.equal(formatPkr(0), 'Rs 0');
 });
 check('USD is the only currency', () => {
   assert.deepEqual(CURRENCIES.map((c) => c.code), ['USD']);

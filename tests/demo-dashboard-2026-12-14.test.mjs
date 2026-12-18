@@ -17,7 +17,7 @@ assert.ok(!landing.includes('#/demo'), 'no public demo entry (Wasif 2026-12-16: 
 
 // Banner + CTA + reset, honest Setup pending.
 assert.match(demo, /Live demo — sample data/);
-assert.match(demo, /Get Started — \$\{fee\.toLocaleString\(\)\}\/year/); // gapwave: fee from settings, never hard-coded $249
+assert.match(demo, /Get Started — \{formatPkr\(fee\)\}\/year/); // PKR fee from settings, never hard-coded
 assert.ok(!demo.includes('$249'), 'demo fee not hard-coded');
 assert.match(demo, /Reset demo/);
 assert.match(demo, /Setup pending/);

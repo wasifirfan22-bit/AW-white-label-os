@@ -153,7 +153,7 @@ check('delta is idempotent-shaped (drop-if-exists before every create)', () => {
   assert.ok(!/\bdelete from\b|\bdrop table\b|\btruncate\b/i.test(delta));
 });
 
-check('schema.sql mirrors delta14 verbatim, delta15-20 mirrored, delta22 at the end', () => {
+check('schema.sql mirrors delta14 verbatim, delta15-22 mirrored, delta23 at the end', () => {
   assert.ok(schema.includes('DELTA #14 (hardening 2026-12-12)'));
   assert.ok(schema.includes(delta.trimEnd()));
   const delta15 = read('supabase/delta15_checkout.sql');
@@ -176,7 +176,9 @@ check('schema.sql mirrors delta14 verbatim, delta15-20 mirrored, delta22 at the 
   const delta21 = read('supabase/delta21_gapwave.sql');
   assert.ok(schema.includes(delta21.trimEnd()));
   const delta22 = read('supabase/delta22_bugs_audit.sql');
-  assert.ok(schema.trimEnd().endsWith(delta22.trimEnd())); // bugs-audit delta22 is now last
+  assert.ok(schema.includes(delta22.trimEnd()));
+  const delta23 = read('supabase/delta23_pkr_safepay_wallet.sql');
+  assert.ok(schema.trimEnd().endsWith(delta23.trimEnd())); // PKR/Safepay delta23 is now last
 });
 
 check('no reference name in the delta', () => {

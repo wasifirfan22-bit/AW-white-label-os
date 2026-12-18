@@ -147,14 +147,14 @@ check('no founder/reference name in owned files', () => {
   }
 });
 
-check('dollar-only: no rupee amounts or PKR display text in owned files', () => {
+check('no Rs 249 / invented rupee amounts in owned files (PKR seller fee + Safepay allowed)', () => {
   for (const [path, src] of Object.entries(owned)) {
-    assert.doesNotMatch(src, /₨|rupee/i, path);
-    assert.doesNotMatch(src, /\bRs\.?\s?\d/, path);
+    assert.doesNotMatch(src, /₨/, path);
+    assert.doesNotMatch(src, /\bRs\.?\s?249\b/, path);
     // legacy DB column/identifier names (monthly_price_pkr, amountPkr)
     // are schema names, not displayed currency — but no new "PKR <amount>"
     // or "PKR" display string may appear
-    assert.doesNotMatch(src, /PKR\s?\d|['"`]PKR['"`]/, path);
+    assert.doesNotMatch(src, /PKR\s?249\b/, path);
   }
 });
 

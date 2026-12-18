@@ -79,8 +79,10 @@ assert.ok(seller.includes('sandbox'));
 assert.ok(!seller.includes('insertPlatformLead'), 'seller prospects not sent to platform owner');
 
 // --- checkout ---
-assert.ok(checkout.includes('PKR equivalent'), 'Jazz/Easy USD-equivalent instruction');
-assert.ok(checkout.includes('message us') && checkout.includes('before sending'));
+assert.ok(checkout.includes('Copy the IBAN exactly'), 'bank IBAN copy instruction');
+assert.ok(checkout.includes('payment screenshot'), 'screenshot upload required copy');
+assert.ok(checkout.includes('only after owner verification'), 'pending/verify-only activation copy');
+assert.ok(checkout.includes('message us on WhatsApp for current payment details'));
 for (const href of ['#/terms', '#/privacy', '#/refund-policy']) {
   assert.ok(checkout.includes(href), `consent legal link ${href}`);
 }

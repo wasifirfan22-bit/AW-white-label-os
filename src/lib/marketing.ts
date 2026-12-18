@@ -252,11 +252,11 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
 export interface FaqItem { q: string; a: string }
 
 /** FAQ answers read prices from the same settings source as pricing. */
-export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): FaqItem[] {
-  const fee = `$${feeUsd.toLocaleString('en-US')}`;
+export function buildFaq(feePkr: number, phoneUsd: number, domainUsd: number): FaqItem[] {
+  const fee = `Rs ${feePkr.toLocaleString('en-US')}`;
   return [
     { q: 'What exactly am I buying?', a: `A white-label seller account on AW White Label Hub for one year: your own dashboard, agent and chatbot builders, client portals, landing page and payment links, all under your brand.` },
-    { q: 'How much does it cost?', a: `${fee} USD per year. That is the only platform fee — unlimited agents and clients for the full year.` },
+    { q: 'How much does it cost?', a: `${fee} Pakistani rupees per year. That is the only platform fee — unlimited agents and clients for the full year.` },
     { q: 'Is there a monthly plan?', a: 'No. One yearly plan keeps it simple and keeps your cost per client low.' },
     { q: 'What else might I pay for?', a: `Optional extras are billed separately: a phone number is about $${phoneUsd}/month plus per-minute call usage from your wallet, and a custom domain is about $${domainUsd}/month. AI usage is included, or bring your own Gemini key and pay your provider directly.` },
     { q: 'How do phone numbers and minutes work?', a: 'Buy a number once, then pay per minute for calls from a prepaid wallet. You set the markup your clients pay. Real calls are Setup pending until telephony is connected for your account.' },
@@ -265,8 +265,8 @@ export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): F
     { q: 'How many clients can I add?', a: 'As many as you can sell. The yearly fee does not change with client count.' },
     { q: 'How many agents can I build?', a: 'Unlimited agents and chatbots within your year.' },
     { q: 'What do I charge my clients?', a: 'Your price is your decision. Many sellers charge a monthly retainer per client; the income calculator shows example maths, not a promise.' },
-    { q: 'How do clients pay me?', a: 'Send a payment link from your dashboard; clients pay by the methods you set up and you verify receipt. Card checkout is Setup pending.' },
-    { q: 'How do I pay for my seller account?', a: 'At checkout you enter your details, then pay by bank transfer using the details shown, upload the receipt, and your account activates after verification.' },
+    { q: 'How do clients pay me?', a: 'Send a payment link from your dashboard; clients pay by the manual methods you set up (JazzCash, Easypaisa, bank, cash) and you verify receipt, or by Safepay card checkout into your USD Wallet once Safepay is configured: links are priced in USD, Safepay charges/settles PKR at the owner USD/PKR rate locked on the link — Safepay card checkout is Setup pending until the owner rate, production approval and keys are in place.' },
+    { q: 'How do I pay for my seller account?', a: 'At checkout you enter your details, then pay by normal bank transfer to the IBAN shown at checkout (copy button included), upload your payment screenshot below the details, and your account stays pending until the owner verifies the payment — only then is it activated.' },
     { q: 'How long does activation take?', a: 'After we verify your payment, your seller account is activated and you sign in with the same email you used at checkout.' },
     { q: 'Can the agent book appointments?', a: 'Yes — it collects details field by field, reads the booking back for confirmation, and the appointment appears in the calendar view.' },
     { q: 'What if the agent does not know an answer?', a: 'It says so honestly and takes a name and phone number as a lead instead of inventing prices or timings.' },
@@ -281,7 +281,7 @@ export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): F
     { q: 'Is a custom domain included?', a: `No — it is an optional extra at about $${domainUsd}/month, billed separately from the yearly fee. Domain routing is Setup pending until it is switched on for your account; your seller pages work on the platform address from day one.` },
     { q: 'What support hours do you offer?', a: 'Message us on WhatsApp from the site footer or the Support page. We reply as soon as we can during our working hours — we do not promise 24/7 live support. Tutorial videos inside the dashboard cover the common setup steps.' },
     { q: 'Can I export my data?', a: 'Yes — leads and contacts export to CSV from the dashboard, and bookings can be exported for your calendar. For a full account export or deletion, message us on WhatsApp and we will help.' },
-    { q: 'What is still Setup pending?', a: 'Real phone calls and numbers, WhatsApp Business messaging, card (Stripe) and PayPal checkout, and custom-domain routing. Browser test calls, chatbots, client portals, payment links and bank-transfer checkout work today. We label pending items instead of selling them as live.' },
+    { q: 'What is still Setup pending?', a: 'Real phone calls and numbers, WhatsApp Business messaging, Safepay card checkout for client payment links, and custom-domain routing. Browser test calls, chatbots, client portals, manual payment links and PKR bank-transfer seller checkout work today. We label pending items instead of selling them as live.' },
     { q: 'Is there a seller community?', a: 'Not yet — the community is on the waitlist. Join via WhatsApp from the Community page and we will tell you when it opens; until then, setup help comes direct from us.' },
   ];
 }
@@ -289,7 +289,9 @@ export function buildFaq(feeUsd: number, phoneUsd: number, domainUsd: number): F
 export interface CalculatorInput {
   clients: number;
   pricePerClient: number;
-  yearlyFeeUsd: number;
+  // AW platform fee is PKR and intentionally NOT added into these USD
+  // client-economics totals (no FX conversion anywhere in the product).
+  yearlyFeePkr: number;
   numberPerClientUsd: number;
   usagePerClientUsd: number;
   domainUsd: number;
@@ -303,19 +305,19 @@ export interface CalculatorResult {
   breakEvenClients: number | null;
 }
 
-/** Example maths only — includes platform, number, usage and domain costs. */
+/** Example USD client-economics maths only. The PKR platform fee is
+ * shown separately by the UI and never mixed into USD totals. */
 export function incomeCalculator(i: CalculatorInput): CalculatorResult {
   const clients = Math.max(0, i.clients);
   const monthlyRevenue = clients * Math.max(0, i.pricePerClient);
   const monthlyCosts =
-    Math.max(0, i.yearlyFeeUsd) / 12 +
     clients * (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd)) +
     Math.max(0, i.domainUsd);
   const monthlyProfit = monthlyRevenue - monthlyCosts;
   const marginPerClient =
     Math.max(0, i.pricePerClient) -
     (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd));
-  const fixedMonthly = Math.max(0, i.yearlyFeeUsd) / 12 + Math.max(0, i.domainUsd);
+  const fixedMonthly = Math.max(0, i.domainUsd);
   const breakEvenClients = marginPerClient > 0 ? Math.ceil(fixedMonthly / marginPerClient) : null;
   return { monthlyRevenue, monthlyCosts, monthlyProfit, yearlyProfit: monthlyProfit * 12, breakEvenClients };
 }
@@ -327,7 +329,7 @@ export const LEGAL_PAGES: Record<string, MarketingPage> = {
     sections: [
       { heading: 'The service', body: 'AW White Label Hub gives sellers a white-label dashboard to build and resell AI call agents and website chatbots. Features marked Setup pending are not yet live and are not part of the paid service until switched on.' },
       { heading: 'Your account', body: 'You are responsible for your login, your clients, the prices you charge them, and the content you train agents on. Keep your password and API keys private.' },
-      { heading: 'Fees', body: 'The seller platform fee is charged yearly in US dollars at the price shown at checkout. Phone numbers, call minutes, domains and third-party usage are billed separately where shown.' },
+      { heading: 'Fees', body: 'The seller platform fee is charged yearly in Pakistani rupees (PKR) at the price shown at checkout, paid by bank transfer to the IBAN shown; the seller uploads the payment screenshot and the account is activated only after owner verification. Phone numbers, call minutes, domains and third-party usage are billed separately where shown. Client card payments collected through Safepay, once configured, are USD-priced and PKR-charged/settled at the owner USD/PKR rate snapshot on the payment link; the seller USD Wallet is credited from the actual PKR net settled, and PKR payouts are sent after a withdrawal request is processed by the owner.' },
       { heading: 'Fair use', body: 'Do not use the platform for spam, fraud, impersonation, or anything unlawful. We may suspend accounts that put other sellers, clients or callers at risk.' },
       { heading: 'Availability', body: 'We work to keep the platform running and updated, but no online service is guaranteed uninterrupted. Planned changes that affect sellers will be announced in the dashboard where practical.' },
       { heading: 'Contact', body: 'Questions about these terms: message us on WhatsApp using the number in the site footer.' },

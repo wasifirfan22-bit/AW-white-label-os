@@ -48,6 +48,7 @@ export interface PlatformSettingsRow {
   founding_label: string;
   phone_price_usd: number;
   domain_price_usd: number;
+  usd_pkr_rate?: number | string | null;
   bank_name: string | null;
   account_title: string | null;
   iban: string | null;

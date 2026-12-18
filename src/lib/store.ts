@@ -88,16 +88,17 @@ export function normalizeAgent(a: Agent, businessName: string): Agent {
 const seed: AppState = {
   brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
   settings: {
-    yearlyFeePkr: 249,
+    yearlyFeePkr: 69900,
     foundingFeePkr: null,
     foundingLabel: 'Founding seller offer',
     phonePriceUsd: 5,
     domainPriceUsd: 1,
+    usdPkrRate: 280, // sample/demo rate only — owner sets the real rate
     // Demo payment details (clearly labelled demo; owner edits them in the
     // owner dashboard). Support email stays blank by default.
     bankName: 'Demo Bank (Demo)',
     accountTitle: 'AW Tech Solutions (Demo)',
-    iban: 'GB00 DEMO 0000 0000 0000 00 (Demo)',
+    iban: 'PK00 DEMO 0000 0000 0000 0000 (Demo)',
     jazzcash: '',
     easypaisa: '',
     supportEmail: null,
@@ -120,7 +121,7 @@ const seed: AppState = {
       phone: '+44 20 7946 1234567',
       promoCode: 'WELCOME10',
       discountPercent: 10,
-      amountPkr: 224,
+      amountPkr: 62910,
       method: 'bank',
       receiptPath: 'demo-receipt.jpg',
       status: 'pending',
@@ -342,11 +343,12 @@ export function emptyState(): AppState {
   return {
     brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
     settings: {
-      yearlyFeePkr: 249,
+      yearlyFeePkr: 69900,
       foundingFeePkr: null,
       foundingLabel: 'Founding seller offer',
       phonePriceUsd: 5,
       domainPriceUsd: 1,
+      usdPkrRate: null,
       bankName: null,
       accountTitle: null,
       iban: null,

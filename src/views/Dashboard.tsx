@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
 import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
-import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, defaultTimezone, effectiveYearlyFee, formatMoney, sellerCurrency, setSellerCurrency } from '../lib/config';
+import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, defaultTimezone, effectiveYearlyFee, formatMoney, formatPkr, sanePkrFee, sellerCurrency, setSellerCurrency } from '../lib/config';
 import { contactsToCsv } from '../lib/contactsCsv';
+import { formatPkrMinor, formatUsdMinor, pkrChargeMinor, saneUsdPkrRate } from '../lib/sellerWallet';
 import CurrencySelect from '../components/CurrencySelect';
 import { isRealMode, isSupabaseConfigured } from '../lib/supabase';
 import { fireWebhookEvent, isSafeWebhookUrl } from '../lib/webhooks';
@@ -55,6 +56,7 @@ import {
   type FormDraft,
 } from '../lib/drafts';
 import Dialer from '../components/Dialer';
+import SellerEarningsWallet from '../components/SellerEarningsWallet';
 import { loadDashboardNav, saveDashboardNav } from '../lib/navState';
 import {
   phoneSetupKindLabel,
@@ -113,7 +115,7 @@ interface Props {
   onToggleSource: (id: string) => void;
   onDeleteSource: (id: string) => void;
   onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => void;
-  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }) => PaymentLink;
+  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }) => PaymentLink;
   onCancelPaymentLink: (id: string) => void;
   onVerifyPayment: (id: string) => void;
   onVerifyPaymentLink: (link: PaymentLink) => void;
@@ -191,7 +193,7 @@ function NavIcon({ name }: { name: string }) {
 function emptyRealState(): AppState {
   return {
     brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
-    settings: { yearlyFeePkr: 249, foundingFeePkr: null, foundingLabel: 'Founding seller offer', phonePriceUsd: 5, domainPriceUsd: 1, bankName: null, accountTitle: null, iban: null, jazzcash: null, easypaisa: null, supportEmail: null },
+    settings: { yearlyFeePkr: 69900, foundingFeePkr: null, foundingLabel: 'Founding seller offer', phonePriceUsd: 5, domainPriceUsd: 1, usdPkrRate: null, bankName: null, accountTitle: null, iban: null, jazzcash: null, easypaisa: null, supportEmail: null },
     sellers: [],
     platformLeads: [],
     promoCodes: [],
@@ -651,8 +653,8 @@ export default function Dashboard(p: Props) {
   }
 
   // ---- Real-mode payment links (Batch 5) ----
-  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
-    const link: PaymentLink = { ...input, currency: 'USD', id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
+  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }): PaymentLink {
+    const link: PaymentLink = { ...input, currency: 'USD', provider: input.method === 'Safepay' ? 'safepay' : null, id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
     setRealState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
     enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
     return link;
@@ -690,7 +692,7 @@ export default function Dashboard(p: Props) {
     enqueue('Payment record', async () => {
       await updatePaymentLinkRow(paidLink);
       await createInvoice(record);
-      void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amountUsd: link.amountPkr, method: link.method });
+      void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: link.amountPkr, currency: link.currency ?? 'USD', method: link.method });
       // Subscription record: only when this link is clearly the client's
       // monthly agent fee (label says monthly, or amount equals the
       // client's monthly price). Generic one-off links stay payment
@@ -705,7 +707,7 @@ export default function Dashboard(p: Props) {
           const sub = await recordClientAgentSubscription({
             sellerId: await getSellerId(),
             clientId: link.clientId,
-            amountUsd: link.amountPkr,
+            amount: link.amountPkr,
             paymentDate: Number.isNaN(paidAt.getTime()) ? new Date() : paidAt,
           });
           if (!sub.recorded) subError = sub.error ?? 'unknown error';
@@ -1141,10 +1143,10 @@ export default function Dashboard(p: Props) {
                       <div className="card wide">
                         <h2>Your Platform Plan</h2>
                         <p className="big-num">
-                          ${effectiveYearlyFee(eff.state.settings).toLocaleString('en-US')} USD/year
+                          {formatPkr(effectiveYearlyFee(eff.state.settings))}/year
                         </p>
                         <p className="muted">
-                          {eff.state.settings.foundingFeePkr !== null && <>{eff.state.settings.foundingLabel} is active (standard fee ${eff.state.settings.yearlyFeePkr.toLocaleString()}). </>}
+                          {sanePkrFee(eff.state.settings.foundingFeePkr) !== null && <>{eff.state.settings.foundingLabel} is active (standard fee {formatPkr(sanePkrFee(eff.state.settings.yearlyFeePkr) ?? effectiveYearlyFee(eff.state.settings))}). </>}
                           Unlimited agents and clients. Platform AI included; own Gemini key optional (Settings).
                         </p>
                       </div>
@@ -2652,7 +2654,7 @@ function LandingTab(p: Props) {
         <h2>Seller landing page</h2>
         <TutorialVideo id="landing-page" compact />
         <p className="muted">
-          Shows the platform fee <strong>${effectiveYearlyFee(p.state.settings).toLocaleString('en-US')} USD/year</strong> with a live demo agent.
+          Shows the platform fee <strong>{formatPkr(effectiveYearlyFee(p.state.settings))}/year</strong> with a live demo agent.
           Custom domain: Setup pending (${p.state.settings.domainPriceUsd}/month).
         </p>
         <div className="cta-row">
@@ -2960,6 +2962,7 @@ function PaymentsTab(p: Props) {
       <div className="page-head">
         <h1>Payments</h1>
       </div>
+      <SellerEarningsWallet />
       <form
         className="card wide"
         onSubmit={(e) => {
@@ -3008,6 +3011,23 @@ function PaymentsTab(p: Props) {
             setLinkMsg('Enter an amount of at least $1 — the link was not created.');
             return;
           }
+          if (linkMethod === 'Safepay') {
+            const rate = saneUsdPkrRate(p.state.settings.usdPkrRate);
+            if (rate === null) {
+              setLinkMsg('Safepay USD links are Setup pending — the owner has not set the USD/PKR rate yet. The link was not created; use a manual bank / JazzCash / Easypaisa link instead.');
+              return;
+            }
+            const amountUsdMinor = Math.round(amountValue * 100);
+            const amountPkrMinor = pkrChargeMinor(amountUsdMinor, rate);
+            const link = p.onCreatePaymentLink({
+              clientId: linkClientId, label: linkLabel.trim(),
+              amountPkr: Math.ceil(amountPkrMinor / 100), currency: 'USD', method: linkMethod,
+              amountUsdMinor, fxRatePkrPerUsd: rate, amountPkrMinor,
+            });
+            setLinkLabel('');
+            setLinkMsg(`Safepay USD payment link created (${formatUsdMinor(amountUsdMinor)} → client is charged ${formatPkrMinor(amountPkrMinor)} at Rs ${rate.toLocaleString('en-US')}/$1): ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
+            return;
+          }
           const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.round(amountValue), currency: linkCurrency, method: linkMethod });
           setLinkLabel('');
           setLinkMsg(`Payment link created: ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
@@ -3015,8 +3035,20 @@ function PaymentsTab(p: Props) {
       >
         <h2>Payment links — send a pay link to a client</h2>
         <TutorialVideo id="payments" compact />
-        <p className="muted">Client pays by bank transfer (your Settings details), then taps “I Have Paid”. You verify before it counts as received. Card/PayPal: Setup pending.</p>
-        {!hasSellerPayDetails && (
+        <p className="muted">Manual links: client pays by bank transfer / JazzCash / Easypaisa (your Settings details), then taps “I Have Paid” and you verify. Safepay card links are priced in USD for US/UK clients — Safepay charges the PKR equivalent at the owner USD/PKR rate locked on the link, money settles to AW first and shows in your USD Wallet above. Safepay is Setup pending until the owner rate, production approval and keys are connected.</p>
+        {linkMethod === 'Safepay' && saneUsdPkrRate(p.state.settings.usdPkrRate) === null && (
+          <p className="err">
+            Safepay USD links are Setup pending — the owner has not set the USD/PKR rate yet, so no Safepay link can be created.
+          </p>
+        )}
+        {linkMethod === 'Safepay' && saneUsdPkrRate(p.state.settings.usdPkrRate) !== null && Number(linkAmount) >= 1 && (
+          <p className="muted">
+            Client sees <strong>{formatUsdMinor(Math.round(Number(linkAmount) * 100))}</strong> and is charged{' '}
+            <strong>{formatPkrMinor(pkrChargeMinor(Math.round(Number(linkAmount) * 100), saneUsdPkrRate(p.state.settings.usdPkrRate) ?? 0))}</strong>
+            {' '}at the owner rate Rs {(saneUsdPkrRate(p.state.settings.usdPkrRate) ?? 0).toLocaleString('en-US')}/$1 (locked on the link).
+          </p>
+        )}
+        {linkMethod !== 'Safepay' && !hasSellerPayDetails && (
           <p className="err">
             Add your bank details in Settings first — clients cannot pay until then.
           </p>
@@ -3028,11 +3060,11 @@ function PaymentsTab(p: Props) {
             </select>
           </label>
           <label>Label<input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
-          <label>Amount<input type="number" min="1" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
-          <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />
+          <label>Amount (USD $)<input type="number" min="1" step="0.01" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
+          {linkMethod !== 'Safepay' && <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />}
           <label>Method
             <select value={linkMethod} onChange={(e) => setLinkMethod(e.target.value as PaymentLink['method'])}>
-              <option value="Card" disabled>Card (Stripe) — Setup pending, not available yet</option><option value="PayPal" disabled>PayPal — Setup pending, not available yet</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
+              <option value="Safepay">Card via Safepay (USD price, PKR charge) — Setup pending until configured</option><option value="Card" disabled>Card (Stripe) — Setup pending, not available yet</option><option value="PayPal" disabled>PayPal — Setup pending, not available yet</option><option value="Bank">Bank transfer</option><option value="Cash">Cash</option><option value="JazzCash">JazzCash</option><option value="Easypaisa">Easypaisa</option><option value="Other">Other</option>
             </select>
           </label>
         </div>
@@ -3057,7 +3089,7 @@ function PaymentsTab(p: Props) {
             return (
               <li key={link.id} className="client-row">
                 <div className="client-main">
-                  <strong>{formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
+                  <strong>{(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {link.method} · {link.createdAt}{link.reference ? ` · Ref: ${link.reference}` : ''}</div>
                   <div className="pay-link-url"><a href={url} target="_blank" rel="noreferrer">{url}</a></div>
                 </div>
@@ -3065,10 +3097,10 @@ function PaymentsTab(p: Props) {
                   <a className="btn small" href={url} target="_blank" rel="noreferrer">Open</a>
                   <button className="btn small" onClick={async () => setLinkMsg((await copyText(url)) ? 'Payment link copied.' : 'Copy failed.')}>Copy Link</button>
                   {client && (client.contactPhone || client.phone) && (
-                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
                   )}
                   {client?.contactEmail && (
-                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${formatMoney(link.amountPkr, link.currency ?? sellerCurrency())}: ${url}`)}`}>Send by Email</a>
+                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}: ${url}`)}`}>Send by Email</a>
                   )}
                   {(link.status === 'claimed' || link.status === 'paid') && !alreadyVerified && (
                     <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={() => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>

@@ -1705,10 +1705,11 @@ export default function App() {
   // by JazzCash / Easypaisa / bank, taps "I Have Paid" → the link shows as
   // paid in the seller's Payments tab → seller verifies it. In real mode
   // Dashboard overrides these with Supabase-backed versions.
-  function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method'] }): PaymentLink {
+  function createPaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }): PaymentLink {
     const link: PaymentLink = {
       ...input,
       currency: 'USD',
+      provider: input.method === 'Safepay' ? 'safepay' : null,
       id: uid(),
       // Unguessable public token — the token IS the link's only protection,
       // like a test link. No secret is ever in the URL.
@@ -1743,7 +1744,7 @@ export default function App() {
     // hides Verify once a record with this linkId exists, so a link can
     // never be verified (and counted) twice.
     addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', linkId: link.id });
-    void fireWebhookEvent('payment_paid', { paymentLinkId: link.id, clientId: link.clientId, label: link.label, amountUsd: link.amountPkr, method: link.method });
+    void fireWebhookEvent('payment_paid', { paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: link.amountPkr, currency: link.currency ?? 'USD', method: link.method });
   }
 
   // Public pay page: the client tapped "I Have Paid". In demo mode this

@@ -76,11 +76,11 @@ check('owner CSV neutralises formula-injection cells', () => {
   assert.ok(owner.includes("`'${raw}`"), 'prefix with single quote');
 });
 
-check('owner fee validation is $1..$5,000 before save', () => {
-  assert.ok(owner.includes('n >= 1 && n <= 5000'));
-  assert.ok(owner.includes('between $1 and $5,000'));
+check('owner fee validation is PKR range before save', () => {
+  assert.ok(owner.includes('MIN_YEARLY_FEE_PKR') && owner.includes('MAX_YEARLY_FEE_PKR'));
+  assert.ok(owner.includes('whole PKR amount between'));
   assert.ok(owner.includes('Nothing was saved'));
-  assert.ok(owner.includes('min="1" max="5000"'));
+  assert.ok(owner.includes('min={MIN_YEARLY_FEE_PKR} max={MAX_YEARLY_FEE_PKR}'));
 });
 
 check('owner waLink uses waDigits, no hardcoded country code; sign-out exits', () => {
@@ -115,13 +115,13 @@ check('delta11 is idempotent and complete', () => {
   assert.ok(delta.includes('where link_id is not null'));
 });
 
-check('dollar-only copy and no reference founder name in owned files', () => {
+check('PKR seller fee copy and no reference founder name in owned files', () => {
   const founder = new RegExp(['af', 'aq'].join(''), 'i');
   for (const src of owned) {
     assert.ok(!founder.test(src), 'reference name must never appear');
-    assert.ok(!/Rs\.?\s?\d|PKR\s?\d|₨/.test(src), 'no rupee amounts in copy');
+    assert.ok(!/Rs 249\b/.test(src), 'never Rs 249');
   }
-  assert.ok(pricing.includes('$249') || owner.includes('$249'), 'dollar seed fee shown');
+  assert.ok(pricing.includes('formatPkr(fee)') && owner.includes('Yearly platform fee (PKR Rs)'), 'PKR seller fee shown');
 });
 
 console.log(`\n${passed} checks passed`);

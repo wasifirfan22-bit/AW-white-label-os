@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { answerQuestionAsync } from '../lib/chatbot';
 import { chunkSpeechText } from '../lib/text';
-import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, saneUsdFee } from '../lib/config';
+import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
 
 interface Props {
@@ -58,12 +58,12 @@ const NOTE_LABELS: Record<Mode, string> = {
 };
 
 function platformKnowledge(settings: PlatformSettings): string {
-  const fee = effectiveYearlyFee(settings).toLocaleString();
-  const regularFee = saneUsdFee(settings.yearlyFeePkr);
+  const fee = formatPkr(effectiveYearlyFee(settings));
+  const regularFee = sanePkrFee(settings.yearlyFeePkr);
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
     `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: take a yearly platform account and start right away. You receive a branded dashboard, a landing page and a client portal. Tap Get Started to buy, or message us on WhatsApp with any question.`,
-    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is $${fee}${settings.foundingFeePkr !== null ? ` (${settings.foundingLabel}, regular fee $${(regularFee ?? effectiveYearlyFee(settings)).toLocaleString()})` : ''}. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${effectivePhonePriceUsd(settings)}/month and a domain at $${effectiveDomainPriceUsd(settings)}/month are billed separately. Real phone calls and custom-domain routing are Setup pending until their providers are connected.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is ${fee} Pakistani rupees${sanePkrFee(settings.foundingFeePkr) !== null ? ` (${settings.foundingLabel}, regular fee ${formatPkr(regularFee ?? effectiveYearlyFee(settings))})` : ''}. It is paid by bank transfer to the IBAN shown at checkout; upload the payment screenshot and the account activates only after owner verification. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${effectivePhonePriceUsd(settings)}/month and a domain at $${effectiveDomainPriceUsd(settings)}/month are billed separately. Real phone calls and custom-domain routing are Setup pending until their providers are connected.`,
     `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
     `Q: Whose API keys are used LLM voice cost charges? A: Platform AI is included in the yearly fee. A seller can optionally connect their own Gemini API key in Settings — it is stored encrypted on the server, never in the browser, and then usage is billed to the seller's own provider account.`,

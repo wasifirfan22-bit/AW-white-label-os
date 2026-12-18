@@ -110,7 +110,7 @@ check('owner: full settings load, changed fields, affiliate + landing editor, pr
   assert.ok(owner.includes('landingHeadline'));
   assert.ok(owner.includes('promoExpiryInput') && owner.includes('promoMaxUsesInput'));
   assert.ok(owner.includes('window.confirm'));
-  assert.ok(realData.includes('amountUsd'));
+  assert.ok(realData.includes('amount: req.amountPkr')); // PKR seller fee amount
   assert.ok(owner.includes('saveSettingsDraft') && owner.includes('clearSettingsDraft'));
 });
 

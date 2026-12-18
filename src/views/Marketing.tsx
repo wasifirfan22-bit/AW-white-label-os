@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatUsd } from '../lib/config';
+import { SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, formatUsd } from '../lib/config';
 import {
   LEGAL_PAGES, MARKETING_PAGES, applyPageSeo, buildFaq, incomeCalculator,
   resolveMarketingSlug, seoForSlug,
@@ -76,7 +76,7 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
   const result = useMemo(() => incomeCalculator({
     clients,
     pricePerClient: price,
-    yearlyFeeUsd: fee,
+    yearlyFeePkr: fee,
     numberPerClientUsd: effectivePhonePriceUsd(settings),
     usagePerClientUsd: usage,
     domainUsd: withDomain ? effectiveDomainPriceUsd(settings) : 0,
@@ -88,9 +88,11 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
         <span className="eyebrow-pill">Income calculator</span>
         <h1 className="pricing-headline">What could your client book earn?</h1>
         <p className="pricing-para">
-          Example maths only. Costs included: ${fee.toLocaleString('en-US')}/year platform fee,
+          Example maths only, in US dollars for your client pricing. USD costs included:
           ${effectivePhonePriceUsd(settings)}/month number per client, usage, and the optional
-          ${effectiveDomainPriceUsd(settings)}/month domain.
+          ${effectiveDomainPriceUsd(settings)}/month domain. The AW platform fee is
+          {formatPkr(fee)}/year in Pakistani rupees and is shown separately below —
+          it is not mixed into these USD totals.
         </p>
       </section>
       <section className="pricing-card calculator-card" aria-label="Income calculator">
@@ -114,12 +116,12 @@ function CalculatorBody({ settings }: { settings: PlatformSettings }) {
         </div>
         <dl className="calculator-results">
           <div><dt>Monthly revenue</dt><dd>{formatUsd(Math.round(result.monthlyRevenue))}</dd></div>
-          <div><dt>Monthly costs (incl. platform fee)</dt><dd>{formatUsd(Math.round(result.monthlyCosts))}</dd></div>
-          <div><dt>Monthly profit</dt><dd>{formatUsd(Math.round(result.monthlyProfit))}</dd></div>
-          <div><dt>Yearly profit</dt><dd>{formatUsd(Math.round(result.yearlyProfit))}</dd></div>
+          <div><dt>Monthly USD costs (excl. PKR platform fee)</dt><dd>{formatUsd(Math.round(result.monthlyCosts))}</dd></div>
+          <div><dt>Monthly profit before PKR platform fee</dt><dd>{formatUsd(Math.round(result.monthlyProfit))}</dd></div>
+          <div><dt>Yearly profit before PKR platform fee</dt><dd>{formatUsd(Math.round(result.yearlyProfit))}</dd></div>
           <div><dt>Break-even</dt><dd>{result.breakEvenClients === null ? '—' : `${result.breakEvenClients} client${result.breakEvenClients === 1 ? '' : 's'}`}</dd></div>
         </dl>
-        <p className="muted small">Illustrative only — not a guarantee of income.</p>
+        <p className="muted small">Platform fee: {formatPkr(fee)}/year (PKR, paid by bank transfer). Illustrative only — not a guarantee of income.</p>
       </section>
     </>
   );

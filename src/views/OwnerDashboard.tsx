@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AppState, PaymentRequest, PlatformSettings, PromoCode } from '../lib/types';
-import { PLATFORM_NAME, effectiveYearlyFee } from '../lib/config';
+import { MAX_YEARLY_FEE_PKR, MIN_YEARLY_FEE_PKR, PLATFORM_NAME, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
 import type { PlatformLeadRow } from '../lib/supabase';
 import {
   addPromoCode,
@@ -29,6 +29,8 @@ import {
   type OversightSeller,
 } from '../lib/realData';
 import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } from '../lib/audit';
+import { OwnerWithdrawQueue } from '../components/SellerEarningsWallet';
+import { MAX_USD_PKR_RATE, MIN_USD_PKR_RATE, saneUsdPkrRate } from '../lib/sellerWallet';
 import { OwnerPhoneRatesEditor } from '../components/PhoneBilling';
 import { clearSettingsDraft, loadSettingsDraft, saveSettingsDraft } from '../lib/drafts';
 import { addYear, expiryLabel, expiryStatus, isSubscriptionLive, sellerDisplayStatus, subscriptionStatusLabel } from '../lib/expiry';
@@ -58,7 +60,7 @@ interface Props {
 }
 
 const METHOD_LABELS: Record<PaymentRequest['method'], string> = {
-  bank: 'Bank transfer',
+  bank: 'Bank transfer (PKR)',
   jazzcash: 'JazzCash',
   easypaisa: 'Easypaisa',
 };
@@ -110,13 +112,14 @@ export default function OwnerDashboard({
   onBack,
   onSignOut,
 }: Props) {
-  const [fee, setFee] = useState(String(state.settings.yearlyFeePkr));
+  const [fee, setFee] = useState(String(sanePkrFee(state.settings.yearlyFeePkr) ?? effectiveYearlyFee(state.settings)));
   const [foundingFee, setFoundingFee] = useState(
-    state.settings.foundingFeePkr === null ? '' : String(state.settings.foundingFeePkr),
+    sanePkrFee(state.settings.foundingFeePkr) === null ? '' : String(state.settings.foundingFeePkr),
   );
   const [foundingLabel, setFoundingLabel] = useState(state.settings.foundingLabel);
   const [phonePrice, setPhonePrice] = useState(String(state.settings.phonePriceUsd));
   const [domainPrice, setDomainPrice] = useState(String(state.settings.domainPriceUsd));
+  const [usdPkrRate, setUsdPkrRate] = useState(state.settings.usdPkrRate === null ? '' : String(state.settings.usdPkrRate));
   const [bankName, setBankName] = useState(state.settings.bankName ?? '');
   const [accountTitle, setAccountTitle] = useState(state.settings.accountTitle ?? '');
   const [iban, setIban] = useState(state.settings.iban ?? '');
@@ -163,7 +166,7 @@ export default function OwnerDashboard({
   const [promoMsg, setPromoMsg] = useState('');
   const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
   const [requestMsg, setRequestMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'requests' | 'sellers' | 'leads' | 'promos' | 'announcements' | 'settings' | 'audit'>('requests');
+  const [activeTab, setActiveTab] = useState<'requests' | 'withdrawals' | 'sellers' | 'leads' | 'promos' | 'announcements' | 'settings' | 'audit'>('requests');
 
   // Wave 7 (Owner A-Z item 9): one announcement to all sellers, shown as
   // a banner in every seller dashboard. In-app only — no email/WhatsApp
@@ -258,11 +261,12 @@ export default function OwnerDashboard({
       loadOwnerAuditLog(),
     ]);
     if (settings) {
-      setFee(String(settings.yearlyFeePkr));
-      setFoundingFee(settings.foundingFeePkr === null ? '' : String(settings.foundingFeePkr));
+      setFee(String(sanePkrFee(settings.yearlyFeePkr) ?? effectiveYearlyFee(settings)));
+      setFoundingFee(sanePkrFee(settings.foundingFeePkr) === null ? '' : String(settings.foundingFeePkr));
       setFoundingLabel(settings.foundingLabel);
       setPhonePrice(String(settings.phonePriceUsd));
       setDomainPrice(String(settings.domainPriceUsd));
+      setUsdPkrRate(settings.usdPkrRate === null ? '' : String(settings.usdPkrRate));
       setBankName(settings.bankName ?? '');
       setAccountTitle(settings.accountTitle ?? '');
       setIban(settings.iban ?? '');
@@ -283,6 +287,7 @@ export default function OwnerDashboard({
         if (typeof draft.foundingLabel === 'string') setFoundingLabel(draft.foundingLabel);
         if (typeof draft.phonePrice === 'string') setPhonePrice(draft.phonePrice);
         if (typeof draft.domainPrice === 'string') setDomainPrice(draft.domainPrice);
+        if (typeof draft.usdPkrRate === 'string') setUsdPkrRate(draft.usdPkrRate);
         if (typeof draft.bankName === 'string') setBankName(draft.bankName);
         if (typeof draft.accountTitle === 'string') setAccountTitle(draft.accountTitle);
         if (typeof draft.iban === 'string') setIban(draft.iban);
@@ -316,20 +321,26 @@ export default function OwnerDashboard({
   useEffect(() => {
     if (loading) return;
     const t = window.setTimeout(() => saveSettingsDraft('owner', {
-      fee, foundingFee, foundingLabel, phonePrice, domainPrice, bankName,
+      fee, foundingFee, foundingLabel, phonePrice, domainPrice, usdPkrRate, bankName,
       accountTitle, iban, jazzcashNum, easypaisaNum, supportEmail,
       affiliatePercent, landingHeadline, landingFeatures, landingFaq,
     }), 400);
     return () => window.clearTimeout(t);
-  }, [loading, fee, foundingFee, foundingLabel, phonePrice, domainPrice, bankName, accountTitle, iban, jazzcashNum, easypaisaNum, supportEmail, affiliatePercent, landingHeadline, landingFeatures, landingFaq]);
+  }, [loading, fee, foundingFee, foundingLabel, phonePrice, domainPrice, usdPkrRate, bankName, accountTitle, iban, jazzcashNum, easypaisaNum, supportEmail, affiliatePercent, landingHeadline, landingFeatures, landingFaq]);
 
   async function save() {
     const feeNum = Number(fee);
     const foundingNum = foundingFee.trim() === '' ? null : Number(foundingFee);
-    const feeInRange = (n: number) => Number.isFinite(n) && n >= 1 && n <= 5000;
+    const feeInRange = (n: number) => Number.isInteger(n) && n >= MIN_YEARLY_FEE_PKR && n <= MAX_YEARLY_FEE_PKR;
     if (!feeInRange(feeNum) || (foundingNum !== null && !feeInRange(foundingNum))) {
       setMsg('');
-      setError('Yearly fee must be between $1 and $5,000 (founding fee too, when set). Nothing was saved — fix the fee and save again.');
+      setError(`Yearly fee must be a whole PKR amount between ${formatPkr(MIN_YEARLY_FEE_PKR)} and ${formatPkr(MAX_YEARLY_FEE_PKR)} (founding fee too, when set). Old USD-sized values are not accepted as rupees. Nothing was saved — fix the fee and save again.`);
+      return;
+    }
+    const rateNum = usdPkrRate.trim() === '' ? null : Number(usdPkrRate);
+    if (rateNum !== null && saneUsdPkrRate(rateNum) === null) {
+      setMsg('');
+      setError(`USD/PKR rate must be between Rs ${MIN_USD_PKR_RATE} and Rs ${MAX_USD_PKR_RATE} per $1, or blank to keep Safepay USD links Setup pending. Nothing was saved.`);
       return;
     }
     const settings: PlatformSettings = {
@@ -338,6 +349,7 @@ export default function OwnerDashboard({
       foundingLabel: foundingLabel.trim() || 'Founding seller offer',
       phonePriceUsd: Math.max(0, Number(phonePrice) || 0),
       domainPriceUsd: Math.max(0, Number(domainPrice) || 0),
+      usdPkrRate: rateNum,
       bankName: blankToNull(bankName),
       accountTitle: blankToNull(accountTitle),
       iban: blankToNull(iban),
@@ -369,11 +381,19 @@ export default function OwnerDashboard({
     }
     // Batch 9: a fee change leaves an audit record (who + when + new fee).
     if (settings.yearlyFeePkr !== state.settings.yearlyFeePkr) {
-      const detail = `yearly fee $${state.settings.yearlyFeePkr.toLocaleString()} -> $${settings.yearlyFeePkr.toLocaleString()}`;
+      const detail = `yearly fee ${formatPkr(state.settings.yearlyFeePkr)} -> ${formatPkr(settings.yearlyFeePkr)}`;
       if (realMode) {
         void logOwnerAction('fee_change', 'settings', '1', detail);
       } else {
         appendAudit(demoAuditEntry('fee_change', 'settings', '1', detail));
+      }
+    }
+    if (settings.usdPkrRate !== state.settings.usdPkrRate) {
+      const detail = `USD/PKR rate ${state.settings.usdPkrRate ?? 'not set'} -> ${settings.usdPkrRate ?? 'not set'} (Safepay USD links)`;
+      if (realMode) {
+        void logOwnerAction('settings_change', 'settings', '1', detail);
+      } else {
+        appendAudit(demoAuditEntry('settings_change', 'settings', '1', detail));
       }
     }
     setMsg('Settings saved. The pricing and checkout pages now show these values — open them to verify.');
@@ -412,7 +432,7 @@ export default function OwnerDashboard({
     setError('');
     setSellerMsg('');
     const amount = effectiveYearlyFee(state.settings);
-    if (!window.confirm(`Renew ${s.name} (${s.email}) for 1 year? Amount recorded: $${amount}. Only confirm if payment is received.`)) return;
+    if (!window.confirm(`Renew ${s.name} (${s.email}) for 1 year? Amount recorded: ${formatPkr(amount)}. Only confirm if payment is received.`)) return;
     if (realMode) {
       setBusy(true);
       const { expiresAt, error: renewError } = await renewSellerPayment(s.id, amount);
@@ -427,7 +447,7 @@ export default function OwnerDashboard({
     }
     onRenewSeller(s.id);
     const next = addYear(s.expiresAt && new Date(s.expiresAt) > new Date() ? new Date(s.expiresAt) : new Date()).toISOString().slice(0, 10);
-    appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, amount $${amount}, expires ${next}`));
+    appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, amount ${formatPkr(amount)}, expires ${next}`));
     setSellerMsg(`Renewed (demo) — ${s.name}'s access now runs to ${next}.`);
   }
 
@@ -439,7 +459,7 @@ export default function OwnerDashboard({
       return;
     }
     const amount = effectiveYearlyFee(state.settings);
-    if (!window.confirm(`Add seller ${newSellerName.trim()} (${newSellerEmail.trim().toLowerCase()}) with 1 year access? Amount recorded: $${amount}. Only confirm if payment is received.`)) return;
+    if (!window.confirm(`Add seller ${newSellerName.trim()} (${newSellerEmail.trim().toLowerCase()}) with 1 year access? Amount recorded: ${formatPkr(amount)}. Only confirm if payment is received.`)) return;
     setBusy(true);
     const { error: addError } = await addSeller(newSellerName, newSellerEmail, amount);
     setBusy(false);
@@ -612,7 +632,7 @@ export default function OwnerDashboard({
       return;
     }
     onVerifyPaymentRequest(r.id);
-    appendAudit(demoAuditEntry('verify_payment', 'payment_request', r.id, `${r.name} (${r.email}), $${r.amountPkr.toLocaleString()} — access 1 year`));
+    appendAudit(demoAuditEntry('verify_payment', 'payment_request', r.id, `${r.name} (${r.email}), ${formatPkr(r.amountPkr)} — access 1 year`));
     setRequestMsg(`Verified (demo). Seller ${r.email} is now active — now tap Send WhatsApp on their request to notify them.`);
   }
 
@@ -657,7 +677,7 @@ export default function OwnerDashboard({
   // an approved template — Phase 2.
   async function notifyWhatsApp(r: PaymentRequest) {
     const text = r.status === 'verified'
-      ? `Assalam-o-Alaikum ${r.name}, your AW White Label Hub seller account is verified. Sign in with ${r.email} to open your dashboard: ${window.location.origin}. Welcome to AW Tech Solutions.`
+      ? `Assalam-o-Alaikum ${r.name}, your AW White Label Hub seller account is verified for ${formatPkr(r.amountPkr)}. Your account is now active. Sign in with ${r.email} to open your dashboard: ${window.location.origin}. Welcome to AW Tech Solutions.`
       : `Assalam-o-Alaikum ${r.name}, we could not verify your payment for AW White Label Hub. Please check your receipt and contact us on WhatsApp so we can help. — AW Tech Solutions`;
     window.open(waLink(r.phone, text), '_blank', 'noopener,noreferrer');
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -755,7 +775,7 @@ export default function OwnerDashboard({
           const st = expiryStatus(s.expiresAt ?? null);
           return st === 'expiring-soon' || st === 'expired';
         }).length,
-        revenueCollectedPkr: state.paymentRequests.filter((r) => r.status === 'verified').reduce((sum, r) => sum + (r.amountPkr || 0), 0),
+        revenueCollectedPkr: state.paymentRequests.filter((r) => r.status === 'verified' && (r.amountPkr === 0 || r.amountPkr > 5000)).reduce((sum, r) => sum + (r.amountPkr || 0), 0),
       },
     };
   }
@@ -800,6 +820,7 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'requests'} className={activeTab === 'requests' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('requests')}>
           Payment Requests{pendingCount > 0 && <span className="owner-tab-badge">{pendingCount}</span>}
         </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'withdrawals'} className={activeTab === 'withdrawals' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('withdrawals')}>Withdrawals</button>
         <button type="button" role="tab" aria-selected={activeTab === 'sellers'} className={activeTab === 'sellers' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('sellers')}>Sellers</button>
         <button type="button" role="tab" aria-selected={activeTab === 'leads'} className={activeTab === 'leads' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('leads')}>Platform Leads</button>
         <button type="button" role="tab" aria-selected={activeTab === 'promos'} className={activeTab === 'promos' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('promos')}>Promo Codes</button>
@@ -807,6 +828,8 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'settings'} className={activeTab === 'settings' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('settings')}>Settings</button>
         <button type="button" role="tab" aria-selected={activeTab === 'audit'} className={activeTab === 'audit' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('audit')}>Audit Log</button>
       </nav>
+
+      {activeTab === 'withdrawals' && <OwnerWithdrawQueue />}
 
       {activeTab === 'announcements' && (
       <div className="card wide">
@@ -870,13 +893,13 @@ export default function OwnerDashboard({
       {activeTab === 'settings' && (
       <div className="card wide">
         <h2>Platform Settings</h2>
-        <p className="muted">Set the yearly fee sellers pay, in US dollars (seed $249/year — change it here any time). The landing, pricing and checkout pages always show the values set here.</p>
+        <p className="muted">Set the yearly fee sellers pay, in Pakistani rupees (fallback Rs 69,900/year until you save a PKR fee here). Sellers pay by bank transfer to your IBAN and upload the payment screenshot; accounts activate only after you verify. The landing, pricing and checkout pages always show the values set here.</p>
         <div className="form-grid">
-          <label>Yearly platform fee (USD $)
-            <input type="number" min="1" max="5000" value={fee} onChange={(e) => setFee(e.target.value)} />
+          <label>Yearly platform fee (PKR Rs)
+            <input type="number" min={MIN_YEARLY_FEE_PKR} max={MAX_YEARLY_FEE_PKR} step="1" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
-          <label>Founding / discount fee (USD $, leave blank for no discount)
-            <input type="number" min="1" max="5000" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 199" />
+          <label>Founding / discount fee (PKR Rs, leave blank for no discount)
+            <input type="number" min={MIN_YEARLY_FEE_PKR} max={MAX_YEARLY_FEE_PKR} step="1" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 49900" />
           </label>
           <label>Founding offer label
             <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} />
@@ -890,7 +913,11 @@ export default function OwnerDashboard({
           <label>Affiliate commission (% of verified fee, 0 = none)
             <input type="number" min="0" max="100" step="1" value={affiliatePercent} onChange={(e) => setAffiliatePercent(e.target.value)} />
           </label>
+          <label>USD/PKR rate for Safepay links (Rs per $1, blank = Setup pending)
+            <input type="number" min={MIN_USD_PKR_RATE} max={MAX_USD_PKR_RATE} step="0.01" value={usdPkrRate} onChange={(e) => setUsdPkrRate(e.target.value)} placeholder="e.g. 280" />
+          </label>
         </div>
+        <p className="muted small">Seller Safepay links are priced in USD for US/UK clients; Safepay charges the PKR equivalent at this rate, locked on each link when created. Changing the rate affects new links only — existing links and wallet credits keep their snapshot. Leave blank and Safepay USD link creation stays Setup pending. No live FX is fetched.</p>
         <p className="muted small">When a referred seller payment is verified, the referrer&apos;s commission is recorded as paid at this rate. Changing the rate affects future verifications only.</p>
 
         <h3>Landing page copy</h3>
@@ -908,7 +935,7 @@ export default function OwnerDashboard({
         </label>
 
         <h3>Checkout payment details</h3>
-        <p className="muted">Shown to sellers on checkout Step 2, bank transfer (USD) first. Card (Stripe) and PayPal are Setup pending and shown disabled until connected. JazzCash/Easypaisa stay available last for Pakistan-based sellers. A method with empty details is hidden on checkout.</p>
+        <p className="muted">Shown to sellers on checkout Step 2, bank transfer (PKR) first with copy buttons for bank name, account title and IBAN. The seller transfers the PKR fee, uploads the payment screenshot below, and the account activates only after you verify it here. JazzCash/Easypaisa can stay as extra PKR options. A method with empty details is hidden on checkout — enter your real IBAN/account title before selling.</p>
         <div className="form-grid">
           <label>Bank name
             <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" />
@@ -932,8 +959,8 @@ export default function OwnerDashboard({
         <p className="muted small">Support email is shown in the pricing footer and on checkout only when set. It never defaults to your login email.</p>
 
         <p className="muted">
-          Currently live: <strong>${effectiveFee.toLocaleString()}/year</strong>
-          {state.settings.foundingFeePkr !== null && <> ({state.settings.foundingLabel}, standard fee ${state.settings.yearlyFeePkr.toLocaleString()})</>}
+          Currently live: <strong>{formatPkr(effectiveFee)}/year</strong>
+          {sanePkrFee(state.settings.foundingFeePkr) !== null && <> ({state.settings.foundingLabel}, standard fee {formatPkr(sanePkrFee(state.settings.yearlyFeePkr) ?? effectiveFee)})</>}
           {' '}· Phone ${state.settings.phonePriceUsd}/month · Domain ${state.settings.domainPriceUsd}/month
           {' '}· Checkout methods: {methodsSet.length ? methodsSet.join(', ') : 'none set yet'}
         </p>
@@ -1097,7 +1124,7 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Sellers</h2>
         <p className="owner-summary-line">
-          {oversightData.totals.sellers} sellers · {derivedActiveSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon / expired · ${oversightData.totals.revenueCollectedPkr.toLocaleString()} collected
+          {oversightData.totals.sellers} sellers · {derivedActiveSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon / expired · {formatPkr(oversightData.totals.revenueCollectedPkr)} collected (PKR seller fees)
         </p>
         <div className="cta-row">
           <button type="button" className="btn small" onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', sellerDisplayStatus(s.status, s.expiresAt ?? null), s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
@@ -1137,7 +1164,7 @@ export default function OwnerDashboard({
               const latest = subs[0];
               return (
                 <p>
-                  Status: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                  Status: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · {latest.amountPkr === 0 || latest.amountPkr > 5000 ? formatPkr(latest.amountPkr) : 'legacy amount — check record'} · Period ends {latest.periodEnd}
                 </p>
               );
             })()}
@@ -1215,7 +1242,7 @@ export default function OwnerDashboard({
               const latest = platformSubs[0];
               return (
                 <p className="muted">
-                  Platform subscription: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · ${latest.amountPkr.toLocaleString()} · Period ends {latest.periodEnd}
+                  Platform subscription: <strong>{subscriptionStatusLabel(latest.status, latest.periodEnd)}</strong> · {latest.amountPkr === 0 || latest.amountPkr > 5000 ? formatPkr(latest.amountPkr) : 'legacy amount — check record'} · Period ends {latest.periodEnd}
                 </p>
               );
             })()}
@@ -1368,7 +1395,7 @@ export default function OwnerDashboard({
         <h2>Payment Requests ({pendingCount} pending)</h2>
         <p className="muted">Checkout payments waiting for verification. Verify creates the seller account; the seller then signs up or signs in with the same email to claim it.</p>
         <div className="cta-row">
-          <button type="button" className="btn small" onClick={() => downloadCsv('aw-payment-requests.csv', [['Name', 'Email', 'Phone', 'Amount USD', 'Method', 'Status', 'Promo', 'At'], ...requests.map((r) => [r.name, r.email, r.phone, r.amountPkr, METHOD_LABELS[r.method], r.status, r.promoCode ?? '', r.at])])}>Export payment requests CSV</button>
+          <button type="button" className="btn small" onClick={() => downloadCsv('aw-payment-requests.csv', [['Name', 'Email', 'Phone', 'Amount PKR', 'Method', 'Status', 'Promo', 'At'], ...requests.map((r) => [r.name, r.email, r.phone, r.amountPkr, METHOD_LABELS[r.method], r.status, r.promoCode ?? '', r.at])])}>Export payment requests CSV</button>
         </div>
         {requestMsg && <p className="ok">{requestMsg}</p>}
         {realMode && loading ? (
@@ -1386,7 +1413,7 @@ export default function OwnerDashboard({
                     {r.email} · {r.phone} · {r.at}
                   </div>
                   <div className="small">
-                    ${r.amountPkr.toLocaleString()} · {METHOD_LABELS[r.method]}
+                    {r.amountPkr === 0 || r.amountPkr > 5000 ? formatPkr(r.amountPkr) : 'Legacy USD-era amount — do not verify as PKR; ask seller to re-submit at the PKR fee'} · {METHOD_LABELS[r.method]}
                     {r.promoCode ? ` · Promo ${r.promoCode}${r.discountPercent !== null ? ` (−${r.discountPercent}%)` : ''}` : ''}
                     {r.referrerSellerId ? ` · Referred by seller ${r.referrerSellerId.slice(0, 8)}…` : ''}
                   </div>

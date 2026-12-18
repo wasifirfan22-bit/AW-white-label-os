@@ -434,11 +434,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
             ? `token=eq.${encodeURIComponent(linkToken)}`
             : `id=eq.${encodeURIComponent(linkId)}`;
           // Amount is verified against the DB row, never metadata alone.
-          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,seller_id,client_id,label,amount_pkr,status,expires_at&limit=1`);
-          const rowRows = rowRes.data as Array<{ id?: string; seller_id?: string; client_id?: string; label?: string; amount_pkr?: number; status?: string; expires_at?: string | null }> | null;
+          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,seller_id,client_id,label,amount_pkr,status,expires_at,currency,provider&limit=1`);
+          const rowRows = rowRes.data as Array<{ id?: string; seller_id?: string; client_id?: string; label?: string; amount_pkr?: number; status?: string; expires_at?: string | null; currency?: string; provider?: string | null }> | null;
           const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
           const linkExpired = Boolean(row?.expires_at && new Date(row.expires_at).getTime() <= Date.now());
-          if (!row?.id || row.status !== 'active' || linkExpired) {
+          if (!row?.id || row.status !== 'active' || linkExpired || row.provider === 'safepay' || row.currency === 'PKR') {
             handled = 'payment_link_not_active';
           } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
             console.warn('[stripe-webhook] payment link amount mismatch — nothing marked paid');
@@ -473,37 +473,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
             }
           }
         } else if (requestId && UUID_RE.test(requestId)) {
-          const rowRes = await dbFetch(db, `payment_requests?id=eq.${encodeURIComponent(requestId)}&select=id,amount_pkr,status&limit=1`);
-          const rowRows = rowRes.data as Array<{ id?: string; amount_pkr?: number; status?: string }> | null;
-          const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
-          if (!row?.id || (row.status !== 'pending' && row.status !== 'verified')) {
-            handled = 'payment_request_not_pending';
-          } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
-            console.warn('[stripe-webhook] payment request amount mismatch — nothing marked paid');
-            handled = 'ignored_amount_mismatch';
-          } else {
-            // Activate in one transaction (DELTA #21 RPC): claim +
-            // create/extend seller + subscription + audit.
-            const activation = await dbFetch(db, 'rpc/activate_seller_from_payment_request', {
-              method: 'POST',
-              body: {
-                p_payment_request_id: row.id,
-                p_reference: reference,
-                p_session_id: session.id ?? null,
-              },
-            });
-            const result = activation.data as { status?: string } | null;
-            if (!activation.ok || !result?.status) {
-              console.warn('[stripe-webhook] seller activation failed with status', activation.status);
-              handled = 'activation_failed';
-            } else if (result.status === 'activated') {
-              handled = 'payment_request_verified_seller_activated';
-            } else if (result.status === 'already_verified') {
-              handled = 'payment_request_already_verified';
-            } else {
-              handled = `payment_request_${result.status}`;
-            }
-          }
+          // Seller subscription is PKR bank transfer + screenshot +
+          // owner verification only (2026-12-18). A Stripe session must
+          // never activate a seller or treat the PKR amount as USD.
+          console.warn('[stripe-webhook] payment_request via Stripe ignored — PKR bank transfer only');
+          handled = 'ignored_payment_request_pkr_bank_only';
         } else {
           handled = 'ignored_no_metadata_target';
         }

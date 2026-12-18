@@ -5,20 +5,29 @@ export const PLATFORM_TAGLINE = 'Build • Automate • Grow';
 export const REPO_NAME_SUGGESTION = 'aw-white-label-hub';
 export const SUPPORT_WHATSAPP = '923368261319';
 
-// Seller fee model: ONE yearly fee in USD, edited by the owner in the
-// owner dashboard and read by landing/pricing/checkout. The seed below is
-// only a starting value — Wasif changes the real fee from the owner
-// dashboard EDIT option. Guard: a stored fee outside the sane USD range
-// (e.g. an old PKR value like 69900 or 10000 left in the settings row)
-// falls back to the seed, so checkout/landing never show PKR amounts.
-export const SEED_YEARLY_FEE_USD = 249;
-export const MAX_YEARLY_FEE_USD = 5000;
-export function saneUsdFee(v: number | null | undefined): number | null {
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_YEARLY_FEE_USD ? v : null;
+// Seller fee model (Wasif, 2026-12-18): AW's OWN yearly seller
+// subscription is priced and paid in Pakistani rupees by normal bank
+// transfer to AW's IBAN; the seller uploads the payment screenshot and
+// the owner verifies before the account is activated. This is scoped to
+// the seller subscription only — seller-client billing/payment links and
+// phone/domain extras keep their existing USD pricing below.
+// Migration guard: settings rows from the USD era may still hold 249 (or
+// another USD-sized value <= 5,000). That must NEVER render as Rs 249, so
+// only a sane PKR-sized stored value is honoured; otherwise the original
+// PKR seed (Rs 69,900) is shown until the owner saves a PKR fee.
+export const SEED_YEARLY_FEE_PKR = 69900;
+export const MIN_YEARLY_FEE_PKR = 5001;
+export const MAX_YEARLY_FEE_PKR = 10000000;
+export function sanePkrFee(v: number | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v)
+    && v >= MIN_YEARLY_FEE_PKR && v <= MAX_YEARLY_FEE_PKR ? v : null;
 }
 export function effectiveYearlyFee(s: { yearlyFeePkr: number; foundingFeePkr: number | null }): number {
-  // Field names keep their DB column names (yearly_fee_pkr); values are USD.
-  return saneUsdFee(s.foundingFeePkr) ?? saneUsdFee(s.yearlyFeePkr) ?? SEED_YEARLY_FEE_USD;
+  return sanePkrFee(s.foundingFeePkr) ?? sanePkrFee(s.yearlyFeePkr) ?? SEED_YEARLY_FEE_PKR;
+}
+export function formatPkr(amount: number): string {
+  const n = Number.isFinite(amount) ? amount : 0;
+  return `Rs ${n.toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
 }
 
 // Optional monthly extras (phone number rent, custom domain). Owner
@@ -38,11 +47,13 @@ export function effectiveDomainPriceUsd(s: { domainPriceUsd: number }): number {
   return saneMonthlyUsd(s.domainPriceUsd, SEED_DOMAIN_PRICE_USD);
 }
 
-// USD only (Wasif, 2026-12-12 — supersedes the 2026-12-11 worldwide
-// currencies decision). Every amount in the platform — seller fee,
-// client billing, payment links, pay page, wallet/billing — is entered
-// and shown in US dollars. Old non-USD test rows are never deleted;
-// they simply display with the $ symbol (no FX conversion anywhere).
+// Seller-client billing currency: USD (Wasif, 2026-12-12; Safepay wallet
+// correction 2026-12-18). Client billing, manual payment links, pay page,
+// phone wallet and the seller earnings wallet are entered/shown in US
+// dollars. AW's own seller subscription is the one PKR exception above.
+// Safepay links are USD-priced and PKR-charged at the owner-set USD/PKR
+// rate snapshot (sellerWallet.ts) — the only FX conversion, owner
+// controlled, never a live FX feed.
 export interface Currency { code: string; symbol: string; label: string }
 export const CURRENCIES: Currency[] = [
   { code: 'USD', symbol: '$', label: 'US Dollar' },

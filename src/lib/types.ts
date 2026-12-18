@@ -221,7 +221,8 @@ export interface PaymentRecord {
   clientId: string; // '' = platform-level / other
   label: string;
   amount: number;
-  method: 'Card' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
+  method: 'Card' | 'Safepay' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
+  provider?: 'safepay' | null;
   status: 'Paid' | 'Pending';
   at: string;
   /** Batch 9: payment-link id this record verifies (double-verify guard). */
@@ -291,17 +292,26 @@ export interface Brand {
 // A direct payment link a seller creates for one client (seller dashboard →
 // client pays → seller verifies). The link itself carries no money: the
 // client pays by JazzCash / Easypaisa / bank using the seller's details on
-// the pay page, then confirms with a reference. A card gateway (Stripe for
-// UK/US clients) plugs in here in Phase 2.
+// the pay page, then confirms with a reference. Safepay links are priced
+// in USD for US/UK clients; Safepay charges/settles PKR at the owner
+// USD/PKR rate snapshot below, into the seller earnings wallet
+// (Setup pending until the rate + Safepay are configured).
 export interface PaymentLink {
   id: string;
   token: string; // public, unguessable part of the pay URL (#/pay/<token>)
   sellerId: string; // '' in demo mode
   clientId: string;
   label: string;
-  amountPkr: number; // amount in `currency` (DB column name kept)
-  currency?: string;
-  method: 'Card' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
+  amountPkr: number; // manual links: USD amount; Safepay: PKR charge (whole Rs, legacy column)
+  currency?: string; // priced currency: USD (Safepay links are USD-priced, PKR-charged)
+  method: 'Card' | 'Safepay' | 'PayPal' | 'Bank' | 'Cash' | 'JazzCash' | 'Easypaisa' | 'Other';
+  provider?: 'safepay' | null;
+  /** Safepay snapshot: USD price in cents. */
+  amountUsdMinor?: number | null;
+  /** Safepay snapshot: owner USD/PKR rate at link creation. */
+  fxRatePkrPerUsd?: number | null;
+  /** Safepay snapshot: exact PKR charge in paisa. */
+  amountPkrMinor?: number | null;
   // 'claimed' = payer tapped "I Have Paid" (unverified); 'paid' =
   // seller-verified or Stripe-confirmed. Never conflate the two.
   status: 'active' | 'claimed' | 'paid' | 'cancelled' | 'refunded' | 'disputed';
@@ -338,6 +348,10 @@ export interface PlatformSettings {
   foundingLabel: string;
   phonePriceUsd: number;
   domainPriceUsd: number;
+  /** Owner-controlled USD/PKR rate for Safepay USD-priced links.
+   *  null = not set: Safepay link creation/checkout is Setup pending.
+   *  No live FX is ever fetched. */
+  usdPkrRate: number | null;
   // Checkout payment details (DELTA #3) + support email (DELTA #3b).
   // null = not set; checkout hides methods with empty details, and the
   // support email is shown only when set (never defaults to the owner login).

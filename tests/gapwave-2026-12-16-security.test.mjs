@@ -162,13 +162,13 @@ check('gemini-proxy fail-closed non-seller + lower caps', () => {
   assert.ok(src.includes('not a\n//     distributed/durable limit') || src.includes('distributed/durable'));
 });
 
-check('stripe webhook livemode + activation + refund/dispute mark', () => {
+check('stripe webhook livemode + PKR-bank-only seller fee + refund/dispute mark', () => {
   const src = read('supabase/functions/stripe-webhook/index.ts');
   for (const needle of [
     'expectedLivemode', 'livemode_mismatch', 'STRIPE_LIVEMODE',
-    'rpc/activate_seller_from_payment_request', 'activation_failed',
+    'ignored_payment_request_pkr_bank_only',
     'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed',
-    'markRefundOrDispute', 'payment_request_verified_seller_activated',
+    'markRefundOrDispute',
   ]) assert.ok(src.includes(needle), needle);
 });
 

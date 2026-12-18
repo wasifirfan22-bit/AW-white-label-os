@@ -250,7 +250,7 @@ type SettingsJson = Partial<PlatformSettingsRow> & {
 
 function mapSettingsRow(row: SettingsJson): PlatformSettings {
   return {
-    yearlyFeePkr: Number(row.yearly_fee_pkr) || 249,
+    yearlyFeePkr: Number(row.yearly_fee_pkr) || 69900,
     foundingFeePkr:
       row.founding_fee_pkr === null || row.founding_fee_pkr === undefined
         ? null
@@ -258,6 +258,8 @@ function mapSettingsRow(row: SettingsJson): PlatformSettings {
     foundingLabel: row.founding_label || 'Founding seller offer',
     phonePriceUsd: Number(row.phone_price_usd) || 0,
     domainPriceUsd: Number(row.domain_price_usd) || 0,
+    usdPkrRate: row.usd_pkr_rate === null || row.usd_pkr_rate === undefined || !Number.isFinite(Number(row.usd_pkr_rate))
+      ? null : Number(row.usd_pkr_rate),
     bankName: row.bank_name ?? null,
     accountTitle: row.account_title ?? null,
     iban: row.iban ?? null,
@@ -372,6 +374,10 @@ export async function savePlatformSettings(
   if (s.landingHeadline !== undefined) extra.landing_headline = s.landingHeadline;
   if (s.landingFeatures !== undefined) extra.landing_features = s.landingFeatures;
   if (s.landingFaq !== undefined) extra.landing_faq = s.landingFaq;
+  // DELTA #23 column: owner USD/PKR rate. Sent via extra so a pre-delta23
+  // database retries without it and reports honestly instead of failing
+  // the whole settings save.
+  extra.usd_pkr_rate = s.usdPkrRate;
   let { data, error } = await supabase
     .from('platform_settings')
     .update({ ...patch, ...extra })
@@ -382,7 +388,7 @@ export async function savePlatformSettings(
     ({ data, error } = await supabase.from('platform_settings').update(patch).eq('id', 1).select('id'));
     if (!error) {
       extraNote =
-        ' The affiliate rate / landing editor fields were not saved: run delta20_security.sql first.';
+        ' Some newer fields (affiliate rate / landing editor / USD-PKR rate) were not saved: run delta20_security.sql and delta23_pkr_safepay_wallet.sql first.';
     }
   }
   if (error) return { error: error.message };
@@ -421,7 +427,7 @@ export async function loadSellersWithCounts(): Promise<{ sellers: SellerWithCoun
   };
 }
 
-export async function addSeller(name: string, email: string, amountUsd?: number): Promise<{ error: string | null }> {
+export async function addSeller(name: string, email: string, amount?: number): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
   const cleanEmail = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -451,7 +457,7 @@ export async function addSeller(name: string, email: string, amountUsd?: number)
     expires_at: addYear(now).toISOString(),
   }).select('id').single();
   if (error) return { error: error.message };
-  await logOwnerAction('seller_added', 'seller', (data as { id: string } | null)?.id ?? null, `${name.trim()} (${cleanEmail}), access 1 year${amountUsd ? `, amount $${amountUsd}` : ''}`);
+  await logOwnerAction('seller_added', 'seller', (data as { id: string } | null)?.id ?? null, `${name.trim()} (${cleanEmail}), access 1 year${amount ? `, amount Rs ${amount.toLocaleString()}` : ''}`);
   return { error: null };
 }
 
@@ -472,11 +478,11 @@ export async function setSellerStatus(id: string, status: 'active' | 'suspended'
 }
 
 /** Renew one seller's yearly access by 1 year (owner only, DELTA #9 RPC). */
-export async function renewSellerPayment(id: string, amountUsd?: number): Promise<{ expiresAt: string | null; error: string | null }> {
+export async function renewSellerPayment(id: string, amount?: number): Promise<{ expiresAt: string | null; error: string | null }> {
   if (!supabase) return { expiresAt: null, error: 'Real mode is not configured.' };
   const { data, error: rpcError } = await supabase.rpc('owner_renew_seller', { p_seller_id: id });
   if (!rpcError) {
-    if (amountUsd) await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year, amount $${amountUsd}`);
+    if (amount) await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year, amount Rs ${amount.toLocaleString()}`);
     return { expiresAt: typeof data === 'string' ? data : null, error: null };
   }
   if (!/function .* does not exist|relation .* does not exist/i.test(rpcError.message)) {
@@ -489,7 +495,7 @@ export async function renewSellerPayment(id: string, amountUsd?: number): Promis
   const next = addYear(base).toISOString();
   const { error } = await supabase.from('sellers').update({ paid_at: new Date().toISOString(), expires_at: next }).eq('id', id);
   if (error) return { expiresAt: null, error: error.message };
-  await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year${amountUsd ? `, amount $${amountUsd}` : ''}, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
+  await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year${amount ? `, amount Rs ${amount.toLocaleString()}` : ''}, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
   return { expiresAt: next, error: null };
 }
 
@@ -996,6 +1002,11 @@ export interface PublicPaymentLink {
   label: string;
   amountPkr: number;
   method: string;
+  currency: string;
+  provider: string | null;
+  amountUsdMinor: number | null;
+  fxRatePkrPerUsd: number | null;
+  amountPkrMinor: number | null;
   status: string;
   businessName: string;
   payJazzcash: string | null;
@@ -1026,6 +1037,11 @@ export async function getPaymentLink(
       label: String(row.label ?? ''),
       amountPkr: Number(row.amount_pkr ?? 0),
       method: String(row.method ?? ''),
+      currency: String(row.currency ?? 'USD'),
+      provider: (row.provider as string | null) ?? null,
+      amountUsdMinor: row.amount_usd_minor === null || row.amount_usd_minor === undefined ? null : Number(row.amount_usd_minor),
+      fxRatePkrPerUsd: row.fx_rate_pkr_per_usd === null || row.fx_rate_pkr_per_usd === undefined ? null : Number(row.fx_rate_pkr_per_usd),
+      amountPkrMinor: row.amount_pkr_minor === null || row.amount_pkr_minor === undefined ? null : Number(row.amount_pkr_minor),
       status: String(row.status ?? ''),
       businessName: String(row.business_name ?? ''),
       payJazzcash: (row.pay_jazzcash as string | null) ?? null,
@@ -1421,14 +1437,16 @@ export async function getReceiptSignedUrl(path: string): Promise<{ url: string |
 //                     label, so inventing a subscription period for them
 //                     would be dishonest; those stay payment records only.
 //
-// AMOUNT UNIT: the legacy column is named amount_pkr, but billing is
-// dollar-only — payment_requests.amount_pkr holds the USD yearly fee
-// ($249/year, owner-editable, displayed with $ everywhere) and a payment
-// link's amount_pkr holds USD too (links are created/displayed in USD,
-// client monthlyPrice is USD). So subscriptions.amount_pkr likewise
-// stores the USD amount for BOTH kinds, matching every existing reader,
-// which formats it with formatMoney/$ — never as PKR. The column is int,
-// so amounts are rounded to whole dollars on write.
+// AMOUNT UNIT: payment_requests.amount_pkr is now genuinely PKR — AW's
+// seller yearly fee (Rs 69,900 fallback, owner-editable, bank transfer +
+// screenshot + owner verification). Manual seller-client payment links
+// still hold USD in amount_pkr (client monthlyPrice is USD); Safepay
+// links are USD-priced (currency='USD'/provider='safepay') with the
+// exact PKR charge + FX snapshot in amount_pkr_minor/fx_rate (delta23);
+// their legacy amount_pkr holds the whole-rupee PKR charge.
+// subscriptions.amount_pkr therefore stores PKR for seller_platform rows
+// and USD for client_agent rows — readers must format by kind. The column
+// is int, so amounts are rounded to whole units on write.
 //
 // Idempotency: subscriptions has no link back to the payment request /
 // payment link, so a pre-check query dedupes on seller+kind(+client)+
@@ -1493,7 +1511,7 @@ async function insertSubscriptionRow(args: {
   sellerId: string;
   clientId: string | null;
   kind: 'seller_platform' | 'client_agent';
-  amountUsd: number;
+  amount: number;
   periodStart: string;
   periodEnd: string;
 }): Promise<SubscriptionWriteResult> {
@@ -1517,7 +1535,7 @@ async function insertSubscriptionRow(args: {
       client_id: args.clientId,
       kind: args.kind,
       // Legacy column name; holds the USD amount (see header comment).
-      amount_pkr: Math.round(args.amountUsd),
+      amount_pkr: Math.round(args.amount),
       period_start: args.periodStart,
       period_end: args.periodEnd,
       status: 'active',
@@ -1537,7 +1555,7 @@ async function insertSubscriptionRow(args: {
  */
 export async function recordSellerPlatformSubscription(args: {
   sellerId: string;
-  amountUsd: number;
+  amount: number;
   base: Date;
   newExpiryIso: string;
 }): Promise<SubscriptionWriteResult> {
@@ -1546,7 +1564,7 @@ export async function recordSellerPlatformSubscription(args: {
     sellerId: args.sellerId,
     clientId: null,
     kind: 'seller_platform',
-    amountUsd: args.amountUsd,
+    amount: args.amount,
     periodStart,
     periodEnd,
   });
@@ -1562,7 +1580,7 @@ export async function recordSellerPlatformSubscription(args: {
 export async function recordClientAgentSubscription(args: {
   sellerId: string;
   clientId: string;
-  amountUsd: number;
+  amount: number;
   paymentDate: Date;
 }): Promise<SubscriptionWriteResult> {
   if (!supabase) return { recorded: false, error: 'Real mode is not configured.' };
@@ -1587,7 +1605,7 @@ export async function recordClientAgentSubscription(args: {
     sellerId: args.sellerId,
     clientId: args.clientId,
     kind: 'client_agent',
-    amountUsd: args.amountUsd,
+    amount: args.amount,
     periodStart,
     periodEnd,
   });
@@ -1699,7 +1717,7 @@ export async function verifyPaymentRequest(
       if (refError) console.error('Referral update failed:', refError.message);
     }
   }
-  // Subscription record for the paid year (amount_pkr holds USD — see the
+  // Subscription record for the paid year (amount_pkr holds PKR here — see the
   // subscriptions header comment). Best-effort by contract: a failed
   // insert never undoes the verification or the access extension; the
   // owner sees the warning instead of a false "recorded" claim.
@@ -1708,7 +1726,7 @@ export async function verifyPaymentRequest(
   if (sellerId) {
     const sub = await recordSellerPlatformSubscription({
       sellerId,
-      amountUsd: req.amountPkr,
+      amount: req.amountPkr,
       base,
       newExpiryIso: newExpiry,
     });
@@ -2070,7 +2088,9 @@ export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight;
         // Batch 9: sellers whose access ends within 30 days, or already
         // expired — the owner's renewal list. Revenue = verified payments.
         expiringSoon: sellers.filter((s) => s.expiryStatus === 'expiring-soon' || s.expiryStatus === 'expired').length,
-        revenueCollectedPkr: (verifiedRes.data ?? []).reduce((sum, r) => sum + (Number(r.amount_pkr) || 0), 0),
+        // PKR-era seller fees only; legacy USD-era amounts (<= 5000, non-zero)
+        // are never summed or shown as rupees.
+        revenueCollectedPkr: (verifiedRes.data ?? []).filter((r) => Number(r.amount_pkr) === 0 || Number(r.amount_pkr) > 5000).reduce((sum, r) => sum + (Number(r.amount_pkr) || 0), 0),
       },
     },
     error: null,

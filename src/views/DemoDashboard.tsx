@@ -10,7 +10,7 @@ import { buildDemoDashboardState, DEMO_SELLER_NAME } from '../lib/demoDashboard'
 import { uid } from '../lib/store';
 import { buildBookingFromCollected } from '../lib/bookings';
 import type { PlatformSettings } from '../lib/types';
-import { SEED_YEARLY_FEE_USD, effectiveYearlyFee } from '../lib/config';
+import { SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatPkr } from '../lib/config';
 import { loadPlatformSettings } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
 import { applyPageSeo } from '../lib/marketing';
@@ -39,7 +39,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
   const [tourStep, setTourStep] = useState<number | null>(null);
   // Fee comes from live platform settings (same source as pricing and
   // checkout) — never hard-coded. Seed only until settings load.
-  const [fee, setFee] = useState<number>(settings ? effectiveYearlyFee(settings) : SEED_YEARLY_FEE_USD);
+  const [fee, setFee] = useState<number>(settings ? effectiveYearlyFee(settings) : SEED_YEARLY_FEE_PKR);
   useEffect(() => {
     applyPageSeo({ title: 'Live demo dashboard — AW White Label Hub', description: 'Explore the seller dashboard with sample data, no signup. Changes stay in your browser.' });
     if (settings) { setFee(effectiveYearlyFee(settings)); return; }
@@ -71,7 +71,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         <a className="btn" href="#/faq">FAQ</a>
         <button type="button" className="btn" onClick={() => setTourStep(0)}>Guided tour</button>
         <button type="button" className="btn" onClick={reset}>Reset demo</button>
-        <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — ${fee.toLocaleString()}/year</button>
+        <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year</button>
       </span>
     </div>
   );
@@ -194,7 +194,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
             {tourStep < TOUR_STEPS.length - 1 ? (
               <button type="button" className="btn primary" onClick={() => setTourStep((t) => Math.min(TOUR_STEPS.length - 1, (t ?? 0) + 1))}>Next</button>
             ) : (
-              <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — ${fee.toLocaleString()}/year</button>
+              <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year</button>
             )}
             <button type="button" className="btn" onClick={() => setTourStep(null)}>Close tour</button>
           </span>

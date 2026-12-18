@@ -53,7 +53,7 @@ check('stripe-webhook requires paid + USD + DB amount', () => {
   assert.ok(stripeWebhook.includes('ignored_currency_mismatch'));
   assert.ok(stripeWebhook.includes("session.amount_total !== Math.round(Number(row.amount_pkr)) * 100"));
   assert.ok(stripeWebhook.includes('payment link amount mismatch'));
-  assert.ok(stripeWebhook.includes('payment request amount mismatch'));
+  assert.ok(stripeWebhook.includes('ignored_payment_request_pkr_bank_only'));
 });
 
 // ---------- whatsapp fail-closed + routing ----------
@@ -125,9 +125,8 @@ check('delta20 promo expiry/max-use + 100% no receipt + fee default', () => {
   assert.ok(delta.includes('used_count = used_count + 1'));
   assert.ok(delta.includes('max_uses is null or used_count < max_uses'));
   assert.ok(delta.includes('new.amount_pkr > 0'));
-  assert.ok(delta.includes('alter column yearly_fee_pkr set default 249'));
-  assert.ok(schema.includes('yearly_fee_pkr int not null default 249'));
-  assert.ok(!schema.includes('default 69900'));
+  assert.ok(read('supabase/delta23_pkr_safepay_wallet.sql').includes('alter column yearly_fee_pkr set default 69900'));
+  assert.ok(schema.includes('yearly_fee_pkr int not null default 69900'));
 });
 check('delta20 mirrored into schema.sql', () => {
   assert.ok(schema.includes('mirrored from supabase/delta20_security.sql'));

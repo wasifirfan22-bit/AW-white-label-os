@@ -15,6 +15,8 @@ import { isRealMode } from '../lib/supabase';
 import { getPaymentLink, type PublicPaymentLink } from '../lib/realData';
 import type { AppState, Brand, PaymentLink } from '../lib/types';
 import { formatMoney, sellerCurrency } from '../lib/config';
+import { startSafepayCheckout } from '../lib/sellerWalletData';
+import { formatPkrMinor, formatUsdMinor } from '../lib/sellerWallet';
 import SellerBrandMark from '../components/SellerBrandMark';
 import { brandFromLocalBrand } from '../lib/sellerBrand';
 import type { DemoPaySnapshot } from '../lib/demoLinks';
@@ -33,10 +35,11 @@ type Resolved =
   | { kind: 'local'; link: PaymentLink; brand: Brand }
   | { kind: 'remote'; link: PublicPaymentLink };
 
-export type PayMethodKey = 'card' | 'paypal' | 'jazzcash' | 'easypaisa' | 'bank' | 'cash' | 'other';
+export type PayMethodKey = 'safepay' | 'card' | 'paypal' | 'jazzcash' | 'easypaisa' | 'bank' | 'cash' | 'other';
 
 export function payMethodKey(method: string): PayMethodKey {
   const m = method.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (m === 'safepay') return 'safepay';
   if (m === 'card') return 'card';
   if (m === 'paypal') return 'paypal';
   if (m === 'jazzcash') return 'jazzcash';
@@ -52,6 +55,7 @@ export function payReferenceRequired(method: string): boolean {
 }
 
 function methodLabel(method: string): string {
+  if (method === 'safepay') return 'Card via Safepay (USD price, PKR charge)';
   if (method === 'card') return 'Card (Stripe) — Setup pending';
   if (method === 'paypal') return 'PayPal — Setup pending';
   if (method === 'jazzcash') return 'JazzCash';
@@ -173,6 +177,9 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
   const methodKey = payMethodKey(rawMethod);
   const referenceRequired = payReferenceRequired(rawMethod);
   const gatewayPending = methodKey === 'card' || methodKey === 'paypal';
+  const isSafepay = methodKey === 'safepay' || (resolved?.kind === 'remote' && resolved.link.provider === 'safepay') || (resolved?.kind === 'local' && resolved.link.provider === 'safepay');
+  const [safepayBusy, setSafepayBusy] = useState(false);
+  const [safepayError, setSafepayError] = useState('');
   const hasPayDetails = Boolean(pay) && (
     methodKey === 'bank' ? Boolean(pay?.accountNumber || pay?.bankName)
     : methodKey === 'jazzcash' ? Boolean(pay?.jazzcash)
@@ -183,6 +190,16 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
   // White-label header: the seller who sent this link (remote: brand
   // resolved from the token, DELTA #17b; local/demo: this browser's
   // seller brand). Platform fallback when no branding is set.
+  const safepayUsdMinor = resolved?.kind === 'local'
+    ? resolved.link.amountUsdMinor ?? null
+    : resolved?.link.amountUsdMinor ?? null;
+  const safepayPkrMinor = resolved?.kind === 'local'
+    ? resolved.link.amountPkrMinor ?? null
+    : resolved?.link.amountPkrMinor ?? null;
+  const safepayRate = resolved?.kind === 'local'
+    ? resolved.link.fxRatePkrPerUsd ?? null
+    : resolved?.link.fxRatePkrPerUsd ?? null;
+  const safepaySnapshotReady = safepayUsdMinor !== null && safepayPkrMinor !== null && safepayRate !== null;
   const sellerBrand = resolved?.kind === 'local'
     ? brandFromLocalBrand(resolved.brand)
     : resolved?.link.sellerBrand;
@@ -234,7 +251,14 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             {sellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
             <h2>{businessName}</h2>
             <p className="muted">{label}</p>
-            <p className="big-amount">{formatMoney(amount, resolved?.kind === 'local' ? resolved.link.currency ?? sellerCurrency() : sellerCurrency())}</p>
+            <p className="big-amount">{isSafepay && safepayUsdMinor !== null ? formatUsdMinor(safepayUsdMinor) : formatMoney(amount, resolved?.kind === 'local' ? resolved.link.currency ?? sellerCurrency() : sellerCurrency())}</p>
+            {isSafepay && safepaySnapshotReady && (
+              <p className="muted">
+                Safepay will charge <strong>{formatPkrMinor(safepayPkrMinor ?? 0)}</strong> by card
+                {' '}(USD price converted at Rs {(safepayRate ?? 0).toLocaleString('en-US')}/$1, locked on this link).
+                Your card issuer may show the PKR amount.
+              </p>
+            )}
             <p className="muted">Pay by {method}</p>
             {status === 'cancelled' && (
               <p className="err">This payment link was cancelled by the seller. Please ask for a new link.</p>
@@ -248,7 +272,34 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             {status === 'active' && !done && (
               <>
                 <h3>How to pay</h3>
-                {gatewayPending ? (
+                {isSafepay ? (
+                  <>
+                    <p className="muted">
+                      Pay securely by card through Safepay hosted checkout. The price is{' '}
+                      <strong>{safepayUsdMinor !== null ? formatUsdMinor(safepayUsdMinor) : 'USD'}</strong>;
+                      Safepay charges <strong>{safepayPkrMinor !== null ? formatPkrMinor(safepayPkrMinor) : 'the PKR equivalent'}</strong>.
+                      Your payment settles in PKR to AW Tech Solutions first and is credited to your
+                      seller&apos;s USD Wallet after Safepay confirms it by webhook — the redirect
+                      back alone is not confirmation.
+                    </p>
+                    {!safepaySnapshotReady && (
+                      <p className="err">Safepay USD checkout is Setup pending for this link — please ask your seller for a manual bank transfer / JazzCash / Easypaisa link instead.</p>
+                    )}
+                    {safepayError && <p className="err" role="alert">{safepayError}</p>}
+                    <div className="cta-row">
+                      <button type="button" className="btn primary big" disabled={safepayBusy || !safepaySnapshotReady} onClick={async () => {
+                        setSafepayBusy(true); setSafepayError('');
+                        try {
+                          const url = await startSafepayCheckout(token);
+                          window.location.href = url;
+                        } catch {
+                          setSafepayError('Safepay card checkout is Setup pending — please ask your seller for a bank transfer / JazzCash / Easypaisa link instead. Do not pay through any other page.');
+                          setSafepayBusy(false);
+                        }
+                      }}>{safepayBusy ? 'Opening Safepay…' : safepayPkrMinor !== null ? `Pay ${formatPkrMinor(safepayPkrMinor)} by card (Safepay)` : 'Safepay Setup pending'}</button>
+                    </div>
+                  </>
+                ) : gatewayPending ? (
                   <p className="muted">
                     {methodKey === 'card' ? 'Card (Stripe)' : 'PayPal'} checkout is Setup pending for this link — please ask your seller for a bank transfer / JazzCash / Easypaisa link instead. Do not pay through any other page.
                   </p>
@@ -269,7 +320,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                     The seller has not added {methodLabel(rawMethod)} payment details yet — please contact them for the payment details before paying.
                   </p>
                 )}
-                {!gatewayPending && (
+                {!gatewayPending && !isSafepay && (
                 <label className="block">Payment reference{referenceRequired ? ' (required)' : ' (optional)'}
                   <input
                     value={reference}
@@ -280,7 +331,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                   />
                 </label>
                 )}
-                <div className="cta-row">
+                {!isSafepay && <div className="cta-row">
                   <button
                     className="btn primary big"
                     disabled={!hasPayDetails || gatewayPending || submitting || (referenceRequired && !reference.trim())}
@@ -289,12 +340,12 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                   >
                     {submitting ? 'Recording…' : 'I Have Paid'}
                   </button>
-                </div>
+                </div>}
                 {confirmError && <p className="err" role="alert">{confirmError}</p>}
-                <p className="muted small">
+                {!isSafepay && <p className="muted small">
                   Pay the amount above, then tap “I Have Paid”. Your seller verifies the payment before
                   it is marked as received.
-                </p>
+                </p>}
               </>
             )}
             {done && (
