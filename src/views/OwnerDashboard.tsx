@@ -829,7 +829,7 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'audit'} className={activeTab === 'audit' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('audit')}>Audit Log</button>
       </nav>
 
-      {activeTab === 'withdrawals' && <OwnerWithdrawQueue />}
+      {activeTab === 'withdrawals' && <OwnerWithdrawQueue sampleMode={!realMode} />}
 
       {activeTab === 'announcements' && (
       <div className="card wide">

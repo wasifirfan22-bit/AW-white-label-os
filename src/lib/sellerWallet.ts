@@ -265,3 +265,23 @@ export const DEMO_WITHDRAWALS: WithdrawalRequest[] = [
     requestedAt: '2026-12-18T11:00:00.000Z', decidedAt: null,
   },
 ];
+
+/** Never surface raw database/PostgREST errors (table names, permission
+ *  details) in the UI. Known user-facing RPC messages pass through;
+ *  everything else becomes a clean, honest sentence. */
+export function cleanWalletError(message: string, fallback: string): string {
+  const m = (message || '').trim();
+  const userFacing = [
+    /insufficient/i, /available balance/i, /already (paid|rejected|decided|processed)/i,
+    /reference is required/i, /setup pending/i, /not set the USD\/PKR rate/i,
+    /amount must be/i, /payout (title|account|method)/i, /not your/i, /only the owner/i,
+    /settlement/i,
+  ];
+  if (m && userFacing.some((re) => re.test(m)) && !/permission denied|relation|table|column|function .* does not exist|violates|duplicate key|syntax/i.test(m)) {
+    return m;
+  }
+  if (/permission denied|not authorized|unauthorized|jwt|row-level security/i.test(m)) {
+    return 'Please sign in with your seller account to view your wallet.';
+  }
+  return fallback;
+}

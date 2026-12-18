@@ -20,10 +20,14 @@ function statusLabel(s: WalletTransaction['status']): string {
   return 'Reversed';
 }
 
-export default function SellerEarningsWallet() {
-  const [transactions, setTransactions] = useState<WalletTransaction[]>(isRealMode ? [] : DEMO_WALLET_TRANSACTIONS);
-  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>(isRealMode ? [] : DEMO_WITHDRAWALS);
-  const [loading, setLoading] = useState(isRealMode);
+export default function SellerEarningsWallet({ sampleMode = false }: { sampleMode?: boolean }) {
+  // Public demo (#/demo) runs in a real-mode build (Supabase env is
+  // present) but must NEVER query real wallet tables: anon has no grant
+  // there by design, and sample data is the whole point of the demo.
+  const realWallet = isRealMode && !sampleMode;
+  const [transactions, setTransactions] = useState<WalletTransaction[]>(realWallet ? [] : DEMO_WALLET_TRANSACTIONS);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>(realWallet ? [] : DEMO_WITHDRAWALS);
+  const [loading, setLoading] = useState(realWallet);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [amount, setAmount] = useState('');
@@ -33,7 +37,7 @@ export default function SellerEarningsWallet() {
   const [submitting, setSubmitting] = useState(false);
 
   async function reload() {
-    if (!isRealMode) return;
+    if (!realWallet) return;
     setLoading(true);
     try {
       const data = await loadSellerWallet();
@@ -66,7 +70,7 @@ export default function SellerEarningsWallet() {
     if (!allocations) { setError('Amount is more than your available USD balance.'); return; }
     setSubmitting(true); setError(''); setMsg('');
     try {
-      if (isRealMode) {
+      if (realWallet) {
         await requestWithdrawal({ amountUsdMinor, payoutMethod: method, payoutTitle: title.trim(), payoutAccount: account.trim() });
         await reload();
       } else {
@@ -93,7 +97,7 @@ export default function SellerEarningsWallet() {
       <div className="wallet-hero">
         <div className="wallet-hero-top">
           <span className="wallet-title">Wallet</span>
-          <span className="wallet-badge">{isRealMode ? 'Safepay · USD' : 'Sample data · Safepay USD'}</span>
+          <span className="wallet-badge">{realWallet ? 'Safepay · USD' : 'Sample data · Safepay USD'}</span>
         </div>
         <p className="wallet-balance-label">Available balance</p>
         <p className="wallet-balance">{formatUsdMinor(balances.availableUsdMinor)}</p>
@@ -134,7 +138,7 @@ export default function SellerEarningsWallet() {
           value of the actual PKR received. This is separate from your USD phone wallet.
           Safepay card checkout is <strong>Setup pending</strong> until the owner rate, production
           approval and keys are connected — manual JazzCash / Easypaisa / bank links keep working.
-          {!isRealMode && <> <strong>Sample/demo data shown — not real money.</strong></>}
+          {!realWallet && <> <strong>Sample/demo data shown — not real money.</strong></>}
         </p>
         {loading && <p className="muted">Loading wallet…</p>}
         {error && <p className="err" role="alert">{error}</p>}
@@ -220,17 +224,18 @@ export default function SellerEarningsWallet() {
   );
 }
 
-export function OwnerWithdrawQueue() {
-  const [transactions, setTransactions] = useState<WalletTransaction[]>(isRealMode ? [] : DEMO_WALLET_TRANSACTIONS);
-  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>(isRealMode ? [] : DEMO_WITHDRAWALS);
-  const [loading, setLoading] = useState(isRealMode);
+export function OwnerWithdrawQueue({ sampleMode = false }: { sampleMode?: boolean }) {
+  const realWallet = isRealMode && !sampleMode;
+  const [transactions, setTransactions] = useState<WalletTransaction[]>(realWallet ? [] : DEMO_WALLET_TRANSACTIONS);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>(realWallet ? [] : DEMO_WITHDRAWALS);
+  const [loading, setLoading] = useState(realWallet);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [refs, setRefs] = useState<Record<string, string>>({});
   const [nets, setNets] = useState<Record<string, string>>({});
 
   async function reload() {
-    if (!isRealMode) return;
+    if (!realWallet) return;
     setLoading(true);
     try {
       const data = await loadOwnerWalletQueue();
@@ -251,7 +256,7 @@ export function OwnerWithdrawQueue() {
     if (decision === 'paid' && !reference) { setError('Enter the bank/wallet reference before marking Paid.'); return; }
     setError(''); setMsg('');
     try {
-      if (isRealMode) {
+      if (realWallet) {
         await decideWithdrawal(w.id, decision, reference, '');
         await reload();
       } else {
@@ -273,7 +278,7 @@ export function OwnerWithdrawQueue() {
     const pkrFeeMinor = t.pkrGrossMinor - pkrNetMinor;
     setError(''); setMsg('');
     try {
-      if (isRealMode) {
+      if (realWallet) {
         await releaseWalletTransaction(t.id, pkrFeeMinor, pkrNetMinor);
         await reload();
       } else {
@@ -302,7 +307,7 @@ export function OwnerWithdrawQueue() {
         show in each seller&apos;s USD Wallet. Confirm the actual PKR settlement to release the USD
         credit. Send withdrawal PKR payouts manually from your bank/wallet, enter the reference,
         then mark Paid. Reject returns the USD amount to the seller&apos;s Available balance.
-        {!isRealMode && <> <strong>Sample/demo data shown below — not real money.</strong></>}
+        {!realWallet && <> <strong>Sample/demo data shown below — not real money.</strong></>}
       </p>
       {loading && <p className="muted">Loading queue…</p>}
       {error && <p className="err" role="alert">{error}</p>}

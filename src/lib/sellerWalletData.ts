@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { WalletTransaction, WithdrawalAllocation, WithdrawalRequest } from './sellerWallet';
+import { cleanWalletError, type WalletTransaction, type WithdrawalAllocation, type WithdrawalRequest } from './sellerWallet';
 
 // Real-mode seller earnings wallet data (delta23, USD-first dual ledger).
 // RLS scopes every row to the signed-in seller; the owner sees all rows
@@ -10,6 +10,8 @@ function requireSupabase() {
   if (!supabase) throw new Error('Seller earnings wallet is not connected in demo mode.');
   return supabase;
 }
+
+
 
 interface TxRow {
   id: string; seller_id: string; client_id: string | null; payment_link_id: string | null;
@@ -74,9 +76,9 @@ async function loadWallet(owner: boolean): Promise<{ transactions: WalletTransac
     sb.from('seller_withdrawal_allocations')
       .select('withdrawal_id,transaction_id,usd_minor,pkr_minor'),
   ]);
-  if (txRes.error) throw new Error(txRes.error.message);
-  if (wdRes.error) throw new Error(wdRes.error.message);
-  if (allocRes.error) throw new Error(allocRes.error.message);
+  if (txRes.error) throw new Error(cleanWalletError(txRes.error.message, 'Wallet could not be loaded. Please try again.'));
+  if (wdRes.error) throw new Error(cleanWalletError(wdRes.error.message, 'Wallet could not be loaded. Please try again.'));
+  if (allocRes.error) throw new Error(cleanWalletError(allocRes.error.message, 'Wallet could not be loaded. Please try again.'));
   const byWithdrawal = new Map<string, WithdrawalAllocation[]>();
   for (const a of (allocRes.data ?? []) as unknown as AllocationRow[]) {
     const list = byWithdrawal.get(a.withdrawal_id) ?? [];
@@ -107,7 +109,7 @@ export async function requestWithdrawal(args: {
     p_payout_title: args.payoutTitle,
     p_payout_account: args.payoutAccount,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(cleanWalletError(error.message, 'Withdrawal request failed. Please try again.'));
 }
 
 export async function loadOwnerWalletQueue(): Promise<{ transactions: WalletTransaction[]; withdrawals: WithdrawalRequest[] }> {
@@ -119,7 +121,7 @@ export async function decideWithdrawal(id: string, decision: 'paid' | 'rejected'
   const { error } = await sb.rpc('owner_decide_withdrawal', {
     p_withdrawal_id: id, p_decision: decision, p_reference: reference, p_note: note,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(cleanWalletError(error.message, 'Decision failed. Please try again.'));
 }
 
 /** Owner confirms actual PKR settlement. pkrNetMinor is the real settled
@@ -129,13 +131,13 @@ export async function releaseWalletTransaction(id: string, pkrFeeMinor: number |
   const { error } = await sb.rpc('owner_release_wallet_transaction', {
     p_transaction_id: id, p_fee_minor: pkrFeeMinor, p_net_minor: pkrNetMinor,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(cleanWalletError(error.message, 'Settlement release failed. Please try again.'));
 }
 
 export async function startSafepayCheckout(token: string): Promise<string> {
   const sb = requireSupabase();
   const { data, error } = await sb.functions.invoke('safepay-create-checkout', { body: { token } });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(cleanWalletError(error.message, 'Safepay checkout is Setup pending.'));
   const url = (data as { checkoutUrl?: string } | null)?.checkoutUrl;
   if (!url) throw new Error('Safepay checkout is Setup pending.');
   return url;

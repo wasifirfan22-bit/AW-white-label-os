@@ -5,7 +5,7 @@ import { SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatPkr } from '../src/lib/c
 import {
   allocateWithdrawal, applyWithdrawalDecision, computeWalletBalances,
   formatPkrMinor, formatUsdMinor, pkrChargeMinor, saneUsdPkrRate,
-  usdNetFromPkrNet, validateWithdrawal,
+  cleanWalletError, usdNetFromPkrNet, validateWithdrawal,
 } from '../src/lib/sellerWallet.ts';
 import {
   buildSafepayCheckoutUrl, parseSafepayWebhook, verifySafepaySignature,
@@ -235,6 +235,41 @@ check('schema.sql ends with the exact revised delta23', () => {
   const delta = read('supabase/delta23_pkr_safepay_wallet.sql');
   const schema = read('supabase/schema.sql');
   assert.ok(schema.endsWith(delta), 'fresh installs match delta23 byte for byte');
+});
+
+
+check('public demo wallet: sample mode never queries real wallet tables', () => {
+  const wallet = read('src/components/SellerEarningsWallet.tsx');
+  assert.ok(wallet.includes('sampleMode = false'));
+  assert.ok(wallet.includes('const realWallet = isRealMode && !sampleMode'));
+  assert.ok(!wallet.includes('useState<WalletTransaction[]>(isRealMode'), 'sample rows seed in demo');
+  assert.ok(wallet.includes('if (!realWallet) return;'), 'reload is a no-op in sample mode');
+  const dash = read('src/views/Dashboard.tsx');
+  assert.ok(dash.includes("<SellerEarningsWallet sampleMode={Boolean(p.demoMode) || p.dataMode === 'demo'} />"));
+  const demo = read('src/views/DemoDashboard.tsx');
+  assert.ok(demo.includes('dataMode="demo"') && demo.includes('demoMode'), 'demo route flags sample mode');
+  const owner = read('src/views/OwnerDashboard.tsx');
+  assert.ok(owner.includes('<OwnerWithdrawQueue sampleMode={!realMode} />'));
+});
+
+check('wallet errors: raw DB errors never reach the UI', () => {
+  assert.equal(
+    cleanWalletError('permission denied for table seller_wallet_transactions', 'Wallet could not be loaded.'),
+    'Please sign in with your seller account to view your wallet.',
+  );
+  assert.equal(
+    cleanWalletError('relation "public.seller_withdrawal_requests" does not exist', 'Wallet could not be loaded.'),
+    'Wallet could not be loaded.',
+  );
+  assert.equal(
+    cleanWalletError('Insufficient available balance for this withdrawal', 'Withdrawal request failed.'),
+    'Insufficient available balance for this withdrawal',
+  );
+  const data = read('src/lib/sellerWalletData.ts');
+  assert.ok(!data.includes('throw new Error(error.message)'), 'no raw RPC error passthrough');
+  assert.ok(!data.includes('throw new Error(txRes.error.message)'), 'no raw table error passthrough');
+  const sql = read('supabase/delta23_pkr_safepay_wallet.sql');
+  assert.ok(!/grant select on public\.seller_wallet_transactions to anon/.test(sql), 'anon never granted wallet tables');
 });
 
 console.log(`\n${passed}/${passed} PASS`);

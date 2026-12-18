@@ -2962,7 +2962,7 @@ function PaymentsTab(p: Props) {
       <div className="page-head">
         <h1>Payments</h1>
       </div>
-      <SellerEarningsWallet />
+      <SellerEarningsWallet sampleMode={Boolean(p.demoMode) || p.dataMode === 'demo'} />
       <form
         className="card wide"
         onSubmit={(e) => {
