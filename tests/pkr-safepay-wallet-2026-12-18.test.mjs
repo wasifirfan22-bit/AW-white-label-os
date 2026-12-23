@@ -1,6 +1,6 @@
 // PKR seller subscription + USD-first Safepay Wallet dual ledger (2026-12-18).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatPkr } from '../src/lib/config.ts';
 import {
   allocateWithdrawal, applyWithdrawalDecision, computeWalletBalances,
@@ -22,6 +22,29 @@ check('PKR fallback: USD-era 249 never renders as Rs 249', () => {
   assert.equal(formatPkr(effectiveYearlyFee({ yearlyFeePkr: 249, foundingFeePkr: null })), 'Rs 69,900');
 });
 
+check('PKR seller fee never renders with $/USD anywhere in src (visible or hidden DOM)', () => {
+  // Regression 2026-12-18: Marketing FAQ intro + CTA rendered the PKR fee
+  // as "$69,900 USD". Scan every ts/tsx source for fee-with-dollar patterns.
+  const walk = (dir) => readdirSync(new URL(`../${dir}`, import.meta.url), { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  const sources = walk('src').filter((p) => /\.(ts|tsx)$/.test(p));
+  assert.ok(sources.length > 20, 'source scan covers the app');
+  for (const p of sources) {
+    const text = read(p);
+    assert.ok(!/\$\{[^}]*\bfee\b[^}]*\}\s*USD/i.test(text), `${p}: fee rendered with USD`);
+    assert.ok(!/\$\$\{[^}]*\bfee\b/i.test(text), `${p}: fee rendered with $ prefix`);
+    assert.ok(!/fee\.toLocaleString/.test(text) || p === 'src/lib/marketing.ts',
+      `${p}: raw fee number formatted outside the Rs-prefixed FAQ builder`);
+    assert.ok(!/\$69,?900|69,?900\s*USD/.test(text), `${p}: hard-coded $69,900 USD`);
+  }
+  const marketing = read('src/views/Marketing.tsx');
+  assert.ok(marketing.includes('One yearly plan at {formatPkr(fee)}/year in Pakistani rupees'));
+  // 2026-12-22d: fallback fee now carries an "(indicative)" label between
+  // the amount and "Billed annually" — assert both halves instead.
+  assert.ok(marketing.includes('Annual Plan Fee · {formatPkr(fee)}'));
+  assert.ok(marketing.includes('· Billed annually'));
+});
+
 check('checkout: IBAN copy, screenshot required, pending/verify-only activation', () => {
   const checkout = read('src/views/Checkout.tsx');
   assert.ok(checkout.includes("bank: 'Bank transfer (PKR)'"));
@@ -30,8 +53,8 @@ check('checkout: IBAN copy, screenshot required, pending/verify-only activation'
   assert.ok(checkout.includes('Payment screenshot / receipt (image or PDF, required)'));
   assert.ok(checkout.includes('Boolean(receipt)'), 'receipt gates submit');
   assert.ok(checkout.includes('Pending owner verification'));
-  assert.ok(checkout.includes('not active yet'));
-  assert.ok(checkout.includes('only after verification is your account'));
+  assert.ok(checkout.includes('activates only after owner verification'));
+  assert.ok(checkout.includes('only then is your seller account activated'));
   assert.ok(!checkout.includes('USD/year'));
 });
 
@@ -165,8 +188,8 @@ check('USD wallet balances: pending -> available, FIFO lock, reject returns both
   assert.equal(balances.availableUsdMinor, 38043);
   assert.equal(balances.availablePkrMinor, 16252068 - alloc.amountPkrMinor);
   assert.equal(balances.processingUsdMinor, 20000);
-  assert.ok(validateWithdrawal(balances, 38044, 'Seller', 'PK00TEST1234'), 'overdraw blocked');
-  assert.equal(validateWithdrawal(balances, 38043, 'Seller', 'PK00TEST1234'), null);
+  assert.ok(validateWithdrawal(balances, 38044, 'Seller', 'PK56 MEZN 0001 2345 6789 0123'), 'overdraw blocked');
+  assert.equal(validateWithdrawal(balances, 38043, 'Seller', 'PK56 MEZN 0001 2345 6789 0123'), null);
 
   // Reject returns USD and PKR to available.
   withdrawals = applyWithdrawalDecision(withdrawals, 'w1', 'rejected', '');
@@ -231,10 +254,10 @@ check('premium USD Wallet UI + pay page + owner rate field', () => {
   assert.ok(create.includes('Setup pending'));
 });
 
-check('schema.sql ends with the exact revised delta23', () => {
-  const delta = read('supabase/delta23_pkr_safepay_wallet.sql');
+check('schema.sql ends with the exact delta25, delta24 mirrored', () => {
   const schema = read('supabase/schema.sql');
-  assert.ok(schema.endsWith(delta), 'fresh installs match delta23 byte for byte');
+  assert.ok(schema.includes(read('supabase/delta24_public_business_name.sql').trimEnd()), 'delta24 mirrored');
+  assert.ok(schema.endsWith(read('supabase/delta25_public_offline_message.sql')), 'fresh installs match delta25 byte for byte');
 });
 
 

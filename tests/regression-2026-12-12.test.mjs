@@ -55,9 +55,9 @@ const dashboard = readFileSync(new URL('../src/views/Dashboard.tsx', import.meta
 const aiHome = readFileSync(new URL('../src/views/AIHome.tsx', import.meta.url), 'utf8');
 const landingAgent = readFileSync(new URL('../src/components/LandingDemoAgent.tsx', import.meta.url), 'utf8');
 
-await check('Settings and Advanced get the active highlight', () => {
+await check('Settings gets the active highlight; duplicate Advanced row gone', () => {
   assert.ok(dashboard.includes("tab === 'settings' && !studioAgent ? ' active'"));
-  assert.ok(dashboard.includes("tab === 'overview' && !studioAgent ? ' active'"));
+  assert.ok(!dashboard.includes('side-advanced'), 'no duplicate Advanced Dashboard row');
 });
 
 await check('AI Home chat history persists across tab switches', () => {

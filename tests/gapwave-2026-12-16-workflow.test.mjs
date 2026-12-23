@@ -84,11 +84,11 @@ check('exact agentId flows to call/widget/dialer screens', () => {
 
 // 5. Notification dates ISO + legacy parse + seen on open.
 check('lead/support/call stamps are ISO', () => {
-  assert.match(data, /at: r\.created_at,/);
+  assert.match(data, /at: rowText\(r\.created_at\),/);
   assert.ok(!app.includes("at: new Date().toLocaleString('en-GB')"));
   assert.match(dash, /function nowStr\(\): string \{\n  return new Date\(\)\.toISOString\(\);/);
   assert.match(dash, /export function parseNotificationAt/);
-  assert.match(dash, /if \(!v\) markNotificationsSeen\(\)/);
+  assert.match(dash, /setNotifSnapshot\(\{ leads: newLeads, support: newSupport \}\);\s+markNotificationsSeen\(\);/);
 });
 
 // 6. Test-link chat booking/count/transcript + honest success.
@@ -114,11 +114,12 @@ check('payment_paid fires on verify paths in Dashboard', () => {
 check('studio model/publish/draft/SMS/WhatsApp', () => {
   assert.match(studio, /GEMINI_MODELS\.map/);
   assert.match(studio, /a\.botLlmModel \|\| a\.llmModel/);
-  assert.match(studio, /function applyClientEdits\(\)/);
-  assert.ok((studio.match(/applyClientEdits\(\);/g) ?? []).length >= 2);
-  assert.match(studio, /dv<string>\('studioTab', 'agent'\)/);
+  // 2026-12-22at: client identity patch is awaited, never fire-and-forget.
+  assert.match(studio, /async function applyClientEdits\(\): Promise<boolean>/);
+  assert.ok((studio.match(/await applyClientEdits\(\);/g) ?? []).length >= 2);
+  assert.match(studio, /resolveInitialStudioTab\(\s*p\.entryTab,\s*savedDraft\?\.studioTab,/);
   assert.match(studio, /botBusinessName, botWebsite, botTab,/);
-  assert.match(studio, /useState\(\(\) => dv\('smsEnabled', a\.smsEnabled \?\? false\)\)/);
+  assert.match(studio, /useState\(\(\) => dv\('smsEnabled', a\.smsEnabled \?\? false\) === true\)/);
   assert.match(studio, /waDigits\(p\.client\.contactPhone \|\| p\.client\.phone\)\.length >= 7/);
 });
 
@@ -133,7 +134,7 @@ check('signup normalizes phone with dial code and validates', () => {
 
 // 10. Pay page method details + reference + token state.
 check('pay page is method-specific with required reference', () => {
-  assert.match(pay, /export function payMethodKey/);
+  assert.match(pay, /export const payMethodKey = guardPayMethodKey/); // 2026-12-21: single source lib/paymentGuard
   assert.match(pay, /export function payReferenceRequired/);
   assert.match(pay, /methodKey === 'jazzcash'/);
   assert.match(pay, /referenceRequired && !reference\.trim\(\)/);
@@ -170,7 +171,7 @@ check('phone wallet errors are masked, top-ups deduped', () => {
   assert.ok(!phone.includes('error: error ? error.message : null'));
   assert.match(phone, /topupInFlight/);
   assert.match(phone, /\.eq\('status', 'pending'\)/);
-  assert.match(phone, /if \(walletRes\.error \|\| txnRes\.error\)/);
+  assert.match(phone, /if \(walletRes\.error \|\| txnRes\.error \|\| balanceRead === null\)/);
 });
 
 console.log(`\n${passed} checks passed`);

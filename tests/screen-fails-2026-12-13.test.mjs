@@ -58,6 +58,6 @@ check('brand draft helpers + LandingTab autosave/restore/clear', () => {
   for (const n of ['loadBrandDraft', 'saveBrandDraft', 'clearBrandDraft', 'BRAND_DRAFT_PREFIX']) assert.ok(drafts.includes(n), n);
   assert.ok(dash.includes('loadBrandDraft(draftId)'));
   assert.ok(dash.includes('saveBrandDraft(draftId, { name, shade, logoUrl })'));
-  assert.ok(dash.includes('clearBrandDraft(draftId); setMsg'));
+  assert.ok(dash.includes('clearBrandDraft(draftId); showMsg'));
 });
 console.log(`${passed} checks passed`);

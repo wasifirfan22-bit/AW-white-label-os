@@ -62,7 +62,7 @@ check('gemini-proxy falls back across models and returns 429 busy', () => {
 
 check('client surfaces provider 429 and AI Home shows diagnostic', () => {
   const gemini = src('src/lib/gemini.ts');
-  assert.match(gemini, /providerStatus === 429 \? 429 : res\.status/);
+  assert.match(gemini, /busy429 \? 429 : res\.status/, 'provider 429 surfaces as busy unless terminal code (22n)');
   const home = src('src/views/AIHome.tsx');
   assert.match(home, /AI error \$\{failure\.status\}/);
   assert.match(home, /server proxy not configured in this build/);

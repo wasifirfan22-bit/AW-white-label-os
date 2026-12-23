@@ -178,7 +178,7 @@ await check('loadSellerBrand: RPC, never throws, fallback on any miss', () => {
   assert.match(realData, /p_client_id: lookup\.clientId/);
   assert.match(realData, /p_pay_token: lookup\.payToken/);
   const body = realData.slice(realData.indexOf('export async function loadSellerBrand'));
-  assert.match(body.slice(0, 900), /catch \{[\s\S]*awFallbackBrand\(\)/);
+  assert.match(body.slice(0, 900), /catch \(err\) \{[\s\S]*awFallbackBrand\(\)/);
 });
 
 await check('bundles carry the brand (public agent, portal, pay link)', () => {

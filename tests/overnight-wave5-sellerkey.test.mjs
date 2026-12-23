@@ -138,8 +138,8 @@ check('seller-keys abuse limits: 20/min, 8 KB body cap', () => {
 check('seller-keys: JWT identity only, body seller_id ignored', () => {
   assert.ok(sellerKeysSrc.includes('/auth/v1/user'), 'JWT resolved via Supabase auth');
   assert.ok(sellerKeysSrc.includes("user.role === 'anon'"), 'anon key rejected');
-  assert.ok(sellerKeysSrc.includes('sellers?select=id,expires_at&user_id=eq.'), 'seller resolved from JWT uid');
-  assert.ok(sellerKeysSrc.includes('status=eq.active'), 'active seller only (mirrors my_seller_id)');
+  assert.ok(sellerKeysSrc.includes('sellers?select=id,status,expires_at&user_id=eq.'), 'seller resolved from JWT uid');
+  assert.ok(sellerKeysSrc.includes("action === 'set' && seller.status !== 'active'"), 'set requires active seller; status/delete stay available for own key');
   assert.ok(!sellerKeysSrc.includes('body.seller_id') && !sellerKeysSrc.includes('body.sellerId')
     && !sellerKeysSrc.includes('body.user_id') && !sellerKeysSrc.includes('body.userId'),
   'identity never read from body');
@@ -175,7 +175,7 @@ check('gemini-proxy: seller key path, honest failure (no silent platform retry)'
   assert.ok(proxySrc.includes('resolveSellerGeminiKey(authorization)'), 'seller lookup wired');
   assert.ok(proxySrc.includes('bearer === anonKey'), 'anon widget/demo skips seller lookup');
   assert.ok(proxySrc.includes('seller_secrets?select=llm_key_ciphertext,llm_key_iv'), 'ciphertext fetched server-side');
-  assert.ok(proxySrc.includes('callProvider(sellerKey ?? platformKey, candidate)'), 'seller key first');
+  assert.ok(proxySrc.includes('callProvider(sellerKey ?? platformKey, candidate,'), 'seller key first');
   assert.ok(!proxySrc.includes('retrying with platform key'), 'no silent platform retry');
   assert.ok(proxySrc.includes("code: 'seller_key_failed'"), 'honest seller-key error');
   assert.ok(proxySrc.includes('if (!sellerKey && !platformKey)'), '503 only when no key at all');

@@ -104,8 +104,8 @@ check('owner UI shows subscription warning honestly', () => {
 check('seller verify wires client_agent only behind monthly evidence, invoice first', () => {
   const fn = dash.slice(dash.indexOf('function realVerifyPaymentLink'), dash.indexOf('// Phone setups (real mode)'));
   assert.ok(fn.indexOf('await createInvoice(record)') < fn.indexOf('recordClientAgentSubscription'), 'Paid record first');
-  assert.ok(fn.includes('clientLinkIsMonthlyFee(link.label, link.amountPkr, client.monthlyPrice)'));
-  assert.ok(fn.includes('amount: link.amountPkr'));
+  assert.ok(fn.includes('clientLinkIsMonthlyFee(link.label, usdAmount, client.monthlyPrice)')); // USD value, not Safepay PKR charge
+  assert.ok(fn.includes('amount: usdAmount')); // subscription amount is USD (linkUsdAmount)
   assert.ok(fn.includes('subscription record could not be saved'), 'honest failure, payment stands');
   assert.ok(fn.includes('await loadReal(false)'), 'Billing/portal reflect saved row');
 });

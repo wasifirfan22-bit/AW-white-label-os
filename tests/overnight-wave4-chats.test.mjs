@@ -200,7 +200,7 @@ check('portal loads stored chats for client + seller preview', () => {
 
 check('conversations tab shows saved transcripts with timestamps', () => {
   assert.match(studio, /Chat transcripts/);
-  assert.match(studio, /p\.chats\.slice\(-50\)/);
+  assert.match(studio, /visibleChats\.slice\(-50\)/);
 });
 
 check('graceful degradation: persist/load never throw, no saved claim in widget', () => {

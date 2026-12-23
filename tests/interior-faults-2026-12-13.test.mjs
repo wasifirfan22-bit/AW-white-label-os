@@ -58,6 +58,6 @@ check('AI Home flush, logout, usage readable', () => {
   assert.ok(css.includes('.dash-layout.ai-home-full .dash-main { padding: 0; }'));
   assert.ok(home.includes('className="ai-logout"'));
   assert.ok(dash.includes('onLogout={p.onLogout}'));
-  assert.ok(home.includes('className="ai-usage"'));
+  assert.ok(!home.includes('className="ai-usage"'), 'usage line off first screen');
 });
 console.log(`interior-faults: ${passed} checks passed`);

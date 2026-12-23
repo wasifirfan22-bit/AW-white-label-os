@@ -6,6 +6,6 @@ const dash=fs.readFileSync('src/views/Dashboard.tsx','utf8');
 assert.ok(dash.includes('TUTORIAL_VIDEOS.map'));
 assert.ok(!dash.includes('Videos are Setup pending'));
 assert.ok(dash.includes('id="phone-numbers"')&&dash.includes('id="payments"')&&dash.includes('id="landing-page"'));
-assert.ok(fs.readFileSync('src/views/AIHome.tsx','utf8').includes('id="first-agent"'));
-assert.ok(fs.readFileSync('src/components/AgentStudio.tsx','utf8').includes('id="connect-widget"'));
+assert.ok(!fs.readFileSync('src/views/AIHome.tsx','utf8').includes('id="first-agent"'), 'tutorial block off first screen');
+assert.ok(!fs.readFileSync('src/components/AgentStudio.tsx','utf8').includes('id="connect-widget"'), 'tutorial off Connect');
 console.log('tutorial-videos ok');

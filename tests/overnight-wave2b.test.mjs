@@ -101,7 +101,7 @@ check('no seller key material rides along in extras', () => {
 
 // ---------- 3) client website wiring ----------
 check('data.ts client mapper reads website; updateClient writes it with missing-column fallback', () => {
-  assert.match(data, /website: r\.website \|\| undefined,/);
+  assert.match(data, /website: rowTrim\(r\.website\),/);
   assert.match(data, /if \(patch\.website !== undefined\) row\.website = patch\.website\.trim\(\) \|\| null;/);
   assert.match(data, /isMissingColumnError\(error, \['website'\]\)/);
   // fallback must be honest: it throws rather than claiming the save

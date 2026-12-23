@@ -112,7 +112,7 @@ check('checkout still revalidates promo at submit and latches double-submit', ()
 check('PKR checkout copy, honest setup-pending wording kept', () => {
   assert.ok(checkout.includes('formatPkr(total)}/year'));
   assert.ok(!checkout.includes('Card (Stripe)'), 'seller subscription is bank transfer only');
-  assert.ok(checkout.includes('Bank transfer (PKR)') && checkout.includes('Copy the IBAN exactly'));
+  assert.ok(checkout.includes('Bank transfer (PKR)') && checkout.includes('checkoutSendInstruction'));
   assert.ok(checkout.includes('payment screenshot') && checkout.includes('Pending owner verification'));
   assert.ok(!delta.includes('Rs '));
 });

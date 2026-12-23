@@ -16,7 +16,7 @@ ok(dash.includes('NAV_ICONS') && dash.includes('function NavIcon'), 'clean line 
 ok(dash.includes('side-logout') && dash.includes('onClick={p.onLogout}'), 'logout in sidebar bottom');
 ok(!dash.includes('<header className="dash-head">'), 'top black bar removed from seller interior');
 ok(!dash.includes('🔔') && !dash.includes('⚙ Settings'), 'no emoji in sidebar chrome');
-for (const label of ['Dashboard', 'AI Agents', 'Phone Numbers', 'Clients', 'Landing Page', 'Calendar', 'Payments', 'Client Billing', 'Help Videos', 'Support', 'Settings', 'Notifications']) {
+for (const label of ['Dashboard', 'AI Agents', 'Phone Numbers', 'Clients', 'Landing Page', 'Calendar', 'Payments', 'Client Billing', 'Support Inbox', 'Settings', 'Notifications']) {
   ok(dash.includes(`label: '${label}'`) || dash.includes(`>${label}<`) || dash.includes(`<span>${label}</span>`), `nav label kept: ${label}`);
 }
 

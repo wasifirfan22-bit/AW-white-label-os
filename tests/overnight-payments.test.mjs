@@ -72,8 +72,10 @@ check('public agent select is narrowed to mapped columns', () => {
 });
 
 check('owner CSV neutralises formula-injection cells', () => {
-  assert.ok(owner.includes(String.raw`/^[=+\-@\t\r]/.test(raw)`));
-  assert.ok(owner.includes("`'${raw}`"), 'prefix with single quote');
+  const guard = read('src/lib/ownerGuard.ts');
+  assert.ok(owner.includes('escapeCsvCell'), 'owner CSV uses shared escapeCsvCell');
+  assert.ok(guard.includes(String.raw`/^\s*[=+\-@\t\r]/.test(raw)`), 'guard incl. leading-space cells');
+  assert.ok(guard.includes("`'${raw}`"), 'prefix with single quote');
 });
 
 check('owner fee validation is PKR range before save', () => {

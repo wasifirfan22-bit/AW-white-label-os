@@ -103,7 +103,7 @@ check('Checkout no longer collects a country it cannot save', () => {
 
 check('Checkout submit has a synchronous duplicate-submit latch', () => {
   assert.match(checkout, /const submittingRef = useRef\(false\);/);
-  assert.match(checkout, /if \(\(!totalZero && \(!selectedMethod \|\| !receipt\)\) \|\| submittingRef\.current\) return;/);
+  assert.match(checkout, /if \(submittingRef\.current\) return;[\s\S]{0,300}?if \(!totalZero && \(!selectedMethod \|\| !receipt\)\) return;/);
   assert.match(checkout, /submittingRef\.current = true;/);
   // Latch flips before any await, so a second click in the same tick
   // (before the disabled state re-renders) cannot re-enter.
@@ -115,8 +115,9 @@ check('Checkout submit has a synchronous duplicate-submit latch', () => {
 
 check('Checkout latch releases only on retryable paths, stays on success', () => {
   const releases = checkout.match(/submittingRef\.current = false;/g) ?? [];
-  // promo re-check error, promo invalid, promo changed, submit error.
-  assert.equal(releases.length, 4);
+  // promo re-check error, promo invalid, promo changed, submit error,
+  // thrown submit wrapper (22ai).
+  assert.equal(releases.length, 5);
   const step3At = checkout.indexOf('setStep(3);');
   const lastReleaseAt = checkout.lastIndexOf('submittingRef.current = false;');
   assert.ok(lastReleaseAt < step3At, 'no release after success');

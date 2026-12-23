@@ -217,7 +217,13 @@ check('checkout top-up amount is server-derived, webhook credits idempotently', 
 
 check('dollar-only + no reference founder name in new files', () => {
   for (const [name, text] of [['panel', panel], ['sql', sql], ['telephony', telephony]]) {
-    assert.ok(!/\bPKR\b|\bRs\.|rupee/i.test(text), `${name} dollar-only`);
+    // gap-hunt 2026-12-24bd: telephony now carries the ported price
+    // guard, whose regexes legitimately name PKR/Rs/rupee to DETECT
+    // invented prices — that section is not pricing. Scan the rest.
+    const scanned = name === 'telephony'
+      ? text.replace(/\/\/ --- brain guard[\s\S]*?\/\/ --- end brain guard ---/, '')
+      : text;
+    assert.ok(!/\bPKR\b|\bRs\.|rupee/i.test(scanned), `${name} dollar-only`);
     assert.ok(!/afaq/i.test(text), `${name} founder name absent`);
   }
 });

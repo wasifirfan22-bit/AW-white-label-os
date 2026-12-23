@@ -27,8 +27,8 @@ check('normalise strips spaces/brackets/dashes and 00 -> +', () => {
 check('international format required (leading +)', () => {
   assert.equal(validateInternationalNumber('020 7946 0958', '+44').ok, false);
   assert.equal(validateInternationalNumber('442079460958', '+44').ok, false);
-  assert.equal(validateInternationalNumber('+44 20 7946 0958', '+44').ok, true);
-  assert.equal(validateInternationalNumber('0044 20 7946 0958', '+44').ok, true);
+  assert.equal(validateInternationalNumber('+44 20 7123 4567', '+44').ok, true);
+  assert.equal(validateInternationalNumber('0044 20 7123 4567', '+44').ok, true);
 });
 
 check('number must match selected country dial code when known', () => {
@@ -61,7 +61,7 @@ check('SIP host hostname rules', () => {
 check('SIP username required and normalised for saving', () => {
   const base = {
     kind: 'sip', agentId: 'a1', agentType: 'both', country: 'United Kingdom',
-    dialCode: '+44', existingNumber: '+44 20 7946 0958', sipHost: 'sip.provider.com',
+    dialCode: '+44', existingNumber: '+44 20 7123 4567', sipHost: 'sip.provider.com',
   };
   assert.equal(validatePhoneSetup({ ...base, sipUsername: '' }).ok, false);
   assert.equal(validatePhoneSetup({ ...base, sipUsername: '  ' }).ok, false);
@@ -69,7 +69,7 @@ check('SIP username required and normalised for saving', () => {
   assert.equal(ok.ok, true);
   assert.equal(ok.normalized.sipUsername, 'trunk-user');
   assert.equal(ok.normalized.sipHost, 'sip.provider.com');
-  assert.equal(ok.normalized.existingNumber, '+442079460958');
+  assert.equal(ok.normalized.existingNumber, '+442071234567');
 });
 
 // ---------- validation: agent ----------
@@ -84,23 +84,23 @@ check('agent required; chat-only agent rejected', () => {
 check('forwarding validation end to end', () => {
   const ok = validatePhoneSetup({
     kind: 'forwarding', agentId: 'a1', agentType: 'both', country: 'United Kingdom',
-    dialCode: '+44', existingNumber: '+44 (20) 7946-0958',
+    dialCode: '+44', existingNumber: '+44 (20) 7123-4567',
   });
   assert.equal(ok.ok, true);
-  assert.equal(ok.normalized.existingNumber, '+442079460958');
+  assert.equal(ok.normalized.existingNumber, '+442071234567');
 });
 
 // ---------- dedupe ----------
 check('dedupe same kind+number+agent, cancelled/rejected ignored', () => {
   const existing = [{
     kind: 'forwarding', agentId: 'a1', country: 'United Kingdom',
-    existingNumber: '+442079460958', status: 'setup_pending',
+    existingNumber: '+442071234567', status: 'setup_pending',
   }];
   const input = {
     kind: 'forwarding', agentId: 'a1', agentType: 'both', country: 'United Kingdom',
-    dialCode: '+44', existingNumber: '+44 20 7946 0958',
+    dialCode: '+44', existingNumber: '+44 20 7123 4567',
   };
-  assert.equal(isDuplicatePhoneSetup(input, '+442079460958', existing), true);
+  assert.equal(isDuplicatePhoneSetup(input, '+442071234567', existing), true);
   assert.equal(validatePhoneSetup(input, existing).ok, false);
   assert.match(validatePhoneSetup(input, existing).errors[0], /already recorded/);
   // Different agent or different kind is not a duplicate.
@@ -133,12 +133,12 @@ check('structured summary carries kind/country/number/host/username/agent/status
   const line = phoneSetupSummary(
     {
       kind: 'sip', agentId: 'a1', country: 'United Kingdom',
-      existingNumber: '+442079460958', sipHost: 'sip.provider.com',
+      existingNumber: '+442071234567', sipHost: 'sip.provider.com',
       sipUsername: 'trunk-user', status: 'setup_pending',
     },
     'Glow Assistant',
   );
-  for (const part of ['SIP / BYON', 'United Kingdom', '+442079460958', 'sip.provider.com', 'trunk-user', 'Glow Assistant', 'Setup pending']) {
+  for (const part of ['SIP / BYON', 'United Kingdom', '+442071234567', 'sip.provider.com', 'trunk-user', 'Glow Assistant', 'Setup pending']) {
     assert.ok(line.includes(part), part);
   }
   assert.equal(phoneSetupKindLabel('new'), 'New number request');
@@ -217,7 +217,9 @@ check('types/store: PhoneSetup + phoneSetups default []', () => {
   assert.ok(read('src/lib/types.ts').includes('phoneSetups: PhoneSetup[]'));
   const store = read('src/lib/store.ts');
   assert.ok((store.match(/phoneSetups: \[\]/g) ?? []).length >= 2);
-  assert.ok(store.includes('parsed.phoneSetups ?? []'));
+  // 2026-12-23z: stored phoneSetups now normalise in demoStoreGuard
+  // (corrupt value falls back to [], unknown status stays pending).
+  assert.ok(read('src/lib/demoStoreGuard.ts').includes('phoneSetups: rows(raw.phoneSetups, [],'));
 });
 
 check('delta12: sip_username, update revoked, insert pinned to setup_pending', () => {
@@ -241,7 +243,7 @@ check('dollar-only phone copy and no reference founder name in owned files', () 
   }
   const dash = read('src/views/Dashboard.tsx');
   const numbers = dash.slice(dash.indexOf('function NumbersTab'), dash.indexOf('function ProspectsTab'));
-  assert.ok(numbers.includes('/number/month'));
+  assert.ok(numbers.includes('advanced-phone-billing'), 'rates behind Advanced details');
   assert.ok(!/PKR|Rs\.|rupee/i.test(numbers));
 });
 

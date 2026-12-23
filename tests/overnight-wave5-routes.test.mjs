@@ -98,7 +98,7 @@ check('internal transitions keep the hash in sync (refresh/back honest)', () => 
   assert.ok(app.includes("window.location.hash = '#/login';"), 'goLogin sets #/login');
   assert.ok(app.includes("window.location.hash = '#/dashboard';"), 'goSellerDashboard sets #/dashboard');
   assert.equal((app.match(/setScreen\(\{ kind: 'dashboard' \}\)/g) || []).length, 1, 'only goSellerDashboard sets dashboard directly');
-  assert.ok(app.includes('onOpenPortal={(clientId) => { window.location.hash = `#/portal/${clientId}`;'));
+  assert.ok(app.includes('onOpenPortal={(clientId) => { portalFromDashboardRef.current = true; window.location.hash = `#/portal/${clientId}`;'));
   assert.ok(app.includes('onOpenLanding={goHome}'), 'landing transition clears hash');
 });
 

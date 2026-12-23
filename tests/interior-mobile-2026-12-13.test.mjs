@@ -20,7 +20,7 @@ ok(css.includes('.side-scroll::-webkit-scrollbar { width: 4px; }'), 'slim scroll
 ok(/\.link-row input \{[^}]*font-size: 12\.5px/.test(css), 'URL field smaller font');
 // 6 studio header one row + opens on Agent tab
 ok(css.includes('flex-wrap: wrap; flex: 1 1 320px'), 'studio actions wrap inside card');
-ok(studio.includes("const saved = dv<string>('studioTab', 'agent')") && studio.includes("? (saved as StudioTab) : 'agent'"), 'Edit Agent opens on Agent tab (or restored draft tab)');
+ok(studio.includes('resolveInitialStudioTab(') && studio.includes('p.entryTab,'), 'Edit Agent opens on Agent tab (entry intent wins)');
 // 7 equal-height agent cards
 ok(css.includes('.agent-card { height: 100%;'), 'agent cards equal height');
 ok(css.includes('.agent-card .row-actions { margin-top: auto;'), 'card actions pinned bottom');

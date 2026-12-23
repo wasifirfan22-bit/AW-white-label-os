@@ -166,7 +166,7 @@ check('no founder name, no price figures, no live-telephony promise', () => {
 });
 
 check('view wires brand lookup, CTA, unavailable and title via brand mark', () => {
-  assert.match(view, /loadSellerBrand\(\{ sellerId \}\)/, 'real mode resolves brand by seller id');
+  assert.match(view, /loadSellerBrandResult\(\{ sellerId \}\)/, 'real mode resolves brand by seller id');
   assert.match(view, /brandFromLocalBrand\(demoBrand\)/, 'demo mode uses local seller brand');
   assert.match(view, /sellerLandingState\(brand, loading\)/);
   assert.match(view, /clientSignupHash\(sellerId\)/, 'CTA targets the join route');

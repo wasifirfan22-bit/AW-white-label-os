@@ -89,7 +89,7 @@ check('classify: exact match found; NXDOMAIN/wrong/empty not_found; SERVFAIL err
   assert.equal(pure.classifyDohAnswer(
     { Status: 0, Answer: [{ type: 16, data: `"AW-VERIFY=${SELLER}"` }] }, expected).state, 'not_found');
   assert.equal(pure.classifyDohAnswer({ Status: 2 }, expected).state, 'error');
-  assert.equal(pure.classifyDohAnswer(null, expected).state, 'not_found');
+  assert.equal(pure.classifyDohAnswer(null, expected).state, 'error');
   assert.deepEqual(pure.parseTxtAnswers({ Answer: [{ type: 5, data: 'x.example.' }] }), []);
   assert.equal(pure.txtValuesMatch([expected], ''), false);
 });

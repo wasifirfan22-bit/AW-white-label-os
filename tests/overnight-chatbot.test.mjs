@@ -61,12 +61,15 @@ check('offlineState: seller offline message wins, honest default otherwise', () 
   assert.ok(!offlineState({ status: 'paused' }).message.includes('leave a message'));
 });
 
-check('lead intent: real booking/order/contact words fire', () => {
+check('lead intent: real booking/order/contact-me action phrases fire', () => {
   assert.equal(isLeadIntent('I want to book an appointment'), true);
   assert.equal(isLeadIntent('booking please'), true);
   assert.equal(isLeadIntent('I would like to order'), true);
-  assert.equal(isLeadIntent('how do I contact you?'), true);
+  assert.equal(isLeadIntent('please contact me'), true);
   assert.equal(isLeadIntent('book karna hai'), true);
+  // Information question (2026-12-21u): brain answers first, no hijack
+  // into name+phone collection.
+  assert.equal(isLeadIntent('how do I contact you?'), false);
 });
 
 check('lead intent: substrings inside other words never fire', () => {
@@ -145,13 +148,17 @@ check('source: previewAgent carries every unsaved bot/agent field', () => {
     assert.ok(block.includes(field), `previewAgent missing ${field}`);
   }
   assert.ok(studio.includes('businessName={previewBusinessName}'), 'preview business name from botBusinessName');
-  assert.ok(studio.includes("dv('botGoal', a.botGoal || a.chatbotGoal"), 'botGoal initialiser fixed');
+  assert.ok(studio.includes("dvt('botGoal', a.botGoal || a.chatbotGoal"), 'botGoal initialiser fixed');
 });
 
 check('source: embed snippet escapes attributes, iframe is sandboxed', () => {
   const studio = src('src/components/AgentStudio.tsx');
-  assert.ok(studio.includes('data-agent="${escapeHtmlAttr(a.id)}"'));
-  assert.ok(studio.includes('data-business="${escapeHtmlAttr(previewBusinessName)}"'));
+  // Snippet building moved to src/lib/embedSnippet.ts (2026-12-21
+  // gap-hunt): attributes still escaped there, studio calls the builder.
+  assert.ok(studio.includes('buildEmbedSnippet({'));
+  const snippetLib = src('src/lib/embedSnippet.ts');
+  assert.ok(snippetLib.includes("['data-agent', agentId]"));
+  assert.ok(snippetLib.includes('escapeHtmlAttr(v)'));
   assert.ok(studio.includes('sandbox="allow-scripts'), 'preview iframe sandbox');
   assert.ok(!studio.includes("}.com`"), 'no guessed .com domain');
   assert.ok(studio.includes('savedWebsiteUrl(p.client?.website || a.website)'));

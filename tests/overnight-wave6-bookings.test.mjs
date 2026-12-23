@@ -189,7 +189,7 @@ await check('sortBookings: soonest real appointment first, free-text last by rec
   const sooner = mkBooking({ id: 'sooner', appointmentAt: '2026-12-14T11:00:00.000Z', appointmentTimezone: TZ });
   const vagueOld = mkBooking({ id: 'vague-old', appointment: 'Friday evening', at: '2026-12-10T05:00:00.000Z' });
   const vagueNew = mkBooking({ id: 'vague-new', appointment: 'tomorrow evening', at: '2026-12-12T05:00:00.000Z' });
-  const sorted = sortBookings([later, vagueNew, sooner, vagueOld]);
+  const sorted = sortBookings([later, vagueNew, sooner, vagueOld], undefined, NOW);
   assert.deepEqual(sorted.map((b) => b.id), ['sooner', 'later', 'vague-old', 'vague-new']);
 });
 
@@ -232,7 +232,7 @@ await check('wiring: every creation path parses in agent timezone and persists',
   assert.ok(testLink.includes('parseAppointmentDateTime(appointment'));
   assert.ok(testLink.includes('timezone: bundle.agent.timezone'));
   const dash = read('src/views/Dashboard.tsx');
-  assert.ok(dash.includes('sortBookings('));
+  assert.ok(dash.includes('groupBookings('));
   assert.ok(dash.includes('formatBookingAppointment(b, agent?.timezone)'));
   assert.ok(dash.includes('bookingCalendarInput(b, client?.businessName, agent?.timezone)'));
   assert.ok(dash.includes('No exact date/time captured'));

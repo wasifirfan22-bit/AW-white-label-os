@@ -60,17 +60,16 @@ const aiHome = readFileSync(new URL('../src/views/AIHome.tsx', import.meta.url),
 const dashboard = readFileSync(new URL('../src/views/Dashboard.tsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
-await check('AI Home orb is a mic button with visible Listening and blocked-mic hint', () => {
-  assert.ok(aiHome.includes("className={`ai-orb ${listening ? 'listening' : ''}`}"));
-  assert.ok(aiHome.includes("aria-label={listening ? 'Stop listening' : 'Talk to Ava'}"));
-  assert.ok(aiHome.includes('Listening… speak now, tap Ava again to stop.'));
+await check('AI Home mic button with visible Listening and blocked-mic hint', () => {
+  assert.ok(aiHome.includes("className={`ai-mic ${listening ? 'listening' : ''}`}"));
+  assert.ok(aiHome.includes('Listening… speak now, tap the mic again to stop.'));
   assert.ok(aiHome.includes('Microphone is blocked — allow mic access for this site'));
-  assert.ok(!aiHome.includes('<div className={`ai-orb'), 'orb is no longer an aria-hidden div');
+  assert.ok(!aiHome.includes('ai-orb'), 'orb off the empty first screen');
 });
 
-await check('pill shows checking until a real answer, connected only when ready', () => {
-  assert.ok(aiHome.includes("'AI checking…'"));
-  assert.ok(aiHome.includes("aiStatus === 'ready'\n              ? 'AI connected'"));
+await check('AI status pill off the empty first screen', () => {
+  assert.ok(!aiHome.includes('AI checking'));
+  assert.ok(!aiHome.includes('ai-status'));
 });
 
 await check('active sidebar item highlight persists over hover', () => {
