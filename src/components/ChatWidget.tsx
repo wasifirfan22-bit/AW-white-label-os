@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
-  answerQuestionDetailed, answerSourceLabel, buildKnowledge, enabledFields,
-  clampCustomWidth, fieldPlaceholder, fieldPrompt, isLeadIntent, leadCaptureEnabled,
-  offlineState, validateField, validPrefilled, waitTimeMs,
+  answerQuestionDetailed, answerSourceLabel, applyCollectionAnswer, buildKnowledge, enabledFields,
+  chatAcceptsMessages, clampCustomWidth, conversationLanguage, fieldPlaceholder, fieldPrompt, isLeadIntent,
+  leadCaptureEnabled, offlineState, safeWidgetColor, validPrefilled, waitTimeMs, widgetGreeting, widgetTextOnColor,
 } from '../lib/chatbot';
 import { isRealMode } from '../lib/supabase';
-import { ackFor, classifyIntent, conversationalFieldPrompt, detectLanguageStyle, extractGivenDetails, isInterruption } from '../lib/brain';
-import { widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
+import { abandonReply, ackFor, alreadyCapturedReply, availabilityReply, classifyIntent, conversationalFieldPrompt, extractGivenDetails, isAvailabilityQuestion, type LanguageStyle } from '../lib/brain';
+import { DEFAULT_WIDGET, widgetThemeColor, type Agent, type ChatMessage, type KnowledgeSource, type WidgetIcon } from '../lib/types';
 
 interface Props {
   agent: Agent;
@@ -37,6 +37,27 @@ interface Props {
   preview?: boolean;
   /** Demo sandbox: anon rate-limited AI path, ignore any session. */
   demoMode?: boolean;
+  /**
+   * Start with the chat panel open. The public embed passes this:
+   * the visitor already clicked "Chat with us" on the client site,
+   * so a second click inside the iframe is a dead step
+   * (gap-hunt 2026-12-21).
+   */
+  defaultOpen?: boolean;
+  /**
+   * Chatbot Builder live preview only: when the seller edits the
+   * greeting, refresh the preview's first bubble so the edit is
+   * visible at once. Never set on public/visitor widgets.
+   */
+  livePreview?: boolean;
+  /**
+   * Fill the parent frame (the client-site iframe panel): the chat
+   * box takes the whole panel instead of floating fixed inside it
+   * over the embed page heading, and there is no in-chat close
+   * button — the loader's "Close chat" button on the client page is
+   * the one control. Never set outside the embed iframe.
+   */
+  fill?: boolean;
 }
 
 /**
@@ -112,8 +133,8 @@ export function WidgetIconMark({ icon, size = 18, iconUrl }: { icon: WidgetIcon;
   );
 }
 
-export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent, preview, demoMode }: Props) {
-  const [open, setOpen] = useState(false);
+export default function ChatWidget({ agent, businessName, messages, sources, onMessages, onLead, accent, preview, demoMode, defaultOpen, livePreview, fill }: Props) {
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
   // Sends are serialised: while a reply (or a lead save) is in flight the
@@ -129,7 +150,21 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   // A lead whose save honestly failed — kept so the visitor can retry
   // without re-typing every field.
   const [pendingLead, setPendingLead] = useState<PendingLead | null>(null);
+  // Name + phone already captured successfully in this chat session:
+  // a second booking reuses them (new booking fields still collected)
+  // and a second unknown/escalation never re-collects or duplicates
+  // the lead.
+  const [sessionIdentity, setSessionIdentity] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  // Auto-scroll only while the visitor is already near the bottom (or
+  // just sent a message): a reply landing while they scroll up to
+  // re-read history must not yank the panel back down.
+  const stickToBottomRef = useRef(true);
+  const prevOpenRef = useRef(Boolean(defaultOpen));
+  const wasBusyRef = useRef(false);
+  const boxId = useId();
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const timersRef = useRef<Map<number, () => void>>(new Map());
@@ -140,26 +175,38 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   const allFields = enabledFields(agent);
   const fields = leadOnly ? allFields.filter((f) => f.key === 'name' || f.key === 'phone') : allFields;
   const currentField = collecting ? fields[fieldIdx] : undefined;
-  const w = agent.widget;
+  // Corrupt/legacy agent rows may carry no widget object at all.
+  const w = agent.widget ?? DEFAULT_WIDGET;
   // The client-facing widget uses the widget colour theme chosen in Bot
   // Builder → Appearance (Classic is black, matching the dashboard).
-  const shade = widgetThemeColor(w);
+  const shade = safeWidgetColor(widgetThemeColor(w));
+  const shadeText = widgetTextOnColor(shade);
   // Custom width 0 / blank / junk falls back to the 360px default.
   const boxWidth = w.size === 'custom' ? clampCustomWidth(w.customWidth) : undefined;
+  // Preview (Builder frame / embed page): cap the custom width by the
+  // container, not the viewport — inside the Builder preview frame a
+  // viewport-based cap let the box clip off the frame's left edge on
+  // mobile. The real embed widget (no preview) is unchanged.
   const boxStyle: React.CSSProperties =
     w.size === 'custom'
-      ? { width: boxWidth, maxWidth: 'calc(100vw - 32px)' }
+      ? { width: boxWidth, maxWidth: preview ? 'calc(100% - 28px)' : 'calc(100vw - 32px)' }
       : {};
-  const fabStyle: React.CSSProperties =
-    w.size === 'custom'
-      ? { background: shade, width: boxWidth, maxWidth: 'calc(100vw - 32px)', justifyContent: 'center' }
-      : { background: shade };
+  // Custom size sets the chat BOX width only — the closed pill stays
+  // pill-sized instead of stretching 280-480px across the page.
+  const fabStyle: React.CSSProperties = { background: shade, color: shadeText };
   const posClass = w.position === 'left' ? ' pos-left' : '';
 
   // Honest bot state from the seller's own Bot Builder settings.
   const waitMs = waitTimeMs(agent);
   const leadCapture = leadCaptureEnabled(agent);
   const offline = offlineState(agent);
+  // Draft/paused agent: Away means away — no chat, booking or lead
+  // capture behind the label. The seller's Builder live preview may
+  // test-chat only while its preview agent is online; when the
+  // seller switches that preview to Offline (gap-hunt 2026-12-23e)
+  // the widget must behave exactly as it does for a real visitor —
+  // offline message shown, input disabled — or the preview lies.
+  const acceptsMessages = !offline.offline && chatAcceptsMessages(agent, { livePreview });
   const headerSubline = offline.offline
     ? `${businessName} · Away`
     : waitMs > 0
@@ -181,21 +228,140 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     };
   }, []);
 
+  // The exact first bubble a fresh visitor gets: greeting online,
+  // offline message (plus a direct-contact line only when lead
+  // capture is off) while away.
+  const firstBubbleText = offline.offline
+    ? offline.message + (leadCapture
+      ? ''
+      : ` Please contact ${businessName} directly${agent.transferPhone ? ` on ${agent.transferPhone}` : ''}.`)
+    : widgetGreeting(agent);
+
   useEffect(() => {
     if (open && messages.length === 0) {
-      const first = offline.offline
-        ? offline.message + (leadCapture
-          ? ''
-          : ` Please contact ${businessName} directly${agent.transferPhone ? ` on ${agent.transferPhone}` : ''}.`)
-        : agent.firstMessage || agent.greeting;
-      onMessages([{ role: 'agent', text: first, at: new Date().toISOString() }]);
+      onMessages([{ role: 'agent', text: firstBubbleText, at: new Date().toISOString() }]);
+    }
+    // messages.length: clearing the transcript while the panel is open
+    // (Builder "Reset preview chat") must bring the greeting back at
+    // once, not leave a blank panel until close/reopen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, messages.length]);
+
+  // Builder preview: greeting AND offline-message edits show
+  // immediately (including clearing either back to its default, and
+  // lead-capture / transfer-number edits changing the away suffix).
+  // Only the lone first agent bubble is refreshed — once the seller
+  // test-chats, their conversation is never rewritten.
+  useEffect(() => {
+    if (!livePreview) return;
+    if (messages.length === 1 && messages[0].role === 'agent' && messages[0].text !== firstBubbleText) {
+      onMessages([{ ...messages[0], text: firstBubbleText }]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [livePreview, firstBubbleText]);
+
+  // Builder preview reset / Online-Offline switch: the parent clears
+  // the transcript, but this widget's collection state survived — a
+  // seller who reset mid-booking got the greeting back, yet their
+  // next test message was still swallowed as the pending field
+  // answer (and a stale Retry button / captured identity lingered).
+  // A transcript shrinking to empty/greeting-only in live preview is
+  // a fresh visitor: clear every piece of per-chat state with it.
+  const prevMsgCountRef = useRef(messages.length);
+  useEffect(() => {
+    const prev = prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+    if (!livePreview) return;
+    if (messages.length < prev && messages.length <= 1) {
+      setCollecting(false);
+      setLeadOnly(false);
+      setFieldIdx(0);
+      setCollected({});
+      setLeadNote('');
+      setPendingLead(null);
+      setSessionIdentity({});
+      setAnswerSource(null);
+    }
+  }, [livePreview, messages.length]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !open) return;
+    const last = messages[messages.length - 1];
+    if (!stickToBottomRef.current && last?.role !== 'user') return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
+  }, [messages, typing, open, pendingLead]);
+
+  // Keyboard flow: opening the panel moves focus into the input (the
+  // launcher unmounts, so focus would otherwise drop to <body> and a
+  // keyboard visitor tabs from the top of the page); closing returns
+  // focus to the launcher. The embed iframe (fill) focuses on mount —
+  // the visitor already clicked "Chat with us" on the client site.
+  // A defaultOpen direct link does NOT steal focus on page load.
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (open && !wasOpen) {
+      stickToBottomRef.current = true;
+      if (acceptsMessages) inputRef.current?.focus({ preventScroll: true });
+    } else if (!open && wasOpen) {
+      fabRef.current?.focus({ preventScroll: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, typing, open, pendingLead]);
+    if (fill && acceptsMessages) inputRef.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sending disables the Send/Retry button while it holds focus, which
+  // drops focus to <body>; when the reply lands, put focus back in the
+  // input — but only if focus was actually dropped, never stealing it
+  // from wherever the visitor (or seller in the Builder) moved to.
+  useEffect(() => {
+    if (busy) { wasBusyRef.current = true; return; }
+    if (!wasBusyRef.current) return;
+    wasBusyRef.current = false;
+    if (open && acceptsMessages && document.activeElement === document.body) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
+
+  // Embed handshake: tell the loader on the client page that the chat
+  // really loaded, so a blocked/slow iframe gets an honest fallback
+  // instead of a blank panel. No data rides in the message; the
+  // loader verifies source + origin before trusting it.
+  useEffect(() => {
+    if (!fill) return;
+    try { window.parent.postMessage({ type: 'aw-widget-ready' }, '*'); } catch { /* loader fallback covers it */ }
+  }, [fill]);
+
+  // Embed iframe (fill): Escape must close even when focus is not
+  // inside the chat box — offline, the input is disabled and there
+  // is no focusable element in the frame, so the box-level handler
+  // never fired and the loader's own Escape listener never sees
+  // keys typed inside the iframe. Window-level, fill only.
+  useEffect(() => {
+    if (!fill) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeChat();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fill]);
+
+  function closeChat() {
+    if (fill) {
+      // No in-chat close button in the iframe: ask the loader (which
+      // owns the one Close control) to close the panel.
+      try { window.parent.postMessage({ type: 'aw-widget-close' }, '*'); } catch { /* nothing else can close it */ }
+      return;
+    }
+    setOpen(false);
+  }
 
   /**
    * Show the typing bubble, then the reply, honouring the seller's wait
@@ -210,8 +376,20 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       const id = window.setTimeout(() => {
         timersRef.current.delete(id);
         if (mountedRef.current) {
-          onMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
-          setTyping(false);
+          try {
+            // Preview reset while this reply was in flight: the parent
+            // transcript is back to empty/greeting-only, so appending
+            // to the pre-reset base would resurrect the cleared chat.
+            const resetUnderReply = livePreview
+              && messagesRef.current.length <= 1
+              && base.length > messagesRef.current.length;
+            if (!resetUnderReply) {
+              onMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
+            }
+          } finally {
+            // A throwing parent handler must not leave "Typing…" stuck.
+            setTyping(false);
+          }
         }
         resolve();
       }, delay);
@@ -219,13 +397,32 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     });
   }
 
-  function leadSavedText(): string {
-    return isRealMode
-      ? `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm.`
-      : `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm. (Demo: the lead has been saved in the Leads list of the seller dashboard.)`;
+  // Sticky conversation language: short field answers ("Ali", a phone
+  // number) detect as English, so per-message detection flipped a
+  // Roman Urdu booking to English halfway through (gap-hunt 2026-12-22b).
+  function chatLanguage(extraText?: string): LanguageStyle {
+    const texts = messagesRef.current.filter((m) => m.role === 'user').map((m) => m.text);
+    if (extraText) texts.push(extraText);
+    return conversationLanguage(texts);
   }
 
-  function leadFailedText(): string {
+  function leadSavedText(lang: LanguageStyle = chatLanguage()): string {
+    // Sample/preview snapshot: nothing was saved anywhere, so never
+    // claim the details were sent (gap-hunt 2026-12-22aj).
+    if (demoMode || preview) {
+      if (lang === 'roman-urdu') return 'Ho gaya! Ye sample demo hai, is liye details kahin save ya bheji nahi gayin — asal website par ye seedha business ko jayengi.';
+      if (lang === 'urdu-script') return 'ہو گیا! یہ نمونہ ڈیمو ہے، اس لیے تفصیلات کہیں محفوظ یا بھیجی نہیں گئیں — اصل ویب سائٹ پر یہ براہ راست کاروبار کو جائیں گی۔';
+      return 'All done! This is a sample demo, so your details were not saved or sent anywhere — on the real website they would go straight to the business.';
+    }
+    const demo = isRealMode ? '' : ' (Demo: the lead has been saved in the Leads list of the seller dashboard.)';
+    if (lang === 'roman-urdu') return `Ho gaya! Aap ki details ${businessName} ko bhej di hain. Team jald call karke confirm karegi.${demo}`;
+    if (lang === 'urdu-script') return `ہو گیا! آپ کی تفصیلات ${businessName} کو بھیج دی ہیں۔ ٹیم جلد کال کر کے تصدیق کرے گی۔${demo}`;
+    return `All done! Your details have been sent to ${businessName}. The team will call you shortly to confirm.${demo}`;
+  }
+
+  function leadFailedText(lang: LanguageStyle = chatLanguage()): string {
+    if (lang === 'roman-urdu') return `Maazrat — aap ki details abhi ${businessName} ko nahi bheji ja sakin, kuch save nahi hua. Neeche "Retry sending details" dabaa kar dobara koshish karein${agent.transferPhone ? `, ya ${businessName} se seedha ${agent.transferPhone} par rabta karein` : ''}.`;
+    if (lang === 'urdu-script') return `معذرت — آپ کی تفصیلات ابھی ${businessName} کو نہیں بھیجی جا سکیں، کچھ محفوظ نہیں ہوا۔ نیچے "Retry sending details" دبا کر دوبارہ کوشش کریں${agent.transferPhone ? `، یا ${businessName} سے براہ راست ${agent.transferPhone} پر رابطہ کریں` : ''}۔`;
     return `Sorry — I could not send your details to ${businessName} just now, so nothing has been saved yet. Please tap "Retry sending details" below to try again${agent.transferPhone ? `, or contact ${businessName} directly on ${agent.transferPhone}` : ''}.`;
   }
 
@@ -261,6 +458,7 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
     setLeadNote('');
     if (saved) {
       setPendingLead(null);
+      if (data.name && data.phone) setSessionIdentity({ name: data.name, phone: data.phone });
       await agentReply(base, leadSavedText(), startedAt);
     } else {
       // Honest failure: do not claim the details were sent. Keep them for
@@ -271,13 +469,16 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   }
 
   async function retryLead() {
-    if (!pendingLead || busyRef.current) return;
+    if (!pendingLead || busyRef.current || !acceptsMessages) return;
     busyRef.current = true;
     setBusy(true);
     try {
       const saved = await saveLead(pendingLead);
       if (!mountedRef.current) return;
       if (saved) {
+        if (pendingLead.data.name && pendingLead.data.phone) {
+          setSessionIdentity({ name: pendingLead.data.name, phone: pendingLead.data.phone });
+        }
         setPendingLead(null);
         await agentReply(messagesRef.current, leadSavedText());
       } else {
@@ -291,14 +492,18 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
 
   async function send() {
     const text = draft.trim();
-    if (!text || busyRef.current) return;
+    if (!text || busyRef.current || !acceptsMessages) return;
     busyRef.current = true;
     setBusy(true);
     const startedAt = Date.now();
+    stickToBottomRef.current = true;
+    let sentBase: ChatMessage[] = messages;
     try {
       setDraft('');
       const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
+      sentBase = withUser;
       onMessages(withUser);
+      const lang = chatLanguage(text);
 
       // Lead capture was switched off mid-collection (live preview): stop
       // collecting at once and answer normally instead.
@@ -311,33 +516,66 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         setLeadNote('');
       }
 
-      // Side question mid-booking: answer it, then resume collection.
-      if (collectingNow && currentField && isInterruption(text)) {
-        const history = withUser.slice(0, -1).slice(-6).map((m) => ({ role: m.role, text: m.text }));
-        const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, {
-          agent, history, channel: 'chat', leadCapture, forceAnon: demoMode,
-        });
-        if (!mountedRef.current) return;
-        setAnswerSource(answerSourceLabel(result.source));
-        await agentReply(withUser, `${result.text} ${conversationalFieldPrompt(currentField, detectLanguageStyle(text))}`, startedAt);
-        return;
-      }
-
-      // Data-collection flow: ask each enabled field in turn.
+      // Collection turn (shared logic with the test call): abandon
+      // phrases exit politely with nothing saved, corrections and
+      // multi-field answers merge and resume at the next missing
+      // field, a real side question is answered first, a pause
+      // stores nothing.
       if (collectingNow && currentField) {
-        const err = validateField(currentField, text, { timezone: agent.timezone });
-        if (err) {
-          await agentReply(withUser, err, startedAt);
+        const turn = applyCollectionAnswer(fields, collected, fieldIdx, text, { timezone: agent.timezone, lang });
+        if (turn.kind === 'abandon') {
+          setCollecting(false);
+          setLeadOnly(false);
+          setFieldIdx(0);
+          setCollected({});
+          setLeadNote('');
+          await agentReply(withUser, abandonReply(lang), startedAt);
           return;
         }
-        const data = { ...collected, [currentField.key]: text };
-        setCollected(data);
-        const next = fieldIdx + 1;
-        if (next >= fields.length) {
-          await finishCollection(withUser, data, startedAt);
+        if (turn.kind === 'question') {
+          const history = withUser.slice(0, -1).slice(-6).map((m) => ({ role: m.role, text: m.text }));
+          const result = await answerQuestionDetailed(text, buildKnowledge(agent, sources), businessName, {
+            agent, history, channel: 'chat', leadCapture, forceAnon: demoMode,
+            unsavedPreview: Boolean(livePreview),
+          });
+          if (!mountedRef.current) return;
+          setAnswerSource(answerSourceLabel(result.source));
+          setCollected(turn.data);
+          if (turn.nextIndex === -1 && turn.applied.length) {
+            await agentReply(withUser, result.text, startedAt);
+            await finishCollection(
+              [...withUser, { role: 'agent', text: result.text, at: new Date().toISOString() }],
+              turn.data,
+              startedAt,
+            );
+          } else {
+            const resumeIdx = turn.nextIndex >= 0 ? turn.nextIndex : fieldIdx;
+            setFieldIdx(resumeIdx);
+            await agentReply(withUser, `${result.text} ${conversationalFieldPrompt(fields[resumeIdx], lang)}`, startedAt);
+          }
+          return;
+        }
+        if (turn.kind === 'invalid') {
+          await agentReply(withUser, turn.error ?? 'Please enter it again.', startedAt);
+          return;
+        }
+        if (turn.kind === 'pause') {
+          const pauseText = lang === 'roman-urdu'
+            ? 'Koi baat nahi, aaram se bata dein.'
+            : lang === 'urdu-script'
+              ? 'کوئی بات نہیں، آرام سے بتا دیں۔'
+              : 'No problem, take your time.';
+          await agentReply(withUser, `${pauseText} ${conversationalFieldPrompt(currentField, lang)}`, startedAt);
+          return;
+        }
+        // merged / single: ask only the next field still missing.
+        setCollected(turn.data);
+        if (turn.nextIndex === -1) {
+          await finishCollection(withUser, turn.data, startedAt);
         } else {
-          setFieldIdx(next);
-          await agentReply(withUser, conversationalFieldPrompt(fields[next], detectLanguageStyle(text), ackFor(text.trim(), detectLanguageStyle(text))), startedAt);
+          setFieldIdx(turn.nextIndex);
+          const heard = turn.applied.map((k) => turn.data[k]).filter(Boolean).join(', ');
+          await agentReply(withUser, conversationalFieldPrompt(fields[turn.nextIndex], lang, ackFor(heard, lang)), startedAt);
         }
         return;
       }
@@ -354,9 +592,12 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
       const intentNow = classifyIntent(text);
       if (leadCapture && isLeadIntent(text) && intentNow !== 'change' && intentNow !== 'escalation') {
         const given = extractGivenDetails(text);
-        const lang = detectLanguageStyle(text);
-        const prefilled = validPrefilled(fields, given, { timezone: agent.timezone });
-        const firstMissing = fields.findIndex((f) => !prefilled[f.key]);
+        // Second booking in this session: name/phone already captured
+        // are reused, never re-asked; new booking fields (service,
+        // time…) are still collected. Details in this message win.
+        const reused = validPrefilled(allFields, sessionIdentity, { timezone: agent.timezone });
+        const prefilled = { ...reused, ...validPrefilled(allFields, given, { timezone: agent.timezone }) };
+        const firstMissing = allFields.findIndex((f) => !prefilled[f.key]);
         setLeadOnly(false);
         setLeadNote(`Lead from widget: "${text}"`);
         if (firstMissing === -1) {
@@ -367,12 +608,40 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         setCollecting(true);
         setFieldIdx(firstMissing);
         setCollected(prefilled);
-        const heard = Object.values(prefilled).filter(Boolean).join(', ');
+        const heard = Object.values(validPrefilled(allFields, given, { timezone: agent.timezone })).filter(Boolean).join(', ');
+        const already = reused.name && reused.phone
+          ? (lang === 'roman-urdu' ? ' Aap ka naam aur number pehle se mere paas hai.'
+            : lang === 'urdu-script' ? ' آپ کا نام اور نمبر پہلے سے میرے پاس ہے۔'
+            : ' I already have your name and number.')
+          : '';
+        // Availability question (gap-hunt 2026-12-23u): collection
+        // starts here, but the opening must not imply the asked
+        // slot is free — honest availability wording first
+        // (availabilityReply's first sentence, acknowledging the
+        // requested time), then already/heard, team-confirm and
+        // the field prompt. Normal booking opening unchanged;
+        // lead capture OFF never reaches this branch.
+        const availOpening = isAvailabilityQuestion(text)
+          ? availabilityReply(businessName, { lang, leadCapture: true, requestedTime: given.appointment })
+            .split(/ (?=Share your name|Apna naam|اپنا نام)/)[0]
+          : null;
+        const heardNote = heard
+          ? (lang === 'roman-urdu' ? ` ${heard} note kar liya.`
+            : lang === 'urdu-script' ? ` ${heard} نوٹ کر لیا۔`
+            : ` I've noted ${heard}.`)
+          : '';
+        const teamConfirm = lang === 'roman-urdu' ? ' Team confirm karke bata degi.'
+          : lang === 'urdu-script' ? ' ٹیم تصدیق کر کے بتائے گی۔'
+          : ' The team will confirm it.';
         await agentReply(
           withUser,
-          lang === 'roman-urdu'
-            ? `Zaroor, booking kar deta hoon.${heard ? ` ${heard} note kar liya.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`
-            : `Of course, let's get you booked.${heard ? ` I've noted ${heard}.` : ''} ${conversationalFieldPrompt(fields[firstMissing], lang)}`,
+          availOpening
+            ? `${availOpening}${already}${heardNote}${teamConfirm} ${conversationalFieldPrompt(allFields[firstMissing], lang)}`
+            : lang === 'roman-urdu'
+              ? `Zaroor, booking kar deta hoon.${already}${heard ? ` ${heard} note kar liya.` : ''} ${conversationalFieldPrompt(allFields[firstMissing], lang)}`
+              : lang === 'urdu-script'
+                ? `ضرور، بکنگ کر دیتا ہوں۔${already}${heard ? ` ${heard} نوٹ کر لیا۔` : ''} ${conversationalFieldPrompt(allFields[firstMissing], lang)}`
+                : `Of course, let's get you booked.${already}${heard ? ` I've noted ${heard}.` : ''} ${conversationalFieldPrompt(allFields[firstMissing], lang)}`,
           startedAt,
         );
         return;
@@ -389,25 +658,56 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
         channel: 'chat',
         leadCapture,
         forceAnon: demoMode,
+        unsavedPreview: Boolean(livePreview),
       });
       if (!mountedRef.current) return;
       setAnswerSource(answerSourceLabel(result.source));
+      if (leadCapture && result.needsLead && sessionIdentity.name && sessionIdentity.phone) {
+        // Name + phone already captured this session: answer honestly
+        // without re-collecting or creating a duplicate lead.
+        await agentReply(withUser, alreadyCapturedReply(result.text, lang), startedAt);
+        return;
+      }
       if (leadCapture && result.needsLead) {
         // Unknown or escalation: honest reply, then collect name + phone so
-        // the business follows up instead of losing the visitor.
+        // the business follows up instead of losing the visitor. Details
+        // already in the message are prefilled, never re-asked.
+        const leadFields = allFields.filter((f) => f.key === 'name' || f.key === 'phone');
+        const givenLead = validPrefilled(leadFields, extractGivenDetails(text), { timezone: agent.timezone });
+        setLeadNote(`Callback request from widget: "${text}"`);
+        if (leadFields.every((f) => givenLead[f.key])) {
+          setLeadOnly(true);
+          setCollected(givenLead);
+          await finishCollection(withUser, givenLead, startedAt);
+          return;
+        }
+        const firstMissing = leadFields.findIndex((f) => !givenLead[f.key]);
         setLeadOnly(true);
         setCollecting(true);
-        setFieldIdx(0);
-        setCollected({});
-        setLeadNote(`Callback request from widget: "${text}"`);
+        setFieldIdx(firstMissing);
+        setCollected(givenLead);
         await agentReply(
           withUser,
-          `${result.text} ${fieldPrompt(allFields.find((f) => f.key === 'name') ?? allFields[0])}`,
+          `${result.text} ${fieldPrompt(leadFields[firstMissing] ?? leadFields[0], lang)}`,
           startedAt,
         );
         return;
       }
       await agentReply(withUser, result.text, startedAt);
+    } catch {
+      // The brain/save path threw: the visitor's message is in the
+      // transcript but no reply was coming and the rejection was
+      // unhandled. Answer honestly instead of silent dead air.
+      if (mountedRef.current) {
+        setTyping(false);
+        const lang = chatLanguage();
+        const sorry = lang === 'roman-urdu'
+          ? 'Maazrat, kuch masla ho gaya aur jawab nahi bhej saka. Barah-e-karam dobara koshish karein.'
+          : lang === 'urdu-script'
+            ? 'معذرت، کچھ مسئلہ ہو گیا اور جواب نہیں بھیج سکا۔ براہ کرم دوبارہ کوشش کریں۔'
+            : 'Sorry, something went wrong and I could not reply. Please try again.';
+        await agentReply(sentBase, sorry, startedAt).catch(() => undefined);
+      }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -417,22 +717,54 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
   if (!open) {
     return (
       <button
-        className={`widget-fab size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}`}
+        type="button"
+        ref={fabRef}
+        className={`widget-fab size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}${fill ? ' widget-fill' : ''}`}
         style={fabStyle}
         onClick={() => setOpen(true)}
-        aria-label="Open chat"
+        aria-label={`Chat with us — ${businessName}`}
+        aria-haspopup="dialog"
+        aria-controls={boxId}
         aria-expanded={false}
       >
-        <WidgetIconMark icon={w.icon} iconUrl={w.iconUrl} /> Chat with us
+        {/* Avatar wins on the launcher, exactly like the client-site
+            loader (public/widget.js) and the Bot Builder preview —
+            the in-app launcher used to show the icon mark instead,
+            so the preview diverged from the published widget
+            (gap-hunt 2026-12-22as). */}
+        {safeWidgetImageUrl(w.avatarUrl) ? (
+          <img src={safeWidgetImageUrl(w.avatarUrl)} alt="" referrerPolicy="no-referrer" className="widget-fab-avatar" aria-hidden="true" />
+        ) : (
+          <WidgetIconMark icon={w.icon} iconUrl={w.iconUrl} />
+        )} Chat with us
       </button>
     );
   }
 
-  const initials = agent.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
+  const displayName = String(agent.name ?? '').trim() || 'Your assistant';
+  const initials = displayName.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
+  // Screen-reader announcements: replies and typing were visual-only.
+  const lastAgentText = [...messages].reverse().find((m) => m.role === 'agent')?.text ?? '';
+  const fieldInputProps: React.InputHTMLAttributes<HTMLInputElement> = currentField?.key === 'phone'
+    ? { type: 'tel', autoComplete: 'tel', inputMode: 'tel' }
+    : currentField?.key === 'email'
+      ? { type: 'email', autoComplete: 'email', inputMode: 'email' }
+      : currentField?.key === 'name'
+        ? { type: 'text', autoComplete: 'name' }
+        : currentField?.key === 'address'
+          ? { type: 'text', autoComplete: 'street-address' }
+          : { type: 'text' };
 
   return (
-    <div className={`widget-box size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}`} style={boxStyle} role="dialog" aria-label={`${businessName} chat`}>
-      <div className="widget-head" style={{ background: shade }}>
+    <div
+      id={boxId}
+      className={`widget-box size-${w.size}${posClass}${preview ? ' widget-preview-mode' : ''}${fill ? ' widget-fill' : ''}`}
+      style={fill ? undefined : boxStyle}
+      role="dialog"
+      aria-label={`${businessName} chat`}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeChat(); } }}
+    >
+      <div className="widget-head" style={{ background: shade, color: shadeText }}>
         <div className="widget-head-main">
           {safeWidgetImageUrl(w.avatarUrl) ? (
             <img src={safeWidgetImageUrl(w.avatarUrl)} alt="" referrerPolicy="no-referrer" className="widget-avatar" />
@@ -440,19 +772,26 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
             <span className="widget-avatar fallback" aria-hidden="true">{initials}</span>
           )}
           <div>
-            <strong>{agent.name}</strong>
+            <strong>{displayName}</strong>
             <div className="widget-sub">{headerSubline}</div>
           </div>
         </div>
-        <button className="widget-close" onClick={() => setOpen(false)} aria-label="Close chat" aria-expanded={true}>✕</button>
+        {!fill && <button type="button" className="widget-close" onClick={closeChat} aria-label="Close chat" aria-expanded={true}>✕</button>}
       </div>
-      <div className="widget-body" ref={scrollRef}>
+      <div
+        className="widget-body"
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
         {preview && answerSource && <p className="muted small" style={{ padding: '4px 12px 0' }}>Preview only — last answer: {answerSource}</p>}
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
         ))}
-        {typing && <div className="bubble agent typing">Typing…</div>}
-        {pendingLead && !typing && (
+        {typing && <div className="bubble agent typing" aria-hidden="true">Typing…</div>}
+        {pendingLead && acceptsMessages && !typing && (
           <button
             type="button"
             className="btn small"
@@ -464,16 +803,27 @@ export default function ChatWidget({ agent, businessName, messages, sources, onM
           </button>
         )}
       </div>
+      <div className="widget-sr-only" aria-live="polite" aria-atomic="true">
+        {typing ? `${displayName} is typing…` : lastAgentText}
+      </div>
       <div className="widget-input">
         <input
+          ref={inputRef}
+          {...fieldInputProps}
           value={draft}
+          maxLength={2000}
+          enterKeyHint="send"
           onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder={currentField ? fieldPlaceholder(currentField) : 'Type your question…'}
-          aria-label="Type your question"
-          disabled={busy}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) send(); }}
+          placeholder={!acceptsMessages ? 'Away — chat is unavailable right now' : currentField ? fieldPlaceholder(currentField, chatLanguage()) : 'Type your question…'}
+          aria-label={!acceptsMessages ? 'Chat unavailable — away' : currentField ? currentField.label : 'Type your question'}
+          // Not disabled while a reply is pending: disabling the focused
+          // input dropped focus to <body> after every message, and the
+          // visitor could not type the next one. send() is already
+          // serialised by busyRef; Enter during a reply keeps the draft.
+          disabled={!acceptsMessages}
         />
-        <button onClick={send} style={{ background: shade }} disabled={busy}>Send</button>
+        <button type="button" onClick={send} style={{ background: shade, color: shadeText }} disabled={busy || !acceptsMessages}>Send</button>
       </div>
     </div>
   );

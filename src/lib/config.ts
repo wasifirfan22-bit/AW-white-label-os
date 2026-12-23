@@ -25,9 +25,19 @@ export function sanePkrFee(v: number | null | undefined): number | null {
 export function effectiveYearlyFee(s: { yearlyFeePkr: number; foundingFeePkr: number | null }): number {
   return sanePkrFee(s.foundingFeePkr) ?? sanePkrFee(s.yearlyFeePkr) ?? SEED_YEARLY_FEE_PKR;
 }
+/** True when the displayed fee is the seed fallback, not an owner-saved
+ *  PKR fee — public pages must label it indicative, never present the
+ *  fallback as the owner's set price. */
+export function yearlyFeeIsFallback(s: { yearlyFeePkr: number; foundingFeePkr: number | null }): boolean {
+  return sanePkrFee(s.foundingFeePkr) === null && sanePkrFee(s.yearlyFeePkr) === null;
+}
 export function formatPkr(amount: number): string {
   const n = Number.isFinite(amount) ? amount : 0;
-  return `Rs ${n.toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
+  // Sign before the currency ("-Rs 1,234", never "Rs -1,234"), and a
+  // value that rounds to zero at display precision is "Rs 0", never
+  // "Rs -0" (calculator losses of a few paisa hit exactly that).
+  const body = Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 });
+  return `${n < 0 && Number(body.replace(/,/g, '')) > 0 ? '-' : ''}Rs ${body}`;
 }
 
 // Optional monthly extras (phone number rent, custom domain). Owner
@@ -64,8 +74,11 @@ export function currencySymbol(_code?: string): string {
 }
 export function formatMoney(amount: number, _code: string = DEFAULT_CURRENCY): string {
   const n = Number.isFinite(amount) ? amount : 0;
-  const body = n.toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 });
-  return `$${body}`;
+  // Sign before the symbol ("-$1,234.50", never "$-1,234.5" — the
+  // income calculator shows real losses), and a value that rounds to
+  // zero at display precision is "$0", never "$-0".
+  const body = Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 });
+  return `${n < 0 && Number(body.replace(/,/g, '')) > 0 ? '-' : ''}$${body}`;
 }
 export function formatUsd(amount: number): string { return formatMoney(amount, 'USD'); }
 

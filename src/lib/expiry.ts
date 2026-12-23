@@ -15,11 +15,46 @@ export const EXPIRING_SOON_DAYS = 30;
 export type ExpiryStatus = 'none' | 'active' | 'expiring-soon' | 'expired';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+// Non-padded month/day ('2026-2-3') is still a date-only value: it
+// must get end-of-day semantics, not the UTC-midnight instant the
+// bare Date parser gives it (access cut at the START of that day).
+const DATE_ONLY = /^(\d{4})-(\d{1,2})-(\d{1,2})$/;
 
-/** Same calendar date one year later (365 days keeps it simple and testable). */
+function dateOnlyParts(value: unknown): { y: number; m: number; d: number } | null {
+  if (typeof value !== 'string') return null;
+  const m = DATE_ONLY.exec(value.trim());
+  return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
+}
+
+/** A corrupt `now` must not NaN-compare its way to "active" forever. */
+function validNow(now: Date): Date {
+  return now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+}
+
+/** Stored status, normalised: ' Active ' is active, junk is neither. */
+function normStatus(status: unknown): string {
+  return typeof status === 'string' ? status.trim().toLowerCase() : '';
+}
+
+/** Non-blank expiry text (blank means "no expiry set", like null). */
+function hasExpiryText(expiresAt: unknown): boolean {
+  return typeof expiresAt === 'string' && expiresAt.trim() !== '';
+}
+
+/**
+ * Same calendar date one year later (UTC, time-of-day kept).
+ * A flat +365 days short-changed sellers across a leap day:
+ * 1 Mar 2023 + 365d landed on 29 Feb 2024, a day short of the
+ * paid year. 29 Feb clamps to 28 Feb in the non-leap year.
+ */
 export function addYear(date: Date): Date {
-  return new Date(date.getTime() + 365 * 24 * 60 * 60 * 1000);
+  const next = new Date(date.getTime());
+  const day = next.getUTCDate();
+  next.setUTCDate(1);
+  next.setUTCFullYear(next.getUTCFullYear() + 1);
+  const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+  next.setUTCDate(Math.min(day, lastDay));
+  return next;
 }
 
 /**
@@ -29,18 +64,31 @@ export function addYear(date: Date): Date {
  * like 2026-02-30, which Date would silently turn into 2 Mar).
  */
 export function parseExpiry(expiresAt: string | null | undefined): Date | null {
-  if (!expiresAt) return null;
-  const m = DATE_ONLY.exec(expiresAt.trim());
-  if (m) {
-    const end = new Date(`${expiresAt.trim()}T23:59:59.999Z`);
-    if (Number.isNaN(end.getTime())) return null;
+  if (typeof expiresAt !== 'string' || !expiresAt.trim()) return null;
+  const value = expiresAt.trim();
+  const parts = dateOnlyParts(value);
+  if (parts) {
+    const end = new Date(Date.UTC(parts.y, parts.m - 1, parts.d, 23, 59, 59, 999));
     // Reject impossible calendar dates that rolled into the next month.
-    if (end.getUTCFullYear() !== Number(m[1]) || end.getUTCMonth() + 1 !== Number(m[2]) || end.getUTCDate() !== Number(m[3])) {
+    if (end.getUTCFullYear() !== parts.y || end.getUTCMonth() + 1 !== parts.m || end.getUTCDate() !== parts.d) {
       return null;
     }
     return end;
   }
-  const end = new Date(expiresAt);
+  // Full ISO datetime only (space separator / short offset tolerated,
+  // as Postgres emits). Anything else is ambiguous or rolls over in
+  // Date parsing — "05/06/2027" (May 6 or 5 June?) and an impossible
+  // "2027-02-31T10:00:00Z" (silently 3 March) must not read as a
+  // real expiry a seller is then shown Active against.
+  const iso = value.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)?$/i,
+  );
+  if (!iso) return null;
+  const [y, m, d, hh, mm, ss] = iso.slice(1, 7).map((part) => (part === undefined ? 0 : Number(part)));
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() + 1 !== m || probe.getUTCDate() !== d
+    || hh > 23 || mm > 59 || ss > 59) return null;
+  const end = new Date(value);
   return Number.isNaN(end.getTime()) ? null : end;
 }
 
@@ -48,13 +96,13 @@ export function parseExpiry(expiresAt: string | null | undefined): Date | null {
 export function daysUntilExpiry(expiresAt: string | null | undefined, now: Date = new Date()): number | null {
   const end = parseExpiry(expiresAt);
   if (!end) return null;
-  return Math.floor((end.getTime() - now.getTime()) / DAY_MS);
+  return Math.floor((end.getTime() - validNow(now).getTime()) / DAY_MS);
 }
 
 export function expiryStatus(expiresAt: string | null | undefined, now: Date = new Date()): ExpiryStatus {
   const end = parseExpiry(expiresAt);
   if (!end) return 'none';
-  const diff = end.getTime() - now.getTime();
+  const diff = end.getTime() - validNow(now).getTime();
   if (diff <= 0) return 'expired';
   if (diff <= EXPIRING_SOON_DAYS * DAY_MS) return 'expiring-soon';
   return 'active';
@@ -66,13 +114,17 @@ export function isSellerExpired(expiresAt: string | null | undefined, now: Date 
 
 /** Short human label for the owner dashboard, e.g. "Expires 12 Jan 2027". */
 export function expiryLabel(expiresAt: string | null | undefined, now: Date = new Date()): string {
-  if (!expiresAt) return 'No expiry set';
+  if (!hasExpiryText(expiresAt)) {
+    return expiresAt == null || (typeof expiresAt === 'string' && !expiresAt.trim())
+      ? 'No expiry set' : 'Expiry date invalid';
+  }
   const end = parseExpiry(expiresAt);
   if (!end) return 'Expiry date invalid';
   // Date-only values name a calendar day — format that exact day (UTC),
   // not the local date of the end-of-day instant, which shifts by zone.
-  const date = DATE_ONLY.test(expiresAt.trim())
-    ? new Date(`${expiresAt.trim()}T12:00:00Z`).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  const parts = dateOnlyParts(expiresAt);
+  const date = parts
+    ? new Date(Date.UTC(parts.y, parts.m - 1, parts.d, 12)).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
     : end.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
   if (expiryStatus(expiresAt, now) === 'expired') return `Expired ${date}`;
   const days = daysUntilExpiry(expiresAt, now) as number;
@@ -90,8 +142,15 @@ export function sellerDisplayStatus(
   status: string,
   expiresAt: string | null | undefined,
   now: Date = new Date(),
-): 'Active' | 'Suspended' | 'Expired' | 'Expiring soon' {
-  if (status !== 'active') return 'Suspended';
+): 'Active' | 'Suspended' | 'Expired' | 'Expiring soon' | 'Expiry date invalid' | 'Unknown' {
+  const stored = normStatus(status);
+  if (stored === 'suspended') return 'Suspended';
+  // Only a stored 'active' may read Active — a corrupt/unknown status
+  // used to be labelled Suspended, and an unparseable expiry Active.
+  if (stored !== 'active') return 'Unknown';
+  if (hasExpiryText(expiresAt) && !parseExpiry(expiresAt)) return 'Expiry date invalid';
+  if (expiresAt != null && !hasExpiryText(expiresAt)
+    && !(typeof expiresAt === 'string' && !expiresAt.trim())) return 'Expiry date invalid';
   const derived = expiryStatus(expiresAt, now);
   if (derived === 'expired') return 'Expired';
   if (derived === 'expiring-soon') return 'Expiring soon';
@@ -109,10 +168,15 @@ export function subscriptionStatusLabel(
   periodEnd: string | null | undefined,
   now: Date = new Date(),
 ): string {
-  if (storedStatus !== 'active') {
-    return storedStatus ? storedStatus.charAt(0).toUpperCase() + storedStatus.slice(1) : 'Unknown';
+  const stored = normStatus(storedStatus);
+  if (stored !== 'active') {
+    // 'ACTIVE' / ' active ' with a past period end used to print
+    // verbatim — an expired subscription still claiming Active.
+    return stored ? stored.charAt(0).toUpperCase() + stored.slice(1) : 'Unknown';
   }
-  if (periodEnd && !parseExpiry(periodEnd)) return 'Expiry date invalid';
+  if (periodEnd != null && hasExpiryText(periodEnd) && !parseExpiry(periodEnd)) return 'Expiry date invalid';
+  if (periodEnd != null && !hasExpiryText(periodEnd)
+    && !(typeof periodEnd === 'string' && !periodEnd.trim())) return 'Expiry date invalid';
   const derived = expiryStatus(periodEnd, now);
   if (derived === 'expired') return 'Expired';
   if (derived === 'expiring-soon') return 'Expiring soon';
@@ -125,5 +189,7 @@ export function isSubscriptionLive(
   periodEnd: string | null | undefined,
   now: Date = new Date(),
 ): boolean {
-  return storedStatus === 'active' && expiryStatus(periodEnd, now) !== 'expired' && (!periodEnd || parseExpiry(periodEnd) !== null);
+  if (normStatus(storedStatus) !== 'active') return false;
+  if (periodEnd == null || (typeof periodEnd === 'string' && !periodEnd.trim())) return true;
+  return parseExpiry(periodEnd) !== null && expiryStatus(periodEnd, now) !== 'expired';
 }

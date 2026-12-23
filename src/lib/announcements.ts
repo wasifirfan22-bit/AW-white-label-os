@@ -50,6 +50,7 @@ export type AnnouncementState = 'active' | 'inactive' | 'expired';
  * undefined when the value cannot be parsed.
  */
 export function parseAnnouncementExpiry(raw: string | null | undefined): string | null | undefined {
+  if (raw != null && typeof raw !== 'string') return undefined;
   const v = (raw ?? '').trim();
   if (!v) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
@@ -60,6 +61,22 @@ export function parseAnnouncementExpiry(raw: string | null | undefined): string 
     if (d.getFullYear() !== y || d.getMonth() + 1 !== m || d.getDate() !== day) return undefined;
     return d.toISOString();
   }
+  // Full ISO datetime only. Anything else ("05/06/2027" — May 6 or
+  // 5 June?) is ambiguous, and an impossible ISO datetime
+  // ("2026-02-31T10:00:00Z") silently rolls over to 3 March in
+  // Date parsing — both must reject instead of expiring on a day
+  // the owner never picked.
+  const iso = v.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i,
+  );
+  if (!iso) return undefined;
+  const [, y, m, day, hh, mm, ss] = iso.map((part, i) => (i === 0 ? part : Number(part))) as
+    [string, number, number, number, number, number, number];
+  const probe = new Date(Date.UTC(y, m - 1, day));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() + 1 !== m || probe.getUTCDate() !== day) {
+    return undefined;
+  }
+  if (hh > 23 || mm > 59 || (ss !== undefined && !Number.isNaN(ss) && ss > 59)) return undefined;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
 }
@@ -69,8 +86,8 @@ export function validateAnnouncement(
   now: Date = new Date(),
 ): { ok: true; value: { title: string; body: string; expiresAt: string | null } }
   | { ok: false; error: string } {
-  const title = (input.title ?? '').trim();
-  const body = (input.body ?? '').trim();
+  const title = typeof input?.title === 'string' ? input.title.trim() : '';
+  const body = typeof input?.body === 'string' ? input.body.trim() : '';
   if (!title) return { ok: false, error: 'Please enter a title for the announcement.' };
   if (title.length > ANNOUNCEMENT_TITLE_MAX) {
     return { ok: false, error: `Title is too long — keep it to ${ANNOUNCEMENT_TITLE_MAX} characters or less.` };
@@ -79,11 +96,14 @@ export function validateAnnouncement(
   if (body.length > ANNOUNCEMENT_BODY_MAX) {
     return { ok: false, error: `Message is too long — keep it to ${ANNOUNCEMENT_BODY_MAX} characters or less.` };
   }
-  const expiresAt = parseAnnouncementExpiry(input.expiresAt);
+  const expiresAt = parseAnnouncementExpiry(input?.expiresAt);
   if (expiresAt === undefined) {
     return { ok: false, error: 'The expiry date could not be read — pick a date or leave it blank for no expiry.' };
   }
-  if (expiresAt !== null && new Date(expiresAt).getTime() <= now.getTime()) {
+  // A corrupt `now` NaN-compared past every expiry, accepting an
+  // already-expired announcement as valid.
+  const at = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  if (expiresAt !== null && new Date(expiresAt).getTime() <= at.getTime()) {
     return { ok: false, error: 'The expiry date is already in the past — pick a future date or leave it blank.' };
   }
   return { ok: true, value: { title, body, expiresAt } };
@@ -92,8 +112,18 @@ export function validateAnnouncement(
 // ---------- Pure visibility logic ----------
 
 export function announcementState(a: Announcement, now: Date = new Date()): AnnouncementState {
-  if (!a.active) return 'inactive';
-  if (a.expiresAt && new Date(a.expiresAt).getTime() <= now.getTime()) return 'expired';
+  // Strict true: a corrupt truthy active ("false" string) must not
+  // banner. A corrupt expiry fails closed (expired) instead of
+  // NaN-comparing its way to live forever.
+  if (!a || a.active !== true) return 'inactive';
+  if (a.expiresAt != null && a.expiresAt !== '') {
+    // Non-string expiry is corrupt data, not an epoch to trust; a
+    // corrupt `now` must not NaN-compare an expired row back to live.
+    const expiresMs = typeof a.expiresAt === 'string'
+      ? new Date(a.expiresAt).getTime() : Number.NaN;
+    const at = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+    if (Number.isNaN(expiresMs) || expiresMs <= at.getTime()) return 'expired';
+  }
   return 'active';
 }
 
@@ -107,8 +137,28 @@ export function visibleAnnouncements(
   dismissedIds: Iterable<string>,
   now: Date = new Date(),
 ): Announcement[] {
-  const dismissed = new Set(dismissedIds);
-  return list.filter((a) => isAnnouncementLive(a, now) && !dismissed.has(a.id));
+  const dismissed = new Set(
+    dismissedIds && typeof dismissedIds !== 'string'
+      && typeof (dismissedIds as Iterable<string>)[Symbol.iterator] === 'function'
+      ? [...dismissedIds].filter((x) => typeof x === 'string')
+      : [],
+  );
+  // One banner per announcement, newest first. Dedupe AFTER the live
+  // check: an inactive duplicate arriving first used to shadow the
+  // live row with the same id, hiding a real announcement. A row
+  // with no id/title/body is corrupt — it bannered blank.
+  const seen = new Set<string>();
+  return (Array.isArray(list) ? list : [])
+    .filter((a) => a && typeof a.id === 'string' && a.id.trim()
+      && typeof a.title === 'string' && a.title.trim()
+      && typeof a.body === 'string' && a.body.trim()
+      && isAnnouncementLive(a, now) && !dismissed.has(a.id)
+      && !seen.has(a.id) && (seen.add(a.id), true))
+    .sort((x, y) => {
+      const xMs = Date.parse(x.createdAt);
+      const yMs = Date.parse(y.createdAt);
+      return (Number.isNaN(yMs) ? 0 : yMs) - (Number.isNaN(xMs) ? 0 : xMs);
+    });
 }
 
 // ---------- Demo store (localStorage, same browser only, capped) ----------
@@ -128,12 +178,35 @@ function storage(): Storage | null {
   }
 }
 
+/** Keep only well-shaped rows: corrupt localStorage entries (null,
+ *  missing fields, "false" active) used to crash the seller banner. */
+function normalizeDemoAnnouncements(list: unknown): Announcement[] {
+  if (!Array.isArray(list)) return [];
+  const out: Announcement[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !r.id
+      || typeof r.title !== 'string' || typeof r.body !== 'string') continue;
+    out.push({
+      id: r.id,
+      title: r.title,
+      body: r.body,
+      active: r.active === true,
+      createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
+      expiresAt: typeof r.expiresAt === 'string' ? r.expiresAt : null,
+      createdBy: typeof r.createdBy === 'string' ? r.createdBy : null,
+    });
+  }
+  return out;
+}
+
 export function loadDemoAnnouncements(): Announcement[] {
   try {
     const raw = storage()?.getItem(DEMO_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Announcement[];
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) return normalizeDemoAnnouncements(parsed);
     }
   } catch { /* fall through to memory */ }
   return [...demoMemory];
@@ -152,7 +225,7 @@ function saveDemoAnnouncements(list: Announcement[]): Announcement[] {
 }
 
 function dismissedKey(sellerKey: string): string {
-  const k = (sellerKey ?? '').trim();
+  const k = typeof sellerKey === 'string' ? sellerKey.trim() : '';
   return k ? `${DISMISSED_PREFIX}:${k}` : DISMISSED_PREFIX;
 }
 
@@ -169,8 +242,10 @@ export function loadDismissedAnnouncements(sellerKey: string): string[] {
 }
 
 export function dismissAnnouncement(sellerKey: string, id: string): string[] {
+  if (typeof id !== 'string' || !id.trim()) return loadDismissedAnnouncements(sellerKey);
   const key = dismissedKey(sellerKey);
-  const next = [id, ...loadDismissedAnnouncements(sellerKey).filter((x) => x !== id)]
+  const cleanId = id.trim();
+  const next = [cleanId, ...loadDismissedAnnouncements(sellerKey).filter((x) => x !== cleanId)]
     .slice(0, DISMISSED_CAP);
   try {
     const s = storage();

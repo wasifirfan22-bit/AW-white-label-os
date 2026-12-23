@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { supabase, type ClientRow, type SellerRow } from './supabase';
+import { persistedAuthSessionKeys } from './signOutGuard';
 
 export type { Session };
 
@@ -60,11 +61,12 @@ export function parseAuthCallbackHash(hash: string): AuthCallback | null {
   }
   const type = params.get('type');
   if (!type) return null;
-  if (type === 'recovery') {
-    // A recovery link without a token cannot create a session (it was
-    // truncated or already used) — report it like an expired link
-    // instead of showing a set-password form that can only fail.
-    if (!params.get('access_token')) {
+  if (!params.get('access_token')) {
+    // A known email-link type without a token cannot create a session
+    // (truncated copy, or the link was already used) — report it like
+    // an expired link instead of landing on "Page not found" with no
+    // way forward. Unknown types stay unrelated hashes.
+    if (['recovery', 'signup', 'invite', 'magiclink', 'email_change'].includes(type)) {
       return {
         kind: 'error',
         error: 'access_denied',
@@ -72,12 +74,12 @@ export function parseAuthCallbackHash(hash: string): AuthCallback | null {
         description: 'Email link is invalid or has expired',
       };
     }
-    return { kind: 'recovery' };
+    return null;
   }
+  if (type === 'recovery') return { kind: 'recovery' };
   // Other email links (e.g. sign-up confirmation): the auth client
   // turns the token into a session; the app just routes normally.
-  if (params.get('access_token')) return { kind: 'session', type };
-  return null;
+  return { kind: 'session', type };
 }
 
 /** Where reset/confirmation emails should send the user back to: the
@@ -93,6 +95,12 @@ export function passwordResetRedirectUrl(origin: string, pathname: string): stri
  * or null when acceptable. Pure — unit-tested. */
 export function validateNewPassword(password: string, confirm: string): string | null {
   if (password.length < 6) return 'Password is too short. Please use at least 6 characters.';
+  // Six spaces "pass" a length check but are impossible to retype
+  // reliably at sign-in — reject an all-whitespace password plainly.
+  if (!password.trim()) return 'Password cannot be only spaces. Please use letters or numbers too.';
+  // The auth service hashes at most 72 characters; anything longer
+  // would silently not be the password the user thinks they set.
+  if (password.length > 72) return 'Password is too long. Please use at most 72 characters.';
   if (password !== confirm) return 'The two passwords do not match. Please type the same password twice.';
   return null;
 }
@@ -114,6 +122,27 @@ export async function requestPasswordReset(email: string): Promise<{ error: stri
   return { error: error ? error.message : null };
 }
 
+/** Re-send the sign-up confirmation email. Without this, a lost or
+ * expired confirmation email is a dead end: sign-in says "confirm
+ * your email", sign-up says the account already exists, and there is
+ * no way to get a fresh link. Same no-enumeration rule as password
+ * reset — the caller shows one generic message either way. */
+export async function resendConfirmation(email: string): Promise<{ error: string | null }> {
+  if (!supabase) {
+    return { error: 'Email confirmation is not available in demo mode — there is no real account to confirm.' };
+  }
+  const trimmed = email.trim().toLowerCase();
+  if (!trimmed) return { error: 'Enter your email address first.' };
+  const { error } = await supabase.auth.resend({
+    type: 'signup',
+    email: trimmed,
+    options: {
+      emailRedirectTo: passwordResetRedirectUrl(window.location.origin, window.location.pathname),
+    },
+  });
+  return { error: error ? error.message : null };
+}
+
 /** Set a new password for the signed-in (recovery) session. */
 export async function updatePassword(newPassword: string): Promise<{ error: string | null }> {
   if (!supabase) {
@@ -122,6 +151,8 @@ export async function updatePassword(newPassword: string): Promise<{ error: stri
   if (newPassword.length < 6) {
     return { error: 'Password is too short. Please use at least 6 characters.' };
   }
+  const invalid = validateNewPassword(newPassword, newPassword);
+  if (invalid) return { error: invalid };
   const { error } = await supabase.auth.updateUser({ password: newPassword });
   return { error: error ? error.message : null };
 }
@@ -158,18 +189,34 @@ export async function signUp(
 // (awsp_state_v1, which only exists when there is no real account) stay.
 const SELLER_SCOPED_KEY_PREFIXES = [
   'aw-ai-home-chats:', // AI Home history, keyed by seller id
+  'aw-ai-home-prompt:', // AI Home unsent prompt, keyed by seller id
   'awsp_guided_draft_v1', // guided agent-build draft, keyed by seller id
+  'aw-guided-agent-type:', // guided build agent type, keyed by draft scope
   'awsp_form_draft_v1', // agent form draft, keyed by seller id
   'awsp_studio_draft_v1', // Agent Studio unsaved edits, keyed by agent id
   'awsp_brand_draft_v1', // seller branding draft
   'awsp_checkout_draft_v1', // checkout form draft
   'awsp_settings_draft_v1', // owner settings draft
+  'awsp_tab_draft_v1', // clients/prospects/support tab form drafts
+  // Wallet withdrawal draft holds the seller's payout account and
+  // the owner queue draft holds payout references — neither may
+  // survive into the next account on this browser.
+  'awsp_withdrawal_draft_v1',
+  'awsp_owner_queue_draft_v1',
+  'aw-client-signup-draft:', // client signup draft (contact email/phone)
   'aw-dashboard-nav-v1', // dashboard tab/studio restore state
+  'aw-dashboard-ui-v1', // agents/leads search+filter state (terms can hold client names/phones)
+  'aw-dashboard-scroll-v1', // dashboard scroll restore state
   'aw-ai-home-active-v1', // AI Home active chat
   'aw_dismissed_announcements_v1', // per-seller announcement dismissals
   'aw-notifications-seen-v1', // notifications read-state
 ];
-const SELLER_SCOPED_KEYS = ['aw_phone_setups', 'aw_owner_audit_log', 'aw-last-route-v1'];
+const SELLER_SCOPED_KEYS = [
+  'aw_phone_setups',
+  'aw_owner_audit_log',
+  'aw-last-route-v1',
+  'aw-owner-nav-v1', // owner tab + selected seller/client restore state
+];
 
 export function clearSellerScopedLocalStorage(): void {
   try {
@@ -191,10 +238,59 @@ export function clearSellerScopedLocalStorage(): void {
   }
 }
 
-export async function signOut(): Promise<void> {
-  if (!supabase) return; // demo mode: no real account, local data stays
+/** Remove the auth client's persisted session from this browser.
+ * Only used when the server sign-out could not be confirmed: the
+ * client may have left the session in storage (a failed 'global'
+ * sign-out returns before removing it), and a stored session would
+ * quietly sign the user back in on token refresh, tab refocus or
+ * reload — a leak on a shared computer. */
+function clearPersistedAuthSession(): void {
   try {
-    await supabase.auth.signOut();
+    const ls = window.localStorage;
+    const keys: string[] = [];
+    for (let i = 0; i < ls.length; i += 1) {
+      const key = ls.key(i);
+      if (key) keys.push(key);
+    }
+    persistedAuthSessionKeys(keys).forEach((key) => ls.removeItem(key));
+  } catch {
+    // Storage unavailable (private mode) — nothing persisted to clear.
+  }
+}
+
+/** Sign out. Returns the server error when the auth service could not
+ * confirm the sign-out (it reports failure in { error }, it does not
+ * throw — ignoring that result was the bug). This browser is signed
+ * out either way: on failure the persisted session is purged locally,
+ * so the listener/reload cannot resurrect it. The caller surfaces the
+ * error honestly (other devices may still be signed in). */
+export async function signOut(scope: 'local' | 'global' = 'global'): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null }; // demo mode: no real account, local data stays
+  let serverError: string | null = null;
+  try {
+    // Normal sign-out passes 'local': leaving this browser must not
+    // kill the same account's session on the seller's phone/other
+    // device. The default stays 'global' so password recovery (which
+    // calls signOut() plainly) ends every old session once the
+    // password changes.
+    const { error } = await supabase.auth.signOut({ scope });
+    if (error) serverError = error.message;
+  } catch (e) {
+    serverError = e instanceof Error ? e.message : 'Sign-out could not be confirmed.';
+  }
+  try {
+    if (serverError && scope === 'global') {
+      // Global revoke failed (offline / server error): still end this
+      // browser's session via a local-scope sign-out before purging.
+      // The global error is kept — other devices may remain signed in.
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // The purge below still guarantees this browser is signed out.
+      }
+    }
+    if (serverError) clearPersistedAuthSession();
+    return { error: serverError };
   } finally {
     clearSellerScopedLocalStorage();
   }

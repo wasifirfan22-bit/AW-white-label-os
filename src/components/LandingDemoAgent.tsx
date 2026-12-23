@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { answerQuestionAsync } from '../lib/chatbot';
-import { chunkSpeechText } from '../lib/text';
-import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
+import { chunkSpeechText, isAvaLeadIntent } from '../lib/text';
+import { PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee, yearlyFeeIsFallback } from '../lib/config';
 import type { ChatMessage, PlatformSettings } from '../lib/types';
 
 interface Props {
   settings: PlatformSettings;
-  onPlatformLead: (name: string, phone: string, interest: string) => void;
+  // Resolves with what actually happened ('saved' | 'demo' |
+  // 'failed') so Ava's reply never claims a save that did not
+  // happen. The landing page passes App's handler through unchanged.
+  onPlatformLead: (
+    name: string,
+    phone: string,
+    interest: string,
+  ) => Promise<'saved' | 'demo' | 'failed'> | void;
   open: boolean;
   setOpen: (open: boolean) => void;
   inline?: boolean;
@@ -58,19 +65,19 @@ const NOTE_LABELS: Record<Mode, string> = {
 };
 
 function platformKnowledge(settings: PlatformSettings): string {
-  const fee = formatPkr(effectiveYearlyFee(settings));
+  const fee = formatPkr(effectiveYearlyFee(settings)) + (yearlyFeeIsFallback(settings) ? ' (indicative — the final fee is confirmed at checkout before you pay)' : '');
   const regularFee = sanePkrFee(settings.yearlyFeePkr);
   return [
     `Q: What is AW White Label Hub platform about? A: ${PLATFORM_NAME} is the seller platform by AW Tech Solutions. Sellers receive a white-label dashboard under their own brand and sell AI calling agents and website chatbots to businesses such as salons, clinics and restaurants. Our platform, your brand, your clients.`,
-    `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: take a yearly platform account and start right away. You receive a branded dashboard, a landing page and a client portal. Tap Get Started to buy, or message us on WhatsApp with any question.`,
-    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is ${fee} Pakistani rupees${sanePkrFee(settings.foundingFeePkr) !== null ? ` (${settings.foundingLabel}, regular fee ${formatPkr(regularFee ?? effectiveYearlyFee(settings))})` : ''}. It is paid by bank transfer to the IBAN shown at checkout; upload the payment screenshot and the account activates only after owner verification. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${effectivePhonePriceUsd(settings)}/month and a domain at $${effectiveDomainPriceUsd(settings)}/month are billed separately. Real phone calls and custom-domain routing are Setup pending until their providers are connected.`,
-    `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent answers business calls, shares prices and opening hours, takes bookings, and chats with website visitors to generate leads. Every call and chat history is available to the client in their own portal.`,
+    `Q: How do I become a seller signup sign up register join get started? A: Becoming a seller is simple: take a yearly platform account; once your payment is verified and the account is activated, you receive a branded dashboard, a landing page and a client portal. Tap Get Started to buy, or message us on WhatsApp with any question.`,
+    `Q: What is the fee price cost charges yearly fee pricing? A: The seller yearly fee is ${fee} Pakistani rupees${sanePkrFee(settings.foundingFeePkr) !== null ? ` (${settings.foundingLabel?.trim() || 'Founding seller offer'}, regular fee ${formatPkr(regularFee ?? effectiveYearlyFee(settings))})` : ''}. It is paid by bank transfer to the payment details confirmed at checkout before you pay; upload the payment screenshot and the account activates only after owner verification. It is a single yearly charge with unlimited agents and clients for the full year. A phone number at $${effectivePhonePriceUsd(settings)}/month and a domain at $${effectiveDomainPriceUsd(settings)}/month are billed separately. Real phone calls and custom-domain routing are Setup pending until their providers are connected.`,
+    `Q: What can the agent do services calling agent chatbot features hours timings? A: The agent chats with website visitors to generate leads, shares prices and opening hours, and takes bookings; browser test calls show how the voice agent will sound, and real phone calls are Setup pending until telephony is connected. Chat and lead history is available to the client in their own portal.`,
     `Q: How is an agent created builder create setup build chatbot? A: Agents are created in two ways: answer step-by-step questions in the guided chat builder, or write the greeting and business knowledge in a simple form. No technical settings are required.`,
     `Q: Whose API keys are used LLM voice cost charges? A: Platform AI is included in the yearly fee. A seller can optionally connect their own Gemini API key in Settings — it is stored encrypted on the server, never in the browser, and then usage is billed to the seller's own provider account.`,
     `Q: Which businesses niches industries services location is this for? A: Any business where calls and bookings drive revenue: salons, dental and healthcare clinics, restaurants, gyms, real estate, home services, e-commerce and professional services. Sellers can offer agents to businesses in any city or location.`,
     `Q: How can I get a demo trial preview? A: Sellers buy the yearly account and start directly — inside, you can build demo agents for your own clients and send them test links. Questions first? Message us on WhatsApp: wa.me/${SUPPORT_WHATSAPP}.`,
     `Q: Are phone calls live real calls working? A: To be transparent: Phase 1 includes a test-call simulation so you can experience how the agent speaks. Real phone calls are Setup pending until telephony provider keys are connected — we do not make false live-call claims.`,
-    `Q: Can a demo be created from my website URL website demo? A: Yes — in AI Home, when you create an agent, tap 'Read website' and enter the business website address; the builder reads the site and drafts the agent's knowledge from it — always review and correct the draft before publishing, because no website read is perfect. You can also try the Salon, Clinic, Restaurant or Gym demo modes above to test the agent as a receptionist.`,
+    `Q: Can a demo be created from my website URL website demo? A: Yes — in AI Home, when you create an agent, tap 'Read website' and enter the business website address; the builder reads the site and drafts the agent's knowledge from it — always review and correct the draft before publishing, because no website read is perfect. Inside your seller account you can also build demo agents for your own clients and send them test links.`,
   ].join('\n');
 }
 
@@ -121,12 +128,6 @@ const BUSINESS_DEMOS: Record<Exclude<Mode, 'platform'>, { business: string; gree
   },
 };
 
-const LEAD_INTENT = [
-  'demo', 'book', 'booking', 'appointment', 'order', 'contact', 'trial', 'reserve',
-  'sign up', 'signup', 'register', 'join', 'get started', 'become a seller',
-  // Roman Urdu aliases (extra matching only; UI text stays English)
-  'rabta', 'seller banna', 'shuru karna',
-];
 
 // Minimal Web Speech recognition typing (webkit-prefixed in Chromium).
 interface RecognitionResultLike {
@@ -218,7 +219,11 @@ export default function LandingDemoAgent({
   const [leadStage, setLeadStage] = useState<LeadStage>('idle');
   const [leadName, setLeadName] = useState('');
   const [leadDone, setLeadDone] = useState(false);
-  const [userCount, setUserCount] = useState(0);
+  const leadOfferedRef = useRef(false);
+  // One send at a time: a double tap / Enter+chip used to run two sends
+  // off the same stale message list, wiping the first exchange.
+  const sendBusyRef = useRef(false);
+  const micRestartTimerRef = useRef<number | undefined>(undefined);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const [micError, setMicError] = useState('');
@@ -320,8 +325,11 @@ export default function LandingDemoAgent({
         setSpeaking(false);
         onSpeakingChange?.(false);
         if (resumeMicRef.current) {
-          resumeMicRef.current = false;
-          window.setTimeout(() => startListeningLateRef.current(), 250);
+          window.setTimeout(() => {
+            if (!resumeMicRef.current) return;
+            resumeMicRef.current = false;
+            startListeningLateRef.current();
+          }, 250);
         }
       };
       // Chunk long replies: one long utterance is cut off by Chrome
@@ -381,8 +389,11 @@ export default function LandingDemoAgent({
       if (m.role === 'agent') speak(m.text);
     }
     if (!soundOn && resumeMicRef.current && messages[messages.length - 1]?.role === 'agent') {
-      resumeMicRef.current = false;
-      window.setTimeout(() => startListeningLateRef.current(), 350);
+      window.setTimeout(() => {
+        if (!resumeMicRef.current) return;
+        resumeMicRef.current = false;
+        startListeningLateRef.current();
+      }, 350);
     }
     spokenCountRef.current = messages.length;
   }, [messages, soundOn, speak]);
@@ -411,6 +422,8 @@ export default function LandingDemoAgent({
     // the mic the visitor had just turned off.
     window.clearTimeout(finalTimerRef.current);
     finalTimerRef.current = undefined;
+    window.clearTimeout(micRestartTimerRef.current);
+    micRestartTimerRef.current = undefined;
     finalBufferRef.current = '';
     setInterim('');
     try { recognitionRef.current?.stop(); } catch { /* ignore */ }
@@ -480,8 +493,10 @@ export default function LandingDemoAgent({
   }, [messages, typing, open, typedGreeting]);
 
   function switchMode(next: Mode) {
+    if (next === mode || sendBusyRef.current) return;
     setMode(next);
     setLeadStage('idle');
+    setLeadName('');
     const greeting =
       next === 'platform'
         ? `Platform mode is on. Ask me anything about the seller model, fees or the agent.`
@@ -489,56 +504,83 @@ export default function LandingDemoAgent({
     setMessages((m) => [...m, { role: 'agent', text: greeting, at: new Date().toISOString() }]);
   }
 
-  function agentReply(base: ChatMessage[], text: string) {
+  function agentReply(_base: ChatMessage[], text: string) {
     setTyping(true);
     window.setTimeout(() => {
-      setMessages([...base, { role: 'agent', text, at: new Date().toISOString() }]);
+      sendBusyRef.current = false;
+      // Append to the CURRENT list: rebuilding from the captured base
+      // wiped any message/mode greeting added in the meantime.
+      setMessages((m) => [...m, { role: 'agent', text, at: new Date().toISOString() }]);
       setTyping(false);
     }, 120);
   }
 
   async function send(raw?: string) {
     const text = (raw ?? draft).trim();
-    if (!text) return;
-    if (leadDone && leadStage !== 'idle') return;
+    if (!text || sendBusyRef.current) return;
+    sendBusyRef.current = true;
     setDraft('');
-    const withUser: ChatMessage[] = [...messages, { role: 'user', text, at: new Date().toISOString() }];
-    setMessages(withUser);
-    const count = userCount + 1;
-    setUserCount(count);
+    const userMsg: ChatMessage = { role: 'user', text, at: new Date().toISOString() };
+    const withUser: ChatMessage[] = [...messagesRef.current, userMsg];
+    // Functional append: rebuilding from a captured list wiped any
+    // message added in the meantime (mode greeting, late reply).
+    setMessages((m) => [...m, userMsg]);
+    const count = withUser.filter((m) => m.role === 'user').length;
 
     if (leadStage === 'askName') {
+      if (text.length > 60) {
+        agentReply(withUser, 'That looks a little long for a name — please share just your name, and then I will ask for your number.');
+        return;
+      }
       setLeadName(text);
       setLeadStage('askPhone');
-      agentReply(withUser, `Thank you, ${text}! Please share your WhatsApp number, and Wasif will contact you about the demo.`);
+      agentReply(withUser, `Thank you, ${text}! Please share your WhatsApp number so we can contact you.`);
       return;
     }
     if (leadStage === 'askPhone') {
       const digits = text.replace(/\D/g, '');
-      if (digits.length < 7) {
+      if (digits.length < 7 || digits.length > 15 || /^(\d)\1+$/.test(digits)) {
         agentReply(withUser, 'That number does not look right. Please enter your mobile/WhatsApp number again, for example +44 20 7946 0958.');
         return;
       }
       // ONE lead write only: onPlatformLead (App) inserts into
       // platform_leads in real mode / local state in demo. This
       // component used to ALSO insert directly, so every Ava lead
-      // landed twice in the owner's list.
-      onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
-      setLeadStage('idle');
-      setLeadDone(true);
-      agentReply(withUser, `Done! Your details have reached Wasif. For a quicker demo, you can also message us directly on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
+      // landed twice in the owner's list. The callback now resolves
+      // with the real outcome, so the reply below matches what
+      // actually happened — saved, demo-only sample, or failed.
+      setTyping(true);
+      let outcome: 'saved' | 'demo' | 'failed' | void;
+      try {
+        outcome = await onPlatformLead(leadName, text, `Lead from landing demo agent (${MODE_LABELS[mode]} mode)`);
+      } catch {
+        outcome = 'failed';
+      }
+      if (outcome === 'saved') {
+        setLeadStage('idle');
+        setLeadDone(true);
+        agentReply(withUser, `Thank you, ${leadName} — your details are saved and our team will contact you on this number. For a quicker reply, you can also message us on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
+      } else if (outcome === 'demo') {
+        setLeadStage('idle');
+        setLeadDone(true);
+        agentReply(withUser, `Thank you, ${leadName} — this is a demo, so your details are only noted here as a sample and were not sent to our team. To reach us for real, message us on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`);
+      } else {
+        // Failed (or unconfirmed): stay on askPhone so the visitor
+        // can retry the number, and point at WhatsApp so the lead
+        // is not lost either way.
+        agentReply(withUser, `Sorry — I could not save your details just now. Please try your number once more, or message us directly on WhatsApp so nothing is lost: wa.me/${SUPPORT_WHATSAPP}`);
+      }
       return;
     }
 
-    const lower = text.toLowerCase();
-    const wantsLead = LEAD_INTENT.some((w) => lower.includes(w));
+    const wantsLead = isAvaLeadIntent(text);
     if (wantsLead && !leadDone) {
       setLeadStage('askName');
       agentReply(
         withUser,
         mode === 'platform'
           ? 'Of course! To arrange your demo, please share your name first.'
-          : `Of course! To book with ${business}, please share your name first. (Demo: this lead will go to the seller.)`,
+          : `Of course! To book with ${business}, please share your name first. (Demo mode: your details are noted here for Wasif, not sent to a real business.)`,
       );
       return;
     }
@@ -547,12 +589,18 @@ export default function LandingDemoAgent({
     // Batch 9: last turns go to Gemini with the question, so Ava follows
     // the conversation. No source label here — this is the public demo.
     const history = withUser.slice(-6).map((m) => ({ role: m.role, text: m.text }));
-    const reply = await answerQuestionAsync(text, knowledge, business, { history });
+    let reply: string;
+    try {
+      reply = await answerQuestionAsync(text, knowledge, business, { history });
+    } catch {
+      reply = `Sorry, I could not answer just now. Please ask again, or message us on WhatsApp: wa.me/${SUPPORT_WHATSAPP}`;
+    }
 
-    // 3 exchanges ke baad demo offer (ek dafa).
-    if (mode === 'platform' && count >= 3 && !leadDone) {
-      setLeadStage('askName');
-      agentReply(withUser, `${reply}\n\nBy the way, would you like a live demo? Share your name and I will pass it to Wasif.`);
+    // 3 exchanges ke baad demo offer (ek dafa). Offer only — do NOT arm
+    // name capture, or the visitor's next question gets stored as a name.
+    if (mode === 'platform' && count >= 3 && !leadDone && !leadOfferedRef.current) {
+      leadOfferedRef.current = true;
+      agentReply(withUser, `${reply}\n\nBy the way, if you would like a live demo, just say "I want a demo" and I will take your details for Wasif.`);
       return;
     }
     agentReply(withUser, reply);
@@ -562,6 +610,10 @@ export default function LandingDemoAgent({
   sendRef.current = send;
 
   function startListening() {
+    // A live session already exists (double tap before state settled):
+    // starting a second recognition orphaned the first, which kept
+    // listening after the visitor tapped stop.
+    if (recognitionRef.current) return;
     const Ctor = getRecognitionCtor();
     if (!Ctor) {
       reportMicError('Voice input needs Chrome or Edge to talk to Ava.');
@@ -599,6 +651,7 @@ export default function LandingDemoAgent({
             setInterim('');
             if (!text) return;
             listeningRef.current = false;
+            recognitionRef.current = null;
             setListening(false);
             resumeMicRef.current = true;
             try { rec.stop(); } catch { /* already stopped */ }
@@ -619,12 +672,14 @@ export default function LandingDemoAgent({
           noSpeechCountRef.current += 1;
           if (noSpeechCountRef.current >= 3) {
             listeningRef.current = false;
+            recognitionRef.current = null;
             setListening(false);
             reportMicError('No speech heard — tap the mic and speak again.');
           }
           return;
         }
         listeningRef.current = false;
+        recognitionRef.current = null;
         setListening(false);
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           reportMicError(`Microphone is blocked — allow mic access for this site, then tap the mic again. (error: ${code})`);
@@ -637,6 +692,7 @@ export default function LandingDemoAgent({
         }
       };
       rec.onend = () => {
+        if (recognitionRef.current === rec) recognitionRef.current = null;
         // Chrome can end a session after a long silence even in continuous
         // mode. While the user has not tapped stop, resume so the mic
         // stays on. A session that dies at once is a real failure, not a
@@ -650,7 +706,7 @@ export default function LandingDemoAgent({
           // greeting/TTS settles): retry briefly instead of dropping
           // out of Listening on the first tap. Listening stays shown.
           recRestartAttemptsRef.current += 1;
-          window.setTimeout(() => {
+          micRestartTimerRef.current = window.setTimeout(() => {
             if (listeningRef.current) {
               try { startListening(); } catch { setListening(false); }
             }
@@ -663,10 +719,15 @@ export default function LandingDemoAgent({
       };
       recognitionRef.current = rec;
       reportMicError('');
+      // Synchronous, so a fast second orb tap reads "listening" and
+      // toggles OFF instead of starting a second session.
+      listeningRef.current = true;
       setListening(true);
       recStartedAtRef.current = Date.now();
       rec.start();
     } catch {
+      listeningRef.current = false;
+      recognitionRef.current = null;
       setListening(false);
       reportMicError('Microphone could not be started — allow mic access for this site and tap the mic again. (error: start-failed)');
     }
@@ -692,6 +753,21 @@ export default function LandingDemoAgent({
     startListening();
   }
 
+  function setRecLanguage(lang: 'en-US' | 'ur-PK') {
+    setRecLang(lang);
+    recLangRef.current = lang;
+    try { window.localStorage.setItem('ava-rec-lang', lang); } catch { /* ignore */ }
+    // Recognition language is fixed at session start: toggling mid-listen
+    // must restart the session or the tap silently does nothing.
+    if (listeningRef.current) {
+      // Detach the old session's handlers first, or its onend auto-resume
+      // can start a second recognition alongside the new one.
+      const old = recognitionRef.current;
+      if (old) { old.onend = null; old.onerror = null; old.onresult = null; }
+      stopListening();
+      micRestartTimerRef.current = window.setTimeout(() => startListeningRef.current(), 300);
+    }
+  }
   const talkToAvaRef = useRef(talkToAva);
   talkToAvaRef.current = talkToAva;
   const startListeningRef = useRef(startListening);
@@ -759,14 +835,14 @@ export default function LandingDemoAgent({
     return (
       <div className="ava-hero-voice" aria-live="polite">
         <div className="chips" role="group" aria-label="Ava listening language">
-          <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => { setRecLang('en-US'); try { window.localStorage.setItem('ava-rec-lang', 'en-US'); } catch { /* ignore */ } }}>English</button>
-          <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => { setRecLang('ur-PK'); try { window.localStorage.setItem('ava-rec-lang', 'ur-PK'); } catch { /* ignore */ } }}>اردو / Roman Urdu</button>
+          <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => setRecLanguage('en-US')}>English</button>
+          <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => setRecLanguage('ur-PK')}>اردو / Roman Urdu</button>
         </div>
         {listening && interim && <div className="bubble user">🎙 {interim}</div>}
         {!listening && lastUser && <div className="bubble user">{lastUser.text}</div>}
         {typing && <div className="bubble agent typing">Ava is thinking…</div>}
         {!typing && lastAgent && (lastUser || listening) && <div className="bubble agent">{lastAgent.text}</div>}
-        {micError && <p className="voice-error" role="alert">{micError}</p>}
+        {micError && !onMicError && <p className="voice-error" role="alert">{micError}</p>}
       </div>
     );
   }
@@ -833,8 +909,8 @@ export default function LandingDemoAgent({
               : 'Voice input needs Chrome or Edge to talk to Ava.'}
           </p>
           <div className="chips" role="group" aria-label="Ava listening language">
-            <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => { setRecLang('en-US'); try { window.localStorage.setItem('ava-rec-lang', 'en-US'); } catch { /* ignore */ } }}>English</button>
-            <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => { setRecLang('ur-PK'); try { window.localStorage.setItem('ava-rec-lang', 'ur-PK'); } catch { /* ignore */ } }}>اردو / Roman Urdu</button>
+            <button type="button" className={`chip${recLang === 'en-US' ? ' active' : ''}`} aria-pressed={recLang === 'en-US'} onClick={() => setRecLanguage('en-US')}>English</button>
+            <button type="button" className={`chip${recLang === 'ur-PK' ? ' active' : ''}`} aria-pressed={recLang === 'ur-PK'} onClick={() => setRecLanguage('ur-PK')}>اردو / Roman Urdu</button>
           </div>
           {micError && <p className="voice-error" role="alert">{micError}</p>}
         </>
@@ -851,7 +927,7 @@ export default function LandingDemoAgent({
         <>
           <div className="chips">
             {chips.map((c) => (
-              <button key={c} className="chip" onClick={() => send(c)}>{c}</button>
+              <button key={c} className="chip" disabled={typing} onClick={() => send(c)}>{c}</button>
             ))}
           </div>
           <div className="widget-input">
@@ -869,11 +945,12 @@ export default function LandingDemoAgent({
               ref={inputRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              maxLength={500}
               onKeyDown={(e) => e.key === 'Enter' && send()}
               placeholder={listening ? 'Listening… speak now' : leadStage === 'askName' ? 'Enter your name…' : leadStage === 'askPhone' ? 'Enter your WhatsApp number…' : 'Ask a question…'}
               aria-label="Ask the demo agent a question"
             />
-            <button type="button" className="send-btn" onClick={() => send()}>Send</button>
+            <button type="button" className="send-btn" disabled={typing} onClick={() => send()}>Send</button>
           </div>
           {micError && <p className="voice-error" role="alert">{micError}</p>}
         </>

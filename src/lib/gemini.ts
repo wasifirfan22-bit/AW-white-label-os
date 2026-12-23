@@ -22,7 +22,9 @@ export type GeminiModel = (typeof GEMINI_MODELS)[number];
 export const DEFAULT_GEMINI_MODEL: GeminiModel = 'gemini-3.5-flash-lite';
 
 export function resolveGeminiModel(raw?: string | null): GeminiModel {
-  const v = (raw ?? '').trim().toLowerCase();
+  // A numeric/corrupt stored model must resolve to the default, not
+  // throw and silently kill AI answers (gap-hunt 2026-12-23ar).
+  const v = (typeof raw === 'string' ? raw : '').trim().toLowerCase();
   if (v === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
   if (v === 'gemini-flash-lite-latest') return 'gemini-flash-lite-latest';
   if (v === 'gemini-3.5-flash-lite' || v === 'gemini flash') return 'gemini-3.5-flash-lite';
@@ -107,7 +109,7 @@ let lastGeminiFailure: GeminiFailure | null = null;
 // browser key after one of these would defeat the server gate, so
 // askGeminiDetailed/askSellerAssistant return null instead.
 export function isTerminalProxyFailureCode(code: string): boolean {
-  return code === 'seller_expired' || code === 'seller_key_failed' || code === 'not_a_seller';
+  return typeof code === 'string' && (code === 'seller_expired' || code === 'seller_key_failed' || code === 'not_a_seller');
 }
 let proxyTerminalFailure = false;
 export function getLastGeminiFailure(): GeminiFailure | null { return lastGeminiFailure; }
@@ -151,6 +153,8 @@ interface GeminiProxyPayload {
  * at the end. Keep the head (rules) + the facts section.
  */
 export function capBrainPrompt(prompt: string, cap = 8000): string {
+  prompt = typeof prompt === 'string' ? prompt : '';
+  if (!Number.isFinite(cap) || cap <= 0) cap = 8000;
   if (prompt.length <= cap) return prompt;
   const factsAt = prompt.indexOf('BUSINESS FACTS:');
   if (factsAt === -1) return prompt.slice(0, cap);
@@ -168,20 +172,58 @@ export function capBrainPrompt(prompt: string, cap = 8000): string {
  * the last turns anyway, so trimming here loses nothing it would read.
  */
 export function capProxyPayload(payload: GeminiProxyPayload): GeminiProxyPayload {
-  return {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const capped: GeminiProxyPayload = {
     ...payload,
-    question: payload.question.slice(0, 2000),
-    knowledge: payload.knowledge.slice(0, 8000),
-    brainPrompt: capBrainPrompt(payload.brainPrompt, 8000),
-    businessName: payload.businessName.slice(0, 200),
-    history: (payload.history ?? [])
+    question: str(payload?.question).slice(0, 2000),
+    knowledge: str(payload?.knowledge).slice(0, 8000),
+    brainPrompt: capBrainPrompt(str(payload?.brainPrompt), 8000),
+    businessName: str(payload?.businessName).slice(0, 200),
+    model: resolveGeminiModel(payload?.model),
+    temperature: typeof payload?.temperature === 'number' && Number.isFinite(payload.temperature)
+      ? Math.min(0.7, Math.max(0.1, payload.temperature)) : 0.3,
+    history: (Array.isArray(payload?.history) ? payload.history : [])
+      .filter((t) => t && typeof t.text === 'string')
       .slice(-6)
-      .map((t) => ({ role: t.role, text: (t.text ?? '').slice(0, 1000) })),
+      .map((t) => ({ role: t.role === 'agent' ? 'agent' as const : 'user' as const, text: t.text.slice(0, 1000) })),
   };
+  // Char caps are not byte caps: Urdu/Arabic text is 2 bytes per char
+  // in UTF-8, so a fully-capped Urdu payload was ~40 KB of JSON and
+  // the server's 32 KB body cap answered 413 — AI read offline for
+  // exactly the businesses with Urdu knowledge (gap-hunt 2026-12-22n,
+  // probed). Trim to a byte budget, knowledge first (its facts are
+  // duplicated inside the brain prompt; the price guard then simply
+  // falls back honestly), then oldest history, then the brain prompt
+  // (capBrainPrompt keeps the facts block), question last.
+  const MAX_PROXY_BODY_BYTES = 30 * 1024;
+  const encoder = new TextEncoder();
+  const bodyBytes = () => encoder.encode(JSON.stringify(capped)).length;
+  let bytes = bodyBytes();
+  while (bytes > MAX_PROXY_BODY_BYTES && capped.knowledge.length > 0) {
+    const cut = Math.max(500, Math.ceil((bytes - MAX_PROXY_BODY_BYTES) / 2));
+    capped.knowledge = capped.knowledge.slice(0, Math.max(0, capped.knowledge.length - cut));
+    bytes = bodyBytes();
+  }
+  while (bytes > MAX_PROXY_BODY_BYTES && capped.history.length > 0) {
+    capped.history = capped.history.slice(1);
+    bytes = bodyBytes();
+  }
+  let brainCap = 8000;
+  while (bytes > MAX_PROXY_BODY_BYTES && brainCap > 1000) {
+    brainCap -= 1000;
+    capped.brainPrompt = capBrainPrompt(capped.brainPrompt, brainCap);
+    bytes = bodyBytes();
+  }
+  while (bytes > MAX_PROXY_BODY_BYTES && capped.question.length > 0) {
+    capped.question = capped.question.slice(0, Math.max(0, capped.question.length - 500));
+    bytes = bodyBytes();
+  }
+  return capped;
 }
 
 /** Cooldown after a proxy failure, by status (0 = network/timeout). */
 export function proxyCooldownMs(status: number, retryAfterSeconds?: number): number {
+  if (!Number.isFinite(status)) status = 0;
   if (status === 429) {
     const s = typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds)
       ? Math.min(60, Math.max(5, retryAfterSeconds))
@@ -201,10 +243,11 @@ export function proxyCooldownMs(status: number, retryAfterSeconds?: number): num
 async function tryGeminiProxy(
   payload: GeminiProxyPayload,
   timeoutMs: number,
-  opts: { forceAnon?: boolean; attempt?: number } = {},
+  opts: { forceAnon?: boolean; attempt?: number; startedAt?: number } = {},
 ): Promise<GeminiAnswer | null> {
   const config = getGeminiProxyConfig();
   if (!config || Date.now() < proxyRetryAfterMs) return null;
+  const startedAt = opts.startedAt ?? Date.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -265,23 +308,42 @@ async function tryGeminiProxy(
         providerStatus = typeof errBody.status === 'number' ? errBody.status : 0;
       } catch { /* non-JSON error body — status alone is enough */ }
       // One short retry for transient failures: a 429 whose window
-      // opens within 3s, or a provider 502. A burst of self-test asks
-      // must not read as "AI not connected" when waiting a moment
+      // opens within 3s, or a fast provider 502. A burst of self-test
+      // asks must not read as "AI not connected" when waiting a moment
       // would answer. Longer rate limits stay honest offline + busy.
+      // Not retried (gap-hunt 2026-12-22n): empty/blocked/truncated
+      // answers (the proxy already tried every model — a client retry
+      // tripled provider calls), provider 400/401/403/404 (the same
+      // request fails identically), and any failure that already ate
+      // 10s (the retry used to get a fresh 25s timeout, so one visitor
+      // question could hang ~51s; the retry now shares the original
+      // deadline).
       const attempt = opts.attempt ?? 0;
-      if (attempt === 0 && ((res.status === 429 && Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 3)
-        || (res.status === 502 && (code === 'provider_error' || code === 'empty_answer')))) {
+      const elapsedMs = Date.now() - startedAt;
+      const retryableProvider = code === 'provider_error'
+        && (providerStatus === 0 || providerStatus >= 500);
+      if (attempt === 0 && elapsedMs < 10000
+        && ((res.status === 429 && Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 3)
+          || (res.status === 502 && retryableProvider))) {
         const waitMs = res.status === 429 ? retryAfter * 1000 : 800;
         console.warn('[Gemini] transient proxy failure (status', res.status, ') — retrying once');
         await new Promise((resolve) => setTimeout(resolve, waitMs));
-        return tryGeminiProxy(payload, timeoutMs, { ...opts, attempt: 1 });
+        const remainingMs = timeoutMs - (Date.now() - startedAt);
+        if (remainingMs > 3000) {
+          return tryGeminiProxy(payload, remainingMs, { ...opts, attempt: 1, startedAt });
+        }
       }
       proxyFailedThisSession = true;
       if (!proxyVerified) cachedGeminiStatus = 'failed';
-      proxyRetryAfterMs = Date.now() + proxyCooldownMs(providerStatus === 429 ? 429 : res.status, retryAfter);
+      // A seller-key quota 429 arrives as 502 seller_key_failed with
+      // the provider status in the body — that is "check your key",
+      // not "AI busy", so only a genuine provider rate limit (not a
+      // terminal refusal) may surface as 429 to the UI/cooldown.
+      const busy429 = providerStatus === 429 && !isTerminalProxyFailureCode(code);
+      proxyRetryAfterMs = Date.now() + proxyCooldownMs(busy429 ? 429 : res.status, retryAfter);
       proxyTerminalFailure = isTerminalProxyFailureCode(code);
       lastGeminiFailure = {
-        status: providerStatus === 429 ? 429 : res.status,
+        status: busy429 ? 429 : res.status,
         code: code || (providerStatus ? `provider_${providerStatus}` : ''),
         retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : undefined,
       };
@@ -368,8 +430,12 @@ export async function askGeminiDetailed(
   businessName: string,
   opts: AskGeminiOptions = {},
 ): Promise<GeminiAnswer | null> {
+  opts = opts ?? {};
+  question = typeof question === 'string' ? question : '';
+  knowledge = typeof knowledge === 'string' ? knowledge : '';
+  businessName = typeof businessName === 'string' ? businessName : '';
   const model = resolveGeminiModel(opts.model);
-  const temperature = typeof opts.temperature === 'number'
+  const temperature = typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)
     ? Math.min(0.7, Math.max(0.1, opts.temperature))
     : 0.3;
   // Phase 2: server proxy first (key stays server-side). On any proxy
@@ -461,6 +527,8 @@ export async function askSellerAssistant(
   context: { sellerName: string; brandName: string; agentCount: number; clientCount: number; leadCount: number; forceAnon?: boolean },
   history: ChatTurn[] = [],
 ): Promise<GeminiAnswer | null> {
+  context = context ?? ({} as typeof context);
+  question = typeof question === 'string' ? question : '';
   const model = DEFAULT_GEMINI_MODEL;
   const system = [
     `You are Ava, the AI assistant inside ${context.brandName}, a white-label platform where sellers build and resell AI call agents and chatbots to businesses.`,
@@ -478,7 +546,7 @@ export async function askSellerAssistant(
       businessName: context.brandName,
       model,
       temperature: 0.4,
-      history,
+      history: Array.isArray(history) ? history : [],
       brainPrompt: system,
     },
     25000,

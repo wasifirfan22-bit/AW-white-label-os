@@ -91,9 +91,9 @@ export default function SellerBrandMark({
         onError={() => setLogoFailed(true)}
       />
       {size === 'big' ? (
-        <h1 style={{ margin: 0 }}>{brand.name}</h1>
+        <h1 style={{ margin: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>{brand.name}</h1>
       ) : (
-        <strong style={{ fontSize: 17 }}>{brand.name}</strong>
+        <strong style={{ fontSize: 17, maxWidth: '100%', overflowWrap: 'anywhere' }}>{brand.name}</strong>
       )}
       <span
         aria-hidden="true"

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // Transcript = the step outline the video follows, shown under the
 // player so the lesson works muted, on slow connections, and for
@@ -27,17 +27,33 @@ export function TutorialVideo({ id, compact }: { id: string; compact?: boolean }
   const [src, setSrc] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // Focus restore (gap-hunt 2026-12-23av): a load error re-enables
+  // the button the click had disabled, and a play error unmounts
+  // the focused <video> — both dropped keyboard focus to <body>,
+  // so retrying meant tabbing from the top of the page. The nonce
+  // refocuses the play button once it is back and enabled; it only
+  // ever fires after the user's own Watch click.
+  const playRef = useRef<HTMLButtonElement | null>(null);
+  const [errorNonce, setErrorNonce] = useState(0);
+  const failVideo = (message: string) => {
+    setError(message);
+    setErrorNonce((n) => n + 1);
+  };
+  useEffect(() => {
+    if (errorNonce > 0 && !src && !loading) playRef.current?.focus();
+  }, [errorNonce, src, loading]);
   if (!v) return null;
   return (
     <figure className={compact ? 'tutorial-video compact' : 'tutorial-video'}>
       {src ? (
         <video
-          controls autoPlay playsInline src={src} aria-label={v.title}
-          onError={() => { setSrc(''); setError('The video could not play in this browser. Read the transcript below, or try again.'); }}
+          controls autoPlay autoFocus playsInline src={src} aria-label={v.title}
+          onError={() => { setSrc(''); failVideo('The video could not play in this browser. Read the transcript below, or try again.'); }}
         />
       ) : (
         <button
           type="button"
+          ref={playRef}
           className="tutorial-play"
           disabled={loading}
           onClick={async () => {
@@ -48,7 +64,7 @@ export function TutorialVideo({ id, compact }: { id: string; compact?: boolean }
               if (!m.default) throw new Error('empty video');
               setSrc(m.default);
             } catch {
-              setError('The video could not load. Check your connection and try again — the transcript below covers the same steps.');
+              failVideo('The video could not load. Check your connection and try again — the transcript below covers the same steps.');
             } finally {
               setLoading(false);
             }

@@ -12,6 +12,8 @@
 // Real seller links (#/test, #/pay) are untouched.
 
 import type { Agent, Client, PaymentLink } from './types';
+import { botLeadCaptureField } from './agentStudioGuard.ts';
+import { linkUsdAmount } from './paymentGuard.ts';
 
 const MAX_SNAPSHOT_CHARS = 12000;
 const MAX_KNOWLEDGE_CHARS = 6000;
@@ -37,7 +39,10 @@ function b64urlDecode(raw: string): string | null {
 }
 
 function cap(v: unknown, n: number): string {
-  return typeof v === 'string' ? v.slice(0, n) : '';
+  // Trim first: a whitespace-only business/agent name used to pass
+  // the truthy checks and render "Meet   " / "Hello! Welcome to    ."
+  // instead of the sample fallback (or a not-found link).
+  return typeof v === 'string' ? v.trim().slice(0, n) : '';
 }
 
 function appBase(): string {
@@ -70,14 +75,50 @@ export function demoTestLinkFor(agent: Agent, client: Client | undefined): strin
       voiceGoal: cap(agent.voiceGoal, 400),
       chatbotGoal: cap(agent.chatbotGoal, 400),
       fields: (agent.dataFields ?? []).slice(0, 12).map((f) => ({
-        key: cap(f.key, 40), label: cap(f.label, 60), enabled: Boolean(f.enabled),
+        key: cap(f?.key, 40), label: cap(f?.label, 60), enabled: Boolean(f?.enabled),
       })),
       botLeadCapture: agent.botLeadCapture !== false,
       botWaitTime: cap(agent.botWaitTime, 20) || 'Instant',
       botOfflineMessage: cap(agent.botOfflineMessage, 200),
+      // Bot Builder edits the brain actually uses (chatbot.ts prompt):
+      // without these the shared sample chat answered with default
+      // personality/style and missed the seller's extra business info.
+      botGoal: cap(agent.botGoal, 400),
+      botPersonality: cap(agent.botPersonality, 400),
+      botAdditionalInfo: cap(agent.botAdditionalInfo, 1000),
+      botAnswerStyle: cap(agent.botAnswerStyle, 120),
+      // Widget appearance (small enums/hex only — avatar/icon data
+      // URLs stay out of the link): the prospect must see the widget
+      // the seller configured, not a default right-corner one.
+      widget: {
+        size: agent.widget?.size ?? 'normal',
+        icon: agent.widget?.icon ?? 'bubbles',
+        shade: cap(agent.widget?.shade, 9),
+        theme: agent.widget?.theme ?? 'Classic',
+        customColor: cap(agent.widget?.customColor, 9),
+        customWidth: agent.widget?.customWidth ?? 360,
+        position: agent.widget?.position ?? 'right',
+      },
     },
   };
-  return `${appBase()}#/demo-test/${b64urlEncode(JSON.stringify(payload))}`;
+  // The decoder rejects snapshots over MAX_SNAPSHOT_CHARS, but the
+  // per-field caps alone can exceed it — 6,000 chars of Urdu knowledge
+  // (multi-byte) or every Bot Builder field maxed produced a link that
+  // opened as "not found". Trim the longest free-text fields (knowledge
+  // first) until the encoded snapshot fits, so the link always opens;
+  // a shorter sample knowledge beats a dead link.
+  const trimmable = ['knowledge', 'botAdditionalInfo', 'botGoal', 'botPersonality', 'voiceGoal', 'chatbotGoal', 'greeting'] as const;
+  let encoded = b64urlEncode(JSON.stringify(payload));
+  for (let guard = 0; encoded.length > MAX_SNAPSHOT_CHARS && guard < 40; guard += 1) {
+    const key = trimmable.reduce((longest, k) =>
+      payload.agent[k].length > payload.agent[longest].length ? k : longest, trimmable[0]);
+    const current = payload.agent[key];
+    if (!current) break;
+    const keep = Math.max(0, Math.floor(current.length * (MAX_SNAPSHOT_CHARS / encoded.length) * 0.98));
+    payload.agent[key] = current.slice(0, keep < current.length ? keep : current.length - 1);
+    encoded = b64urlEncode(JSON.stringify(payload));
+  }
+  return `${appBase()}#/demo-test/${encoded}`;
 }
 
 export function decodeDemoTestSnapshot(raw: string): DemoTestSnapshot | null {
@@ -99,12 +140,21 @@ export function decodeDemoTestSnapshot(raw: string): DemoTestSnapshot | null {
   const agentType = ['voice', 'chat', 'both'].includes(String(a.agentType))
     ? (a.agentType as Agent['agentType']) : 'both';
   const fieldsRaw = Array.isArray(a.fields) ? a.fields.slice(0, 12) : [];
+  const seenFieldKeys = new Set<string>();
   const fields = fieldsRaw
     .map((f) => {
       const r = (f ?? {}) as Record<string, unknown>;
-      return { key: cap(r.key, 40), label: cap(r.label, 60), enabled: Boolean(r.enabled) };
+      // enabled: "false" (hand-edited link) is a truthy string — the
+      // field the seller turned off came back on in the sample.
+      return { key: cap(r.key, 40), label: cap(r.label, 60), enabled: botLeadCaptureField(r.enabled) };
     })
-    .filter((f) => f.key && f.label);
+    // Duplicate keys (hand-edited/legacy link) made the brain ask for
+    // the same field twice and overwrite the first answer. Case
+    // variants ("Name" / "name") are the same field to the brain.
+    .filter((f) => {
+      const k = f.key.toLowerCase();
+      return f.key && f.label && !seenFieldKeys.has(k) && seenFieldKeys.add(k);
+    });
   const client: Client = {
     id: 'demo-snapshot-client',
     businessName: business,
@@ -117,6 +167,23 @@ export function decodeDemoTestSnapshot(raw: string): DemoTestSnapshot | null {
     createdAt: '',
   };
   const greeting = cap(a.greeting, 300) || `Hello! Welcome to ${business}. How can I help you today?`;
+  // Whitelist the carried widget appearance; anything unknown (old or
+  // hand-edited links) falls back to the previous default widget.
+  const w = (a.widget ?? {}) as Record<string, unknown>;
+  const hex = (v: unknown, fallback: string) =>
+    typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : fallback;
+  const widget = {
+    size: (['compact', 'normal', 'large', 'custom'].includes(String(w.size)) ? w.size : 'normal') as Agent['widget']['size'],
+    icon: (['dots', 'stack', 'bubbles', 'phone', 'doodle'].includes(String(w.icon)) ? w.icon : 'bubbles') as Agent['widget']['icon'],
+    avatarUrl: '',
+    shade: hex(w.shade, '#111111'),
+    theme: (['Classic', 'Dark Night', 'Ocean', 'Sunset', 'Forest', 'Royal', 'Rose', 'Neon', 'Custom'].includes(String(w.theme)) ? w.theme : 'Classic') as Agent['widget']['theme'],
+    customColor: hex(w.customColor, ''),
+    customWidth: typeof w.customWidth === 'number' && Number.isFinite(w.customWidth)
+      ? Math.min(480, Math.max(280, Math.round(w.customWidth))) : 360,
+    iconUrl: '',
+    position: (w.position === 'left' ? 'left' : 'right') as Agent['widget']['position'],
+  };
   const agent: Agent = {
     id: 'demo-snapshot-agent',
     clientId: client.id,
@@ -150,15 +217,17 @@ export function decodeDemoTestSnapshot(raw: string): DemoTestSnapshot | null {
       { key: 'service', label: 'Service Requested', enabled: true },
       { key: 'phone', label: 'Phone Number', enabled: true },
     ],
-    widget: {
-      size: 'normal', icon: 'bubbles', avatarUrl: '', shade: '#111111',
-      theme: 'Classic', customColor: '', customWidth: 360, iconUrl: '', position: 'right',
-    },
+    widget,
     callsCount: 0,
     chatsCount: 0,
-    botLeadCapture: a.botLeadCapture !== false,
+    // Same spelling rules as the studio: "false"/"False"/0 mean OFF.
+    botLeadCapture: botLeadCaptureField(a.botLeadCapture),
     botWaitTime: cap(a.botWaitTime, 20) || 'Instant',
     botOfflineMessage: cap(a.botOfflineMessage, 200) || undefined,
+    botGoal: cap(a.botGoal, 400) || undefined,
+    botPersonality: cap(a.botPersonality, 400) || undefined,
+    botAdditionalInfo: cap(a.botAdditionalInfo, 1000) || undefined,
+    botAnswerStyle: cap(a.botAnswerStyle, 120) || undefined,
   };
   return { agent, client };
 }
@@ -168,7 +237,7 @@ export interface DemoPaySnapshot {
   label: string;
   amount: number;
   method: string;
-  status: 'active' | 'paid' | 'cancelled';
+  status: 'active' | 'claimed' | 'paid' | 'cancelled' | 'refunded' | 'disputed';
 }
 
 /** Snapshot link for a demo pay link; sample page, no real payment. */
@@ -178,7 +247,9 @@ export function demoPayLinkFor(link: PaymentLink, businessName: string): string 
     kind: 'demo-pay',
     business: cap(businessName, 120) || 'Sample business',
     label: cap(link.label, 160) || 'Sample payment',
-    amount: Number.isFinite(link.amountPkr) ? Math.max(0, link.amountPkr) : 0,
+    // USD amount: a Safepay link's amountPkr is its PKR charge, so
+    // use the USD snapshot (0 = not recorded, never $PKR on the sample).
+    amount: (() => { const usd = linkUsdAmount(link); return usd !== null && Number.isFinite(usd) ? Math.max(0, usd) : 0; })(),
     method: cap(link.method, 30) || 'Bank',
     status: link.status,
   };
@@ -199,7 +270,12 @@ export function decodeDemoPaySnapshot(raw: string): DemoPaySnapshot | null {
   if (!businessName) return null;
   const amount = typeof p.amount === 'number' && Number.isFinite(p.amount)
     ? Math.min(1_000_000, Math.max(0, p.amount)) : 0;
-  const status = p.status === 'paid' || p.status === 'cancelled' ? p.status : 'active';
+  // Preserve every real status: a claimed/refunded/disputed sample
+  // must not reopen as an active pay page (PayPage shows non-active
+  // sample status honestly). Unknown values stay 'active' only for
+  // old/hand-edited links with no recognisable status.
+  const status = (['claimed', 'paid', 'cancelled', 'refunded', 'disputed'].includes(String(p.status))
+    ? p.status : 'active') as DemoPaySnapshot['status'];
   return {
     businessName,
     label: cap(p.label, 160) || 'Sample payment',

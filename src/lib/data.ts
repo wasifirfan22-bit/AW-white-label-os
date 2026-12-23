@@ -6,14 +6,13 @@
 // calls these functions when dataMode === 'supabase'.
 
 import { supabase } from './supabase';
+import { normalizeWidgetSettings } from './agentStudioGuard';
 import { chatRowsToAgentRecord, chatRowsToRecord, MAX_CHAT_SESSIONS_LOADED, type ChatSessionRow } from './chatPersist';
 import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME , defaultTimezone } from './config';
 import { formatKnowledgeItems, normalizeChannel, parseKnowledgeItems } from './knowledge';
 import {
   DEFAULT_DATA_FIELDS,
-  DEFAULT_WIDGET,
-  WIDGET_THEMES,
   type Agent,
   type AgentStatus,
   type AgentType,
@@ -120,11 +119,11 @@ export async function getSellerId(): Promise<string> {
   clearCachedSellerId();
   const first = await sb.rpc('my_seller_id');
   fail(first.error);
-  let id = (first.data as string | null) ?? null;
+  let id = typeof first.data === 'string' && first.data.trim() ? first.data.trim() : null;
   if (!id) {
     // First-login claim: link a pre-created seller row (by email) to this login.
     const claim = await sb.rpc('claim_seller_profile');
-    if (!claim.error && claim.data) id = claim.data as string;
+    if (!claim.error && typeof claim.data === 'string' && claim.data.trim()) id = claim.data.trim();
   }
   if (!id) {
     throw new Error('No active seller account was found for this login. Please contact the platform owner to activate your seller account.');
@@ -134,13 +133,59 @@ export async function getSellerId(): Promise<string> {
   return id;
 }
 
+// Corrupt-row guards (gap-hunt 2026-12-23as): PostgREST can hand back
+// null data / null entries / numeric strings / padded ids, and every
+// list mapper used to cast straight through — one bad row crashed the
+// whole workspace load or inflated counts. rowList drops non-object
+// and duplicate-id rows (first copy wins); the field helpers below
+// keep corrupt types out of the UI the way demoStoreGuard does.
+type RowRec = Record<string, unknown>;
+const isRow = (v: unknown): v is RowRec =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+function rowList<T extends { id: string }>(data: unknown): T[] {
+  if (!Array.isArray(data)) return [];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of data) {
+    if (!isRow(row)) continue;
+    const id = typeof row.id === 'string' ? row.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ ...(row as T), id });
+  }
+  return out;
+}
+const rowText = (v: unknown, fallback = ''): string =>
+  typeof v === 'string' ? v : fallback;
+const rowTrim = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() ? v.trim() : undefined;
+function rowNum(v: unknown, fallback: number): number {
+  const n = typeof v === 'number' ? v
+    : typeof v === 'string' && v.trim() ? Number(v) : Number.NaN;
+  return Number.isFinite(n) ? n : fallback;
+}
+const rowMoney = (v: unknown, fallback = 0): number => {
+  const n = rowNum(v, Number.NaN);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+const rowCount = (v: unknown): number => Math.max(0, Math.trunc(rowNum(v, 0)));
+/** Boolean column: "false"/0 must not read as enabled. */
+function rowBool(v: unknown, fallback: boolean): boolean {
+  if (typeof v === 'boolean') return v;
+  if (v === 'false' || v === 0) return false;
+  if (v === 'true' || v === 1) return true;
+  return fallback;
+}
+const rowEnum = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().toLowerCase() : '';
+
 function formatAt(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso.slice(0, 16).replace('T', ' ') : d.toLocaleString('en-GB');
 }
 
 function dateOnly(iso: string): string {
-  return iso.slice(0, 10);
+  return typeof iso === 'string' ? iso.slice(0, 10) : '';
 }
 
 // ---------- Row shapes (subset of columns the seller UI uses) ----------
@@ -283,19 +328,20 @@ interface SubscriptionRow {
 
 function clientFromRow(r: ClientRow): Client {
   return {
-    id: r.id,
-    businessName: r.business_name,
-    type: (['salon', 'clinic', 'restaurant', 'gym', 'other'].includes(r.business_type) ? r.business_type : 'other') as BusinessType,
-    phone: r.phone,
-    city: r.city || '—',
-    monthlyPrice: r.monthly_price_pkr ?? 0,
-    contactName: r.contact_name || undefined,
-    contactEmail: r.contact_email || undefined,
-    contactPhone: r.contact_phone || undefined,
-    reviewUrl: r.review_url || undefined,
-    website: r.website || undefined,
-    userId: r.user_id ?? null,
-    status: (['pending', 'active', 'suspended'].includes(r.status ?? '') ? r.status : 'active') as Client['status'],
+    id: rowText(r.id).trim(),
+    businessName: rowText(r.business_name).trim() || 'Business',
+    type: (['salon', 'clinic', 'restaurant', 'gym', 'other'].includes(rowEnum(r.business_type)) ? rowEnum(r.business_type) : 'other') as BusinessType,
+    phone: rowText(r.phone),
+    city: rowTrim(r.city) || '—',
+    monthlyPrice: rowMoney(r.monthly_price_pkr),
+    contactName: rowTrim(r.contact_name),
+    contactEmail: rowTrim(r.contact_email),
+    contactPhone: rowTrim(r.contact_phone),
+    reviewUrl: rowTrim(r.review_url),
+    website: rowTrim(r.website),
+    userId: rowTrim(r.user_id) ?? null,
+    // Unknown status must not silently read as an approved client.
+    status: (['pending', 'active', 'suspended'].includes(rowEnum(r.status)) ? rowEnum(r.status) : 'pending') as Client['status'],
     demo: false,
     createdAt: dateOnly(r.created_at),
   };
@@ -307,8 +353,10 @@ function parseDataFields(raw: unknown): DataField[] {
   for (const item of raw) {
     if (item && typeof item === 'object') {
       const o = item as Record<string, unknown>;
-      if (typeof o.key === 'string' && typeof o.label === 'string') {
-        fields.push({ key: o.key, label: o.label, enabled: o.enabled !== false, custom: o.custom === true });
+      if (typeof o.key === 'string' && typeof o.label === 'string'
+        && o.key.trim() && o.label.trim()
+        && !fields.some((f) => f.key === (o.key as string).trim())) {
+        fields.push({ key: (o.key as string).trim(), label: (o.label as string).trim(), enabled: rowBool(o.enabled, true), custom: rowBool(o.custom, false) });
       }
     }
   }
@@ -316,22 +364,11 @@ function parseDataFields(raw: unknown): DataField[] {
 }
 
 function parseWidget(raw: unknown): WidgetSettings {
-  const base = structuredClone(DEFAULT_WIDGET);
-  if (!raw || typeof raw !== 'object') return base;
-  const o = raw as Record<string, unknown>;
-  const theme = WIDGET_THEMES.some((t) => t.name === o.theme) ? (o.theme as WidgetSettings['theme']) : base.theme;
-  return {
-    size: (['compact', 'normal', 'large', 'custom'].includes(String(o.size)) ? o.size : base.size) as WidgetSize,
-    icon: (['dots', 'stack', 'bubbles', 'phone', 'doodle', 'upload'].includes(String(o.icon)) ? o.icon : base.icon) as WidgetIcon,
-    avatarUrl: typeof o.avatarUrl === 'string' ? o.avatarUrl : '',
-    shade: typeof o.shade === 'string' ? o.shade : base.shade,
-    theme,
-    customColor: typeof o.customColor === 'string' ? o.customColor : base.customColor,
-    customWidth: typeof o.customWidth === 'number' && o.customWidth > 0 ? o.customWidth : base.customWidth,
-    iconUrl: typeof o.iconUrl === 'string' ? o.iconUrl : base.iconUrl,
-    position: o.position === 'left' ? 'left' : 'right',
-    bot: o.bot && typeof o.bot === 'object' ? (o.bot as WidgetSettings['bot']) : undefined,
-  };
+  // Shared normaliser (gap-hunt 2026-12-23y): the bot object used to
+  // be cast unchecked, so corrupt field types (leadCapture "false",
+  // non-string offline message/avatar) reached the builder/widget
+  // as-is. Both mapper paths now sanitise identically.
+  return normalizeWidgetSettings(raw);
 }
 
 // Agent fields with no agents-table column (build-form website, SMS &
@@ -362,8 +399,10 @@ function parseAgentExtras(raw: unknown): AgentExtras {
     for (const item of o.smsActions) {
       if (item && typeof item === 'object') {
         const a = item as Record<string, unknown>;
-        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.message === 'string') {
-          smsActions.push({ id: a.id, name: a.name, message: a.message });
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.message === 'string'
+          && a.id.trim() && a.name.trim() && a.message.trim()
+          && !smsActions.some((x) => x.id === (a.id as string).trim())) {
+          smsActions.push({ id: (a.id as string).trim(), name: (a.name as string).trim(), message: (a.message as string).trim() });
         }
       }
     }
@@ -373,56 +412,58 @@ function parseAgentExtras(raw: unknown): AgentExtras {
     for (const item of o.transferActions) {
       if (item && typeof item === 'object') {
         const a = item as Record<string, unknown>;
-        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.phone === 'string') {
-          transferActions.push({ id: a.id, name: a.name, phone: a.phone });
+        if (typeof a.id === 'string' && typeof a.name === 'string' && typeof a.phone === 'string'
+          && a.id.trim() && a.name.trim() && a.phone.trim()
+          && !transferActions.some((x) => x.id === (a.id as string).trim())) {
+          transferActions.push({ id: (a.id as string).trim(), name: (a.name as string).trim(), phone: (a.phone as string).trim() });
         }
       }
     }
   }
   return {
-    website: typeof o.website === 'string' && o.website ? o.website : undefined,
-    transferPhone: typeof o.transferPhone === 'string' && o.transferPhone ? o.transferPhone : undefined,
+    website: rowTrim(o.website),
+    transferPhone: rowTrim(o.transferPhone),
     smsActions: smsActions.length ? smsActions : undefined,
-    smsEnabled: typeof o.smsEnabled === 'boolean' ? o.smsEnabled : undefined,
+    smsEnabled: o.smsEnabled === undefined ? undefined : rowBool(o.smsEnabled, false),
     transferActions: transferActions.length ? transferActions : undefined,
-    integrationRequest: typeof o.integrationRequest === 'string' && o.integrationRequest ? o.integrationRequest : undefined,
+    integrationRequest: rowTrim(o.integrationRequest),
   };
 }
 
 function agentFromRow(r: AgentRow, knowledge: string): Agent {
-  const status = (['draft', 'active', 'paused'].includes(r.status) ? r.status : 'draft') as AgentStatus;
+  const status = (['draft', 'active', 'paused'].includes(rowEnum(r.status)) ? rowEnum(r.status) : 'draft') as AgentStatus;
   const extras = parseAgentExtras(r.widget_settings);
   return {
-    id: r.id,
-    clientId: r.client_id,
+    id: rowText(r.id).trim(),
+    clientId: rowText(r.client_id).trim(),
     // CALL-COUNT FIX (2026-12-07, live test): this was missing, so
     // App.callDone's `if (agent?.sellerId)` guard never ran in real mode —
     // the increment RPC was never called and the count stayed 0 even after
     // reload. mapAgentRow (public path) already had it.
-    sellerId: r.seller_id,
-    name: r.name,
-    greeting: r.greeting,
-    knowledge,
-    voice: r.voice,
+    sellerId: rowTrim(r.seller_id),
+    name: rowText(r.name).trim() || 'Assistant',
+    greeting: rowText(r.greeting),
+    knowledge: rowText(knowledge),
+    voice: rowText(r.voice),
     // Raw API keys are never stored in the database (only has_* flags).
     llmKey: '',
     voiceKey: '',
     active: status === 'active',
     demo: false,
-    industry: r.industry || 'Other',
-    agentType: (['voice', 'chat', 'both'].includes(r.agent_type) ? r.agent_type : 'both') as AgentType,
+    industry: rowTrim(r.industry) || 'Other',
+    agentType: (['voice', 'chat', 'both'].includes(rowEnum(r.agent_type)) ? rowEnum(r.agent_type) : 'both') as AgentType,
     status,
-    voiceGoal: r.voice_goal ?? '',
-    chatbotGoal: r.chatbot_goal ?? '',
-    firstMessage: r.first_message || r.greeting,
-    systemPrompt: r.system_prompt ?? '',
-    personalityDefault: r.personality_default !== false,
-    timezone: r.timezone || defaultTimezone(),
-    language: r.language || 'English',
+    voiceGoal: rowText(r.voice_goal),
+    chatbotGoal: rowText(r.chatbot_goal),
+    firstMessage: typeof r.first_message === 'string' ? r.first_message : rowText(r.greeting),
+    systemPrompt: rowText(r.system_prompt),
+    personalityDefault: rowBool(r.personality_default, true),
+    timezone: rowTrim(r.timezone) || defaultTimezone(),
+    language: rowTrim(r.language) || 'English',
     llmModel: resolveGeminiModel(r.llm_model),
-    responsiveness: r.responsiveness ?? 50,
-    voiceProvider: (r.voice_provider === 'ElevenLabs' ? 'ElevenLabs' : 'OpenAI') as VoiceProvider,
-    voiceName: r.voice_name || 'Alloy',
+    responsiveness: Math.min(100, Math.max(0, rowNum(r.responsiveness, 50))),
+    voiceProvider: (rowEnum(r.voice_provider) === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI') as VoiceProvider,
+    voiceName: rowTrim(r.voice_name) || 'Alloy',
     dataFields: parseDataFields(r.data_fields),
     widget: parseWidget(r.widget_settings),
     botLlmModel: parseWidget(r.widget_settings).bot?.llmModel,
@@ -439,16 +480,22 @@ function agentFromRow(r: AgentRow, knowledge: string): Agent {
     smsEnabled: extras.smsEnabled,
     transferActions: extras.transferActions,
     integrationRequest: extras.integrationRequest,
-    callsCount: r.calls_count ?? 0,
-    chatsCount: r.chats_count ?? 0,
-    createdAt: r.created_at ? r.created_at.slice(0, 10) : undefined,
+    callsCount: rowCount(r.calls_count),
+    chatsCount: rowCount(r.chats_count),
+    createdAt: typeof r.created_at === 'string' && r.created_at ? r.created_at.slice(0, 10) : undefined,
   };
 }
 
 function agentEditableFields(a: Agent) {
+  // An explicitly cleared first message ('') must stay cleared: the old
+  // `a.firstMessage || a.greeting` wrote the previous greeting back into
+  // the greeting column, and agentFromRow's first_message fallback then
+  // resurrected it on reload. Only an absent firstMessage (legacy/demo
+  // partial) falls back to greeting. Both columns get the same value.
+  const firstMessage = a.firstMessage ?? a.greeting;
   return {
     name: a.name,
-    greeting: a.firstMessage || a.greeting,
+    greeting: firstMessage,
     voice: `${a.voiceProvider} — ${a.voiceName}`,
     active: a.status === 'active',
     has_llm_key: Boolean(a.llmKey),
@@ -458,7 +505,7 @@ function agentEditableFields(a: Agent) {
     status: a.status,
     voice_goal: a.voiceGoal,
     chatbot_goal: a.chatbotGoal,
-    first_message: a.firstMessage,
+    first_message: firstMessage,
     system_prompt: a.systemPrompt,
     personality_default: a.personalityDefault,
     timezone: a.timezone,
@@ -493,6 +540,7 @@ function agentEditableFields(a: Agent) {
 export function parseKnowledgeText(
   text: string,
 ): { question: string; answer: string; channel: 'voice' | 'chat' | 'both' }[] {
+  if (typeof text !== 'string') return [];
   return parseKnowledgeItems(text).map((i) => ({
     question: i.question,
     answer: i.answer,
@@ -502,9 +550,9 @@ export function parseKnowledgeText(
 
 function knowledgeTextFromRows(rows: KnowledgeRow[]): string {
   return formatKnowledgeItems(
-    rows.map((r) => ({
-      question: r.question,
-      answer: r.answer,
+    rowList<KnowledgeRow>(rows).map((r) => ({
+      question: rowText(r.question),
+      answer: rowText(r.answer),
       channel: normalizeChannel(r.channel),
     })),
   );
@@ -517,7 +565,7 @@ export async function listClients(): Promise<Client[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('clients').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as ClientRow[]).map(clientFromRow);
+  return rowList<ClientRow>(data).map(clientFromRow);
 }
 
 export async function createClient(client: Client): Promise<Client> {
@@ -560,8 +608,14 @@ export async function createClient(client: Client): Promise<Client> {
 
 export async function updateClientPrice(clientId: string, price: number): Promise<void> {
   const sb = requireSupabase();
-  const { error } = await sb.from('clients').update({ monthly_price_pkr: price }).eq('id', clientId);
+  // .select('id'): a no-row update (deleted client / RLS) has no
+  // error, so without this the UI claimed the price saved when the
+  // old price came back on reload.
+  const { data, error } = await sb.from('clients').update({ monthly_price_pkr: price }).eq('id', clientId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That client could not be found on the server — the price was not saved. Reload the workspace and try again.');
+  }
 }
 
 // Partial client update for the Clients edit form. Contact fields map to
@@ -588,13 +642,22 @@ export async function updateClient(
   if (patch.website !== undefined) row.website = patch.website.trim() || null;
   if (patch.status !== undefined) row.status = patch.status;
   if (Object.keys(row).length === 0) return;
-  const { error } = await sb.from('clients').update(row).eq('id', clientId);
-  if (!error) return;
+  const { data, error } = await sb.from('clients').update(row).eq('id', clientId).select('id');
+  if (!error) {
+    // Zero rows (deleted client / RLS) is not a saved edit.
+    if (!data || data.length === 0) {
+      throw new Error('That client could not be found on the server — the changes were not saved. Reload the workspace and try again.');
+    }
+    return;
+  }
   if ('website' in row && isMissingColumnError(error, ['website'])) {
     const { website: _website, ...rest } = row;
     if (Object.keys(rest).length > 0) {
-      const retry = await sb.from('clients').update(rest).eq('id', clientId);
+      const retry = await sb.from('clients').update(rest).eq('id', clientId).select('id');
       fail(retry.error);
+      if (!retry.data || retry.data.length === 0) {
+        throw new Error('That client could not be found on the server — the changes were not saved. Reload the workspace and try again.');
+      }
     }
     throw new Error(
       'The other client changes were saved, but the website was not: the database update for client websites (DELTA #13) has not been run yet.',
@@ -606,15 +669,21 @@ export async function updateClient(
 export async function deleteAgent(agentId: string): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('agents').delete().eq('id', agentId).eq('seller_id', sellerId);
+  const { data, error } = await sb.from('agents').delete().eq('id', agentId).eq('seller_id', sellerId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That agent could not be found on the server — it was not deleted. Reload the workspace and try again.');
+  }
 }
 
 export async function deleteClient(clientId: string): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('clients').delete().eq('id', clientId).eq('seller_id', sellerId);
+  const { data, error } = await sb.from('clients').delete().eq('id', clientId).eq('seller_id', sellerId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That client could not be found on the server — it was not deleted. Reload the workspace and try again.');
+  }
 }
 
 export interface ClientSignupInput {
@@ -658,7 +727,7 @@ export async function listKnowledge(agentId: string): Promise<KnowledgeEntryReco
   const sb = requireSupabase();
   const { data, error } = await sb.from('agent_knowledge').select('*').eq('agent_id', agentId).order('created_at', { ascending: true });
   fail(error);
-  return (data as KnowledgeRow[]).map((r) => ({ id: r.id, agentId: r.agent_id, question: r.question, answer: r.answer, channel: normalizeChannel(r.channel) }));
+  return rowList<KnowledgeRow>(data).map((r) => ({ id: r.id, agentId: rowText(r.agent_id).trim(), question: rowText(r.question), answer: rowText(r.answer), channel: normalizeChannel(r.channel) }));
 }
 
 // Replaces the agent's knowledge rows with the parsed Q/A lines from the
@@ -670,7 +739,7 @@ export async function upsertKnowledge(agentId: string, clientId: string, knowled
   const sellerId = await getSellerId();
   const existing = await sb.from('agent_knowledge').select('id').eq('agent_id', agentId);
   fail(existing.error);
-  const oldIds = (existing.data as { id: string }[]).map((r) => r.id);
+  const oldIds = rowList<{ id: string }>(existing.data).map((r) => r.id);
   const entries = parseKnowledgeText(knowledgeText);
   if (entries.length > 0) {
     const rows = entries.map((e) => ({
@@ -688,8 +757,13 @@ export async function upsertKnowledge(agentId: string, clientId: string, knowled
     fail(ins.error);
   }
   if (oldIds.length > 0) {
-    const del = await sb.from('agent_knowledge').delete().in('id', oldIds);
+    const del = await sb.from('agent_knowledge').delete().in('id', oldIds).select('id');
     fail(del.error);
+    if (!del.data || del.data.length < oldIds.length) {
+      // Old rows survived (RLS-hidden): the agent would reload with
+      // duplicated knowledge, so say the save did not fully land.
+      throw new Error('The old knowledge could not be fully replaced — reload the workspace to see what is saved now.');
+    }
   }
 }
 
@@ -701,16 +775,16 @@ export async function listAgents(): Promise<Agent[]> {
   const knowledgeRes = await sb.from('agent_knowledge').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(knowledgeRes.error);
   const byAgent = new Map<string, KnowledgeRow[]>();
-  for (const row of knowledgeRes.data as KnowledgeRow[]) {
+  for (const row of rowList<KnowledgeRow>(knowledgeRes.data)) {
     const list = byAgent.get(row.agent_id) ?? [];
     list.push(row);
     byAgent.set(row.agent_id, list);
   }
-  return (agentsRes.data as AgentRow[]).map((r) => {
+  return rowList<AgentRow>(agentsRes.data).map((r) => {
     const rows = byAgent.get(r.id) ?? [];
     const agent = agentFromRow(r, knowledgeTextFromRows(rows));
     agent.knowledgeItems = rows.map((k) => ({
-      id: k.id, question: k.question, answer: k.answer,
+      id: k.id, question: rowText(k.question), answer: rowText(k.answer),
       channel: normalizeChannel(k.channel),
     }));
     return agent;
@@ -745,6 +819,11 @@ export async function updateAgent(agent: Agent): Promise<void> {
   // written, and they are always false in this batch (seller-key storage
   // is Phase 2, server-side only).
   const fields: Record<string, unknown> = { ...agentEditableFields(agent) };
+  // Persist a client move too: agentEditableFields has no client_id, so
+  // reassigning an agent silently kept the old client on reload (while
+  // its knowledge rows were rewritten under the new client). Only a
+  // real client uuid is sent, so placeholder agents keep saving.
+  if (isUuid(agent.clientId)) fields.client_id = agent.clientId;
   if (!agent.llmKey) delete fields.has_llm_key;
   if (!agent.voiceKey) delete fields.has_voice_key;
   const upd = await sb.from('agents').update(fields).eq('id', agent.id).select('id');
@@ -766,8 +845,11 @@ export async function updateAgent(agent: Agent): Promise<void> {
 
 export async function updateAgentStatus(agentId: string, status: AgentStatus): Promise<void> {
   const sb = requireSupabase();
-  const { error } = await sb.from('agents').update({ status, active: status === 'active' }).eq('id', agentId);
+  const { data, error } = await sb.from('agents').update({ status, active: status === 'active' }).eq('id', agentId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That agent could not be found on the server — the status was not saved. Reload the workspace and try again.');
+  }
 }
 
 // ---------- Knowledge sources ----------
@@ -777,14 +859,14 @@ export async function listSources(): Promise<KnowledgeSource[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('knowledge_sources').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as SourceRow[]).map((r) => ({
+  return rowList<SourceRow>(data).map((r) => ({
     id: r.id,
-    agentId: r.agent_id,
-    kind: (['text', 'url', 'file'].includes(r.kind) ? r.kind : 'text') as KnowledgeSource['kind'],
-    title: r.title,
-    content: r.content ?? '',
-    url: r.url ?? '',
-    enabled: r.enabled !== false,
+    agentId: rowText(r.agent_id).trim(),
+    kind: (['text', 'url', 'file'].includes(rowEnum(r.kind)) ? rowEnum(r.kind) : 'text') as KnowledgeSource['kind'],
+    title: rowText(r.title),
+    content: rowText(r.content),
+    url: rowText(r.url),
+    enabled: rowBool(r.enabled, true),
     channel: normalizeChannel(r.channel),
     demo: false,
   }));
@@ -804,32 +886,39 @@ export async function upsertSource(source: KnowledgeSource): Promise<void> {
     enabled: source.enabled,
     channel: source.channel ?? 'both',
   };
-  let { error } = await sb.from('knowledge_sources').upsert(row);
+  let { data, error } = await sb.from('knowledge_sources').upsert(row).select('id');
   if (error && isMissingColumnError(error, ['channel'])) {
     const { channel: _channel, ...rest } = row;
-    ({ error } = await sb.from('knowledge_sources').upsert(rest));
+    ({ data, error } = await sb.from('knowledge_sources').upsert(rest).select('id'));
   }
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That knowledge source could not be saved on the server. Reload the workspace and try again.');
+  }
 }
 
 export async function deleteSource(sourceId: string): Promise<void> {
   const sb = requireSupabase();
-  const { error } = await sb.from('knowledge_sources').delete().eq('id', sourceId);
+  const { data, error } = await sb.from('knowledge_sources').delete().eq('id', sourceId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That knowledge source could not be found on the server — it was not deleted. Reload the workspace and try again.');
+  }
 }
 
 // ---------- Prospects ----------
 
 function prospectFromRow(r: ProspectRow): Prospect {
   return {
-    id: r.id,
-    businessName: r.business_name,
-    email: r.email,
-    whatsapp: r.whatsapp ?? undefined,
-    city: r.city ?? undefined,
-    industry: r.industry || 'Other',
-    testAgentId: r.test_agent_id ?? '',
-    status: (['New', 'Demo Sent', 'Replied', 'Closed', 'Lost'].includes(r.status) ? r.status : 'New') as ProspectStatus,
+    id: rowText(r.id).trim(),
+    businessName: rowText(r.business_name).trim() || 'Business',
+    email: rowTrim(r.email) ?? '',
+    whatsapp: rowTrim(r.whatsapp),
+    city: rowTrim(r.city),
+    industry: rowTrim(r.industry) || 'Other',
+    testAgentId: rowTrim(r.test_agent_id) ?? '',
+    status: ((['New', 'Demo Sent', 'Replied', 'Closed', 'Lost'] as const)
+      .find((v) => v.toLowerCase() === rowEnum(r.status)) ?? 'New') as ProspectStatus,
     demo: false,
     createdAt: dateOnly(r.created_at),
   };
@@ -840,7 +929,7 @@ export async function listProspects(): Promise<Prospect[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('prospects').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as ProspectRow[]).map(prospectFromRow);
+  return rowList<ProspectRow>(data).map(prospectFromRow);
 }
 
 export async function createProspect(prospect: Prospect): Promise<Prospect> {
@@ -877,16 +966,23 @@ export async function updateProspect(prospectId: string, patch: Partial<Prospect
   if (patch.testAgentId !== undefined) row.test_agent_id = patch.testAgentId || null;
   if (patch.status !== undefined) row.status = patch.status;
   if (Object.keys(row).length === 0) return;
-  let { error } = await sb.from('prospects').update(row).eq('id', prospectId);
+  // .select('id'): an update that matches no row (deleted prospect,
+  // or RLS hiding it) returns no error — without the row check the
+  // UI claimed "status saved" for a write that never landed.
+  let { data, error } = await sb.from('prospects').update(row).eq('id', prospectId).select('id');
   if (error && ('whatsapp' in row || 'city' in row) && isMissingColumnError(error, ['whatsapp', 'city'])) {
     const { whatsapp: _whatsapp, city: _city, ...rest } = row;
-    if (Object.keys(rest).length > 0) {
-      ({ error } = await sb.from('prospects').update(rest).eq('id', prospectId));
-    } else {
-      error = null;
+    if (Object.keys(rest).length === 0) {
+      // Only the missing columns were being saved: dropping them
+      // would silently save nothing while claiming success.
+      throw new Error('That prospect detail needs a database update first — it was not saved.');
     }
+    ({ data, error } = await sb.from('prospects').update(rest).eq('id', prospectId).select('id'));
   }
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That prospect could not be found on the server — the change was not saved. Reload the workspace and try again.');
+  }
 }
 
 // ---------- Leads ----------
@@ -896,17 +992,22 @@ export async function updateLeadStatus(
   status: NonNullable<Lead['status']>,
 ): Promise<void> {
   const sb = requireSupabase();
-  const { error } = await sb.from('leads').update({ status }).eq('id', leadId);
+  // .select('id'): a no-row update (deleted lead / RLS) has no error,
+  // so without this the UI claimed the status saved when it did not.
+  const { data, error } = await sb.from('leads').update({ status }).eq('id', leadId).select('id');
   if (error && isMissingColumnError(error, ['status'])) {
     throw new Error('Lead status needs delta20_security.sql run first — the status was not saved.');
   }
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That lead could not be found on the server — the status was not saved. Reload the workspace and try again.');
+  }
 }
 
 export async function createLeadRow(lead: Lead): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('leads').insert({
+  const base: Record<string, unknown> = {
     id: lead.id,
     seller_id: sellerId,
     client_id: lead.clientId,
@@ -916,7 +1017,17 @@ export async function createLeadRow(lead: Lead): Promise<void> {
     note: lead.note || null,
     source: 'manual',
     collected_data: lead.collectedData ?? {},
-  });
+  };
+  // Persist a non-default status too: it used to be dropped here, so a
+  // lead created as e.g. 'booked' reloaded as 'new'. 'new'/absent keeps
+  // the DB default and works on a pre-delta20 database unchanged.
+  const status = lead.status && lead.status !== 'new' ? lead.status : null;
+  const { error } = await sb.from('leads').insert(status ? { ...base, status } : base);
+  if (error && status && isMissingColumnError(error, ['status'])) {
+    const retry = await sb.from('leads').insert(base);
+    fail(retry.error);
+    throw new Error('The lead was saved, but its status was not: lead status needs delta20_security.sql run first.');
+  }
   fail(error);
 }
 
@@ -925,27 +1036,29 @@ export async function listLeads(): Promise<Lead[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('leads').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as LeadRow[]).map((r) => {
+  return rowList<LeadRow>(data).map((r) => {
     const collected: Record<string, string> = {};
-    if (r.collected_data && typeof r.collected_data === 'object') {
-      for (const [k, v] of Object.entries(r.collected_data as Record<string, unknown>)) {
-        collected[k] = v === null || v === undefined ? '' : String(v);
+    if (isRow(r.collected_data)) {
+      for (const [k, v] of Object.entries(r.collected_data)) {
+        // Nested objects/arrays used to display as "[object Object]".
+        if (typeof v === 'string') collected[k] = v;
+        else if (typeof v === 'number' || typeof v === 'boolean') collected[k] = String(v);
       }
     }
     return {
       id: r.id,
-      clientId: r.client_id,
-      agentId: r.agent_id ?? undefined,
+      clientId: rowText(r.client_id).trim(),
+      agentId: rowTrim(r.agent_id),
       status: (['new', 'contacted', 'booked', 'closed', 'lost'].includes(
-        (r as LeadRow & { status?: string }).status ?? '',
+        rowEnum((r as LeadRow & { status?: unknown }).status),
       )
-        ? (r as LeadRow & { status?: string }).status
+        ? rowEnum((r as LeadRow & { status?: unknown }).status)
         : 'new') as Lead['status'],
-      name: r.name,
-      phone: r.phone,
-      note: r.note ?? '',
+      name: rowText(r.name),
+      phone: rowText(r.phone),
+      note: rowText(r.note),
       collectedData: collected,
-      at: r.created_at,
+      at: rowText(r.created_at),
       demo: false,
     };
   });
@@ -978,16 +1091,16 @@ function callFromRow(r: CallRow): DemoCall {
       )
     : undefined;
   return {
-    id: r.id,
-    clientId: r.client_id,
-    agentId: r.agent_id ?? undefined,
-    caller: r.caller_number ?? '—',
-    summary: r.summary ?? '',
-    durationSec: r.duration_sec ?? 0,
-    at: r.created_at,
+    id: rowText(r.id).trim(),
+    clientId: rowText(r.client_id).trim(),
+    agentId: rowTrim(r.agent_id),
+    caller: rowTrim(r.caller_number) ?? '—',
+    summary: rowText(r.summary),
+    durationSec: rowMoney(r.duration_sec),
+    at: rowText(r.created_at),
     demo: false,
     transcript,
-    recordingUrl: r.recording_url ?? null,
+    recordingUrl: rowTrim(r.recording_url) ?? null,
   };
 }
 
@@ -996,7 +1109,7 @@ export async function listCalls(): Promise<DemoCall[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('calls').select('*').eq('seller_id', sellerId).order('created_at', { ascending: false });
   fail(error);
-  return (data as CallRow[]).map(callFromRow);
+  return rowList<CallRow>(data).map(callFromRow);
 }
 
 // ---------- Chats (DELTA #16) ----------
@@ -1035,6 +1148,10 @@ export async function createCallRow(call: DemoCall, agentId: string): Promise<vo
   const sb = requireSupabase();
   const sellerId = await getSellerId();
   const { error } = await sb.from('calls').insert({
+    // Keep the caller's id when it is a real uuid, so the row the
+    // Conversations tab shows after reload is the same record the
+    // seller just saw (local uid() ids still get a DB-generated id).
+    ...(isUuid(call.id) ? { id: call.id } : {}),
     seller_id: sellerId,
     client_id: call.clientId,
     agent_id: agentId,
@@ -1052,12 +1169,12 @@ export async function listSupport(): Promise<SupportMessage[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('support_messages').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as SupportRow[]).map((r) => ({
+  return rowList<SupportRow>(data).map((r) => ({
     id: r.id,
-    clientId: r.client_id,
-    from: r.sender === 'seller' ? 'seller' : 'client',
-    text: r.body,
-    at: r.created_at,
+    clientId: rowText(r.client_id).trim(),
+    from: rowEnum(r.sender) === 'seller' ? 'seller' : 'client',
+    text: rowText(r.body),
+    at: rowText(r.created_at),
   }));
 }
 
@@ -1086,44 +1203,47 @@ export async function getBranding(): Promise<Brand> {
   if (!data) return { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' };
   const row = data as { brand_name: string; accent_color: string; logo_url: string | null; pay_jazzcash: string | null; pay_easypaisa: string | null; pay_bank_name: string | null; pay_account_title: string | null; pay_account_number: string | null; custom_domain: string | null; domain_status: string | null; whatsapp_number: string | null; whatsapp_status: string | null; google_calendar_email: string | null };
   return {
-    name: row.brand_name || PLATFORM_NAME,
+    name: rowTrim(row.brand_name) || PLATFORM_NAME,
     accent: MONO_SHADES.includes(row.accent_color) ? row.accent_color : '#111111',
-    logoUrl: row.logo_url ?? '',
-    payJazzcash: row.pay_jazzcash ?? undefined,
-    payEasypaisa: row.pay_easypaisa ?? undefined,
-    payBankName: row.pay_bank_name ?? undefined,
-    payAccountTitle: row.pay_account_title ?? undefined,
-    payAccountNumber: row.pay_account_number ?? undefined,
-    customDomain: row.custom_domain ?? undefined,
-    domainStatus: row.domain_status === 'verified' ? 'verified' : 'pending',
-    whatsappNumber: row.whatsapp_number ?? undefined,
+    logoUrl: rowTrim(row.logo_url) ?? '',
+    payJazzcash: rowTrim(row.pay_jazzcash),
+    payEasypaisa: rowTrim(row.pay_easypaisa),
+    payBankName: rowTrim(row.pay_bank_name),
+    payAccountTitle: rowTrim(row.pay_account_title),
+    payAccountNumber: rowTrim(row.pay_account_number),
+    customDomain: rowTrim(row.custom_domain),
+    domainStatus: rowEnum(row.domain_status) === 'verified' ? 'verified' : 'pending',
+    whatsappNumber: rowTrim(row.whatsapp_number),
     whatsappStatus:
-      row.whatsapp_status === 'connected' ? 'connected' : row.whatsapp_status === 'pending' ? 'pending' : 'not_connected',
-    googleCalendarEmail: row.google_calendar_email ?? undefined,
+      rowEnum(row.whatsapp_status) === 'connected' ? 'connected' : rowEnum(row.whatsapp_status) === 'pending' ? 'pending' : 'not_connected',
+    googleCalendarEmail: rowTrim(row.google_calendar_email),
   };
 }
 
 export async function saveBranding(brand: Brand): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('seller_branding').upsert({
+  const { data, error } = await sb.from('seller_branding').upsert({
     seller_id: sellerId,
-    brand_name: brand.name,
+    brand_name: brand.name?.trim() || PLATFORM_NAME,
     accent_color: brand.accent,
-    logo_url: brand.logoUrl || null,
-    pay_jazzcash: brand.payJazzcash || null,
-    pay_easypaisa: brand.payEasypaisa || null,
-    pay_bank_name: brand.payBankName || null,
-    pay_account_title: brand.payAccountTitle || null,
-    pay_account_number: brand.payAccountNumber || null,
+    logo_url: brand.logoUrl?.trim() || null,
+    pay_jazzcash: brand.payJazzcash?.trim() || null,
+    pay_easypaisa: brand.payEasypaisa?.trim() || null,
+    pay_bank_name: brand.payBankName?.trim() || null,
+    pay_account_title: brand.payAccountTitle?.trim() || null,
+    pay_account_number: brand.payAccountNumber?.trim() || null,
     custom_domain: brand.customDomain?.trim() || null,
     domain_status: brand.customDomain?.trim() ? (brand.domainStatus ?? 'pending') : 'pending',
     whatsapp_number: brand.whatsappNumber?.trim() || null,
     whatsapp_status: brand.whatsappNumber?.trim() ? (brand.whatsappStatus ?? 'pending') : 'not_connected',
     google_calendar_email: brand.googleCalendarEmail?.trim() || null,
     updated_at: new Date().toISOString(),
-  });
+  }).select('seller_id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('Your branding and payment details could not be saved on the server. Reload the workspace and try again.');
+  }
 }
 
 export async function getPlatformSettings(): Promise<PlatformSettings> {
@@ -1158,28 +1278,32 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     r = data as Row;
   }
   return {
-    yearlyFeePkr: Number(r.yearly_fee_pkr) || 69900,
-    foundingFeePkr: r.founding_fee_pkr,
-    foundingLabel: r.founding_label || 'Founding seller offer',
-    phonePriceUsd: Number.isFinite(Number(r.phone_price_usd)) ? Number(r.phone_price_usd) : 5,
-    domainPriceUsd: Number.isFinite(Number(r.domain_price_usd)) ? Number(r.domain_price_usd) : 1,
-    usdPkrRate: r.usd_pkr_rate === null || r.usd_pkr_rate === undefined || !Number.isFinite(Number(r.usd_pkr_rate))
-      ? null : Number(r.usd_pkr_rate),
+    yearlyFeePkr: rowMoney(r.yearly_fee_pkr, 69900) || 69900,
+    foundingFeePkr: r.founding_fee_pkr === null || r.founding_fee_pkr === undefined
+      ? null : (rowMoney(r.founding_fee_pkr, Number.NaN) || null),
+    foundingLabel: rowTrim(r.founding_label) || 'Founding seller offer',
+    phonePriceUsd: rowMoney(r.phone_price_usd, 5),
+    domainPriceUsd: rowMoney(r.domain_price_usd, 1),
+    usdPkrRate: rowMoney(r.usd_pkr_rate, Number.NaN) || null,
     bankName: null,
     accountTitle: null,
     iban: null,
     jazzcash: null,
     easypaisa: null,
-    supportEmail: r.support_email ?? null,
-    landingHeadline: r.landing_headline ?? null,
-    landingFeatures: r.landing_features ?? null,
-    landingFaq: r.landing_faq ?? null,
+    supportEmail: rowTrim(r.support_email) ?? null,
+    landingHeadline: typeof r.landing_headline === 'string' ? r.landing_headline : null,
+    landingFeatures: typeof r.landing_features === 'string' ? r.landing_features : null,
+    landingFaq: typeof r.landing_faq === 'string' ? r.landing_faq : null,
   };
 }
 
 // ---------- Invoices + subscriptions (Client Billing / Payments) ----------
 
-function invoiceMethodToUi(m: string | null): PaymentRecord['method'] {
+function invoiceMethodToUi(raw: string | null): PaymentRecord['method'] {
+  const m = rowEnum(raw);
+  // 'safepay' is what invoiceMethodToDb writes — without this branch a
+  // Safepay payment record reloaded as 'Other' (2026-12-22g audit).
+  if (m === 'safepay') return 'Safepay';
   if (m === 'card') return 'Card';
   if (m === 'paypal') return 'PayPal';
   if (m === 'jazzcash') return 'JazzCash';
@@ -1208,15 +1332,16 @@ export async function listInvoices(): Promise<PaymentRecord[]> {
   // Label/link come from the row when those columns exist; older
   // databases without them fall back to a date-derived label and no
   // link id (the Payments tab then uses its label+amount guard).
-  return (data as InvoiceRow[]).map((r) => ({
+  return rowList<InvoiceRow>(data).map((r) => ({
     id: r.id,
-    clientId: r.client_id ?? '',
-    label: r.label?.trim() ? r.label : `Invoice — ${dateOnly(r.created_at)}`,
-    amount: r.amount_pkr ?? 0,
+    clientId: rowTrim(r.client_id) ?? '',
+    label: rowTrim(r.label) ?? `Invoice — ${dateOnly(r.created_at)}`,
+    amount: rowMoney(r.amount_pkr),
     method: invoiceMethodToUi(r.method),
-    status: r.status === 'paid' ? 'Paid' : 'Pending',
+    provider: rowEnum(r.method) === 'safepay' ? 'safepay' : null,
+    status: rowEnum(r.status) === 'paid' ? 'Paid' : 'Pending',
     at: dateOnly(r.created_at),
-    linkId: r.link_id ?? undefined,
+    linkId: rowTrim(r.link_id),
     demo: false,
   }));
 }
@@ -1240,11 +1365,19 @@ export async function createInvoice(record: PaymentRecord): Promise<void> {
     ...(record.linkId ? { link_id: record.linkId } : {}),
     ...(record.label ? { label: record.label } : {}),
   };
-  const first = await sb.from('invoices').upsert(withExtras);
-  if (!first.error) return;
+  const first = await sb.from('invoices').upsert(withExtras).select('id');
+  if (!first.error) {
+    if (!first.data || first.data.length === 0) {
+      throw new Error('That payment record could not be saved on the server. Reload the workspace and try again.');
+    }
+    return;
+  }
   if (isMissingColumnError(first.error, ['link_id', 'label'])) {
-    const retry = await sb.from('invoices').upsert(base);
+    const retry = await sb.from('invoices').upsert(base).select('id');
     fail(retry.error);
+    if (!retry.data || retry.data.length === 0) {
+      throw new Error('That payment record could not be saved on the server. Reload the workspace and try again.');
+    }
     return;
   }
   fail(first.error);
@@ -1271,8 +1404,9 @@ interface PaymentLinkRow {
   amount_pkr_minor?: number | string | null;
 }
 
-function paymentLinkMethodToUi(m: string | null, provider?: string | null): PaymentLink['method'] {
-  if (provider === 'safepay' || m === 'safepay') return 'Safepay';
+function paymentLinkMethodToUi(raw: string | null, provider?: string | null): PaymentLink['method'] {
+  const m = rowEnum(raw);
+  if (rowEnum(provider) === 'safepay' || m === 'safepay') return 'Safepay';
   if (m === 'card') return 'Card';
   if (m === 'paypal') return 'PayPal';
   if (m === 'jazzcash') return 'JazzCash';
@@ -1296,20 +1430,21 @@ function paymentLinkMethodToDb(m: PaymentLink['method']): string | null {
 function paymentLinkRowToUi(r: PaymentLinkRow): PaymentLink {
   return {
     id: r.id,
-    token: r.token,
-    sellerId: r.seller_id ?? '',
-    clientId: r.client_id ?? '',
-    label: r.label,
-    amountPkr: r.amount_pkr ?? 0,
-    currency: r.currency ?? 'USD',
-    provider: r.provider === 'safepay' ? 'safepay' : null,
-    amountUsdMinor: r.amount_usd_minor === null || r.amount_usd_minor === undefined ? null : Number(r.amount_usd_minor),
-    fxRatePkrPerUsd: r.fx_rate_pkr_per_usd === null || r.fx_rate_pkr_per_usd === undefined ? null : Number(r.fx_rate_pkr_per_usd),
-    amountPkrMinor: r.amount_pkr_minor === null || r.amount_pkr_minor === undefined ? null : Number(r.amount_pkr_minor),
+    token: rowText(r.token).trim(),
+    sellerId: rowTrim(r.seller_id) ?? '',
+    clientId: rowTrim(r.client_id) ?? '',
+    label: rowText(r.label),
+    amountPkr: rowMoney(r.amount_pkr),
+    currency: rowTrim(r.currency)?.toUpperCase() || 'USD',
+    provider: rowEnum(r.provider) === 'safepay' ? 'safepay' : null,
+    amountUsdMinor: rowMoney(r.amount_usd_minor, Number.NaN) || null,
+    fxRatePkrPerUsd: rowMoney(r.fx_rate_pkr_per_usd, Number.NaN) || null,
+    amountPkrMinor: rowMoney(r.amount_pkr_minor, Number.NaN) || null,
     method: paymentLinkMethodToUi(r.method, r.provider),
-    status: (['active', 'claimed', 'paid', 'cancelled', 'refunded', 'disputed'].includes(r.status) ? r.status : 'active') as PaymentLink['status'],
-    reference: r.reference ?? undefined,
-    paidAt: r.paid_at ?? undefined,
+    // An unknown/corrupt status must never read as a payable link.
+    status: (['active', 'claimed', 'paid', 'cancelled', 'refunded', 'disputed'].includes(rowEnum(r.status)) ? rowEnum(r.status) : 'cancelled') as PaymentLink['status'],
+    reference: rowTrim(r.reference),
+    paidAt: rowTrim(r.paid_at),
     createdAt: dateOnly(r.created_at),
     demo: false,
   };
@@ -1320,7 +1455,7 @@ export async function listPaymentLinks(): Promise<PaymentLink[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('payment_links').select('*').eq('seller_id', sellerId).order('created_at', { ascending: false });
   fail(error);
-  return (data as PaymentLinkRow[]).map(paymentLinkRowToUi);
+  return rowList<PaymentLinkRow>(data).map(paymentLinkRowToUi);
 }
 
 export async function createPaymentLink(link: PaymentLink): Promise<void> {
@@ -1354,12 +1489,18 @@ export async function createPaymentLink(link: PaymentLink): Promise<void> {
 
 export async function updatePaymentLink(link: PaymentLink): Promise<void> {
   const sb = requireSupabase();
-  const { error } = await sb.from('payment_links').update({
+  const { data, error } = await sb.from('payment_links').update({
     status: link.status,
     reference: link.reference ?? null,
-    paid_at: link.paidAt ? new Date(link.paidAt).toISOString() : null,
-  }).eq('id', link.id);
+    paid_at: link.paidAt && !Number.isNaN(Date.parse(link.paidAt))
+      ? new Date(link.paidAt).toISOString() : null,
+  }).eq('id', link.id).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    // Without this, verifying a deleted/RLS-hidden link still wrote
+    // a Paid invoice for a link that never changed on the server.
+    throw new Error('That payment link could not be found on the server — it was not updated. Reload the workspace and try again.');
+  }
 }
 
 export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
@@ -1367,14 +1508,14 @@ export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('subscriptions').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as SubscriptionRow[]).map((r) => ({
+  return rowList<SubscriptionRow>(data).map((r) => ({
     id: r.id,
-    clientId: r.client_id ?? '',
-    kind: r.kind === 'seller_platform' ? 'seller_platform' : 'client_agent',
-    amountPkr: r.amount_pkr ?? 0,
-    periodStart: r.period_start,
-    periodEnd: r.period_end,
-    status: (['active', 'expired', 'cancelled'].includes(r.status) ? r.status : 'active') as SubscriptionRecord['status'],
+    clientId: rowTrim(r.client_id) ?? '',
+    kind: rowEnum(r.kind) === 'seller_platform' ? 'seller_platform' : 'client_agent',
+    amountPkr: rowMoney(r.amount_pkr),
+    periodStart: rowText(r.period_start),
+    periodEnd: rowText(r.period_end),
+    status: (['active', 'expired', 'cancelled'].includes(rowEnum(r.status)) ? rowEnum(r.status) : 'cancelled') as SubscriptionRecord['status'],
   }));
 }
 
@@ -1403,17 +1544,17 @@ interface PhoneSetupRow {
 
 function phoneSetupFromRow(r: PhoneSetupRow): PhoneSetup {
   return {
-    id: r.id,
-    sellerId: r.seller_id,
-    clientId: r.client_id ?? undefined,
-    agentId: r.agent_id ?? '',
-    kind: (['new', 'forwarding', 'sip'].includes(r.kind) ? r.kind : 'new') as PhoneSetupKind,
-    country: r.country ?? '',
-    existingNumber: r.existing_number ?? undefined,
-    sipHost: r.sip_host ?? undefined,
-    sipUsername: r.sip_username ?? undefined,
-    status: (['setup_pending', 'in_progress', 'connected', 'rejected', 'cancelled'].includes(r.status)
-      ? r.status
+    id: rowText(r.id).trim(),
+    sellerId: rowTrim(r.seller_id),
+    clientId: rowTrim(r.client_id),
+    agentId: rowTrim(r.agent_id) ?? '',
+    kind: (['new', 'forwarding', 'sip'].includes(rowEnum(r.kind)) ? rowEnum(r.kind) : 'new') as PhoneSetupKind,
+    country: rowTrim(r.country) ?? '',
+    existingNumber: rowTrim(r.existing_number),
+    sipHost: rowTrim(r.sip_host),
+    sipUsername: rowTrim(r.sip_username),
+    status: (['setup_pending', 'in_progress', 'connected', 'rejected', 'cancelled'].includes(rowEnum(r.status))
+      ? rowEnum(r.status)
       : 'setup_pending') as PhoneSetupStatus,
     createdAt: dateOnly(r.created_at),
     demo: false,
@@ -1436,7 +1577,7 @@ export async function listPhoneSetups(): Promise<PhoneSetup[]> {
     .eq('seller_id', sellerId)
     .order('created_at', { ascending: false });
   fail(error);
-  return (data as PhoneSetupRow[]).map(phoneSetupFromRow);
+  return rowList<PhoneSetupRow>(data).map(phoneSetupFromRow);
 }
 
 /** Load phone setups without ever crashing the workspace: when DELTA
@@ -1456,7 +1597,7 @@ export async function listPhoneSetupsSafe(): Promise<{ phoneSetups: PhoneSetup[]
     }
     fail(error);
   }
-  return { phoneSetups: ((data ?? []) as PhoneSetupRow[]).map(phoneSetupFromRow), unavailable: false };
+  return { phoneSetups: rowList<PhoneSetupRow>(data).map(phoneSetupFromRow), unavailable: false };
 }
 
 export async function createPhoneSetup(setup: PhoneSetup): Promise<PhoneSetup> {
@@ -1493,28 +1634,45 @@ export async function createPhoneSetup(setup: PhoneSetup): Promise<PhoneSetup> {
 export async function deletePhoneSetup(id: string): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb
+  const { data, error } = await sb
     .from('phone_setup_requests')
     .delete()
     .eq('id', id)
-    .eq('seller_id', sellerId);
+    .eq('seller_id', sellerId)
+    .select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That phone setup request could not be found on the server — it was not deleted. Reload the workspace and try again.');
+  }
 }
 
 // Payment links for one client, for the client portal. RLS allows the
 // linked client to read their own links (payment_links_client_read) and
 // the owning seller/admin to read theirs, so this works for both the
-// client portal and the seller preview without a seller id. Any read
-// failure returns [] — the portal still opens, just without links.
-export async function listClientPaymentLinks(clientId: string): Promise<PaymentLink[]> {
-  if (!supabase || !clientId) return [];
-  const { data, error } = await supabase
-    .from('payment_links')
-    .select('*')
-    .eq('client_id', clientId)
-    .order('created_at', { ascending: false });
-  if (error || !data) return [];
-  return (data as PaymentLinkRow[]).map(paymentLinkRowToUi);
+// client portal and the seller preview without a seller id. A read
+// failure is reported as failed=true (raw error to the console only)
+// so the portal can say "could not be loaded" instead of pretending
+// the client has no payment links; the portal still opens either way.
+// No Supabase / no client id is demo/local mode, not a failure.
+export async function listClientPaymentLinks(
+  clientId: string,
+): Promise<{ links: PaymentLink[]; failed: boolean }> {
+  if (!supabase || !clientId) return { links: [], failed: false };
+  try {
+    const { data, error } = await supabase
+      .from('payment_links')
+      .select('*')
+      .eq('client_id', clientId)
+      .order('created_at', { ascending: false });
+    if (error || !data) {
+      console.error('Portal payment links load failed:', error ?? 'no data returned');
+      return { links: [], failed: true };
+    }
+    return { links: rowList<PaymentLinkRow>(data).map(paymentLinkRowToUi), failed: false };
+  } catch (e) {
+    console.error('Portal payment links load failed:', e);
+    return { links: [], failed: true };
+  }
 }
 
 // ---------- Aggregate load for the seller workspace ----------
@@ -1544,23 +1702,33 @@ export interface BookingRow {
 }
 
 export function bookingFromRow(r: BookingRow): Booking {
-  const appointmentAt = r.appointment_at && !Number.isNaN(Date.parse(r.appointment_at))
-    ? new Date(r.appointment_at).toISOString()
+  const row = (isRow(r) ? r : {}) as BookingRow;
+  // Reject impossible datetimes (2027-02-31) instead of letting
+  // Date.parse roll the appointment into March.
+  const rawAt = typeof row.appointment_at === 'string' ? row.appointment_at.trim() : '';
+  const isoParts = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(rawAt);
+  const parsed = rawAt ? new Date(rawAt) : null;
+  const impossible = isoParts !== null && parsed !== null && !Number.isNaN(parsed.getTime())
+    && (parsed.getUTCFullYear() !== Number(isoParts[1])
+      || parsed.getUTCMonth() + 1 !== Number(isoParts[2])
+      || parsed.getUTCDate() !== Number(isoParts[3]));
+  const appointmentAt = parsed && !Number.isNaN(parsed.getTime()) && !impossible
+    ? parsed.toISOString()
     : null;
   return {
-    id: r.id,
-    clientId: r.client_id,
-    agentId: r.agent_id ?? '',
-    leadId: r.lead_id ?? undefined,
-    name: r.name,
-    phone: r.phone ?? '',
-    service: r.service,
-    appointment: r.appointment,
+    id: rowText(row.id).trim(),
+    clientId: rowText(row.client_id).trim(),
+    agentId: rowTrim(row.agent_id) ?? '',
+    leadId: rowTrim(row.lead_id),
+    name: rowText(row.name),
+    phone: rowText(row.phone),
+    service: rowText(row.service),
+    appointment: rowText(row.appointment),
     appointmentAt,
-    appointmentTimezone: appointmentAt ? r.appointment_timezone ?? null : null,
-    status: (['booked', 'confirmed', 'cancelled'].includes(r.status) ? r.status : 'booked') as Booking['status'],
-    source: (r.source === 'test_call' ? 'test_call' : 'chat_widget') as Booking['source'],
-    at: r.created_at,
+    appointmentTimezone: appointmentAt ? rowTrim(row.appointment_timezone) ?? null : null,
+    status: (['booked', 'confirmed', 'cancelled'].includes(rowEnum(row.status)) ? rowEnum(row.status) : 'booked') as Booking['status'],
+    source: (rowEnum(row.source) === 'test_call' ? 'test_call' : 'chat_widget') as Booking['source'],
+    at: rowText(row.created_at),
     demo: false,
   };
 }
@@ -1573,7 +1741,7 @@ export async function listBookings(): Promise<Booking[]> {
   // appointment_at here would break the whole load before delta17 runs.
   const { data, error } = await sb.from('bookings').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as BookingRow[]).map(bookingFromRow);
+  return rowList<BookingRow>(data).map(bookingFromRow);
 }
 
 export async function createBooking(booking: Booking): Promise<Booking> {
@@ -1620,8 +1788,11 @@ export async function createBooking(booking: Booking): Promise<Booking> {
 export async function updateBookingStatus(id: string, status: Booking['status']): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('bookings').update({ status }).eq('id', id).eq('seller_id', sellerId);
+  const { data, error } = await sb.from('bookings').update({ status }).eq('id', id).eq('seller_id', sellerId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That booking could not be found on the server — the status was not saved. Reload the workspace and try again.');
+  }
 }
 
 // ---------- Webhooks (DELTA #7, Step 9) ----------
@@ -1640,12 +1811,13 @@ interface WebhookRow {
 
 function webhookFromRow(r: WebhookRow): Webhook {
   return {
-    id: r.id,
-    url: r.url,
-    events: (r.events || []).filter((e) => ['call_ended', 'lead_captured', 'booking_created', 'payment_paid'].includes(e)) as Webhook['events'],
-    active: r.active,
+    id: rowText(r.id).trim(),
+    url: rowText(r.url).trim(),
+    events: (Array.isArray(r.events) ? r.events : [])
+      .filter((e) => ['call_ended', 'lead_captured', 'booking_created', 'payment_paid'].includes(rowEnum(e))) as Webhook['events'],
+    active: rowBool(r.active, true),
     demo: false,
-    createdAt: r.created_at,
+    createdAt: rowText(r.created_at),
   };
 }
 
@@ -1654,7 +1826,7 @@ export async function listWebhooks(): Promise<Webhook[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('webhooks').select('*').eq('seller_id', sellerId).order('created_at', { ascending: true });
   fail(error);
-  return (data as WebhookRow[]).map(webhookFromRow);
+  return rowList<WebhookRow>(data).map(webhookFromRow);
 }
 
 export async function createWebhook(webhook: Webhook): Promise<Webhook> {
@@ -1677,15 +1849,21 @@ export async function updateWebhook(id: string, patch: Partial<Webhook>): Promis
   if (patch.events !== undefined) row.events = patch.events;
   if (patch.active !== undefined) row.active = patch.active;
   if (Object.keys(row).length === 0) return;
-  const { error } = await sb.from('webhooks').update(row).eq('id', id).eq('seller_id', sellerId);
+  const { data, error } = await sb.from('webhooks').update(row).eq('id', id).eq('seller_id', sellerId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That webhook could not be found on the server — the change was not saved. Reload the workspace and try again.');
+  }
 }
 
 export async function deleteWebhook(id: string): Promise<void> {
   const sb = requireSupabase();
   const sellerId = await getSellerId();
-  const { error } = await sb.from('webhooks').delete().eq('id', id).eq('seller_id', sellerId);
+  const { data, error } = await sb.from('webhooks').delete().eq('id', id).eq('seller_id', sellerId).select('id');
   fail(error);
+  if (!data || data.length === 0) {
+    throw new Error('That webhook could not be found on the server — it was not deleted. Reload the workspace and try again.');
+  }
 }
 
 // ---------- Referrals (DELTA #7, Step 7) ----------
@@ -1705,11 +1883,11 @@ interface ReferralRow {
 
 function referralFromRow(r: ReferralRow): Referral {
   return {
-    id: r.id,
-    referredEmail: r.referred_email,
-    status: (r.status === 'paid' ? 'paid' : 'signed_up') as Referral['status'],
-    commissionPkr: r.commission_pkr ?? 0,
-    at: r.created_at,
+    id: rowText(r.id).trim(),
+    referredEmail: rowTrim(r.referred_email) ?? '',
+    status: (rowEnum(r.status) === 'paid' ? 'paid' : 'signed_up') as Referral['status'],
+    commissionPkr: rowMoney(r.commission_pkr),
+    at: rowText(r.created_at),
     demo: false,
   };
 }
@@ -1719,7 +1897,7 @@ export async function listReferrals(): Promise<Referral[]> {
   const sellerId = await getSellerId();
   const { data, error } = await sb.from('referrals').select('*').eq('referrer_seller_id', sellerId).order('created_at', { ascending: false });
   fail(error);
-  return (data as ReferralRow[]).map(referralFromRow);
+  return rowList<ReferralRow>(data).map(referralFromRow);
 }
 
 export async function loadSellerData(): Promise<{ state: AppState; subscriptions: SubscriptionRecord[] }> {

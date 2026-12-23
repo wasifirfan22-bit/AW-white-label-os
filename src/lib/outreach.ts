@@ -33,12 +33,37 @@ export function buildOutreachDraft(input: OutreachDraftInput): OutreachDraft {
   const city = clean(input.city);
   const seller = clean(input.sellerName);
   const brand = clean(input.brandName);
-  const link = clean(input.landingLink);
+  // Only a real http(s) link goes in the email: a broken value
+  // ("https://exam ple.com") or a leftover placeholder
+  // ("{landing_link}") sent to a prospect is worse than the
+  // reply-for-a-demo sentence used when no link is set.
+  const rawLink = (input.landingLink ?? '').trim();
+  let link = '';
+  if (rawLink && !/\s/.test(rawLink)) {
+    try {
+      const parsed = new URL(rawLink);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') link = rawLink;
+    } catch { /* not a URL — omit the link sentence */ }
+  }
 
   const subject = `Build your own AI call agent for ${business} in just 1 minute`;
 
   const where = city ? ` in ${city}` : '';
-  const trade = industry ? `${industry.toLowerCase()} businesses` : 'businesses like yours';
+  // Lowercase the trade, but keep acronyms ("IT Services", not "it services").
+  // Industries that already read as a plural ("Professional Services",
+  // "Salons") or as a catch-all ("Other") must not gain a second
+  // "businesses" — "I help other businesses" tells the prospect nothing.
+  const tradeWords = industry
+    ? industry.split(' ').map((w) => (/^[A-Z]{2,}$/.test(w) ? w : w.toLowerCase())).join(' ')
+    : '';
+  const lastWord = tradeWords.split(' ').pop() ?? '';
+  const trade = !industry || tradeWords === 'other'
+    ? 'businesses like yours'
+    : lastWord === 'business'
+      ? `${tradeWords.slice(0, -'business'.length)}businesses`
+      : /s$/.test(lastWord) && !/ss$/.test(lastWord)
+        ? tradeWords
+        : `${tradeWords} businesses`;
 
   const lines: string[] = [
     `Hello ${business} team,`,
@@ -65,8 +90,17 @@ export function buildOutreachDraft(input: OutreachDraftInput): OutreachDraft {
     );
   }
 
-  if (input.priceUsd && input.priceUsd > 0) {
-    lines.push(`Plans start from $${input.priceUsd.toLocaleString('en-US')}/month, with no long-term contract.`, '');
+  // Round to whole cents first: a sub-cent price (0.001) used to
+  // print "Plans start from $0/month" — a price nobody set.
+  // (priceUsd * 100 can overflow to Infinity for absurd inputs,
+  // which printed "Plans start from $∞/month".)
+  const rawCents = input.priceUsd && Number.isFinite(input.priceUsd)
+    ? Math.round(input.priceUsd * 100)
+    : 0;
+  const priceCents = Number.isFinite(rawCents) ? rawCents : 0;
+  if (priceCents >= 1) {
+    const price = (priceCents / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    lines.push(`Plans start from $${price}/month, with no long-term contract.`, '');
   }
   lines.push('Would a short demo this week work for you?', '');
 

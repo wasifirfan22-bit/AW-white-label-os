@@ -78,12 +78,21 @@ export function lookupRate(
   direction: PhoneDirection,
 ): PhoneRate | null {
   const target = (dialCodeOrNumber ?? '').trim();
-  const active = rates.filter((r) => r.active && r.direction === direction);
+  const active = rates.filter((r) => r.active === true && r.direction === direction
+    && Number.isFinite(r.perMinuteCents) && r.perMinuteCents >= 0
+    && Number.isFinite(r.numberRentCents) && r.numberRentCents >= 0);
   const exact = active
-    .filter((r) => r.countryCode !== '*' && target.startsWith(r.countryCode))
-    .sort((a, b) => b.countryCode.length - a.countryCode.length)[0];
+    // A corrupt country code ('' matches every target via
+    // startsWith, '44' never matches '+44…') must not shadow the
+    // '*' default or silently price a country at the wrong row.
+    // A hand-edited ' +44 ' is the same row, though — trim first.
+    // `active` must be boolean true: a corrupt string "false" is
+    // truthy and used to price calls off a disabled rate row.
+    .filter((r) => /^\+\d+$/.test((r.countryCode ?? '').trim())
+      && target.startsWith((r.countryCode ?? '').trim()))
+    .sort((a, b) => (b.countryCode ?? '').trim().length - (a.countryCode ?? '').trim().length)[0];
   if (exact) return exact;
-  return active.find((r) => r.countryCode === '*') ?? null;
+  return active.find((r) => (r.countryCode ?? '').trim() === '*') ?? null;
 }
 
 export interface CallCharge {
@@ -98,25 +107,45 @@ export interface CallCharge {
 
 /** Client per-minute rate from seller pricing: explicit client rate
  *  wins, then markup percent over the base rate, then the base rate. */
+function saneMarkup(pricing: SellerPhonePricing | null): number | null {
+  const m = pricing?.markupPercent;
+  // Save/DB cap markup at 1000%; an Infinity/absurd corrupt value
+  // priced the client rate at Infinity (displayed as $0.00/min).
+  return m != null && Number.isFinite(m) && m > 0 && m <= 1000 ? m : null;
+}
+
+/** Money is integer cents: a fractional/negative/NaN base rate
+ *  (corrupt row) must never price a call at fractional cents, a
+ *  negative charge (a credit), or NaN. */
+function saneBaseCents(cents: number): number {
+  return Number.isFinite(cents) && cents > 0 ? Math.round(cents) : 0;
+}
+
 export function clientRateCents(baseRateCents: number, pricing: SellerPhonePricing | null): number {
-  if (pricing?.clientPerMinuteCents != null && pricing.clientPerMinuteCents >= 0) {
+  if (pricing?.clientPerMinuteCents != null
+    && Number.isFinite(pricing.clientPerMinuteCents) && pricing.clientPerMinuteCents >= 0) {
     return Math.round(pricing.clientPerMinuteCents);
   }
-  if (pricing?.markupPercent != null && pricing.markupPercent > 0) {
-    return Math.round(baseRateCents * (1 + pricing.markupPercent / 100));
+  const base = saneBaseCents(baseRateCents);
+  const markup = saneMarkup(pricing);
+  if (markup !== null) {
+    return Math.round(base * (1 + markup / 100));
   }
-  return baseRateCents;
+  return base;
 }
 
 /** Client monthly rent from seller pricing (explicit, then markup). */
 export function clientRentCents(baseRentCents: number, pricing: SellerPhonePricing | null): number {
-  if (pricing?.clientNumberRentCents != null && pricing.clientNumberRentCents >= 0) {
+  if (pricing?.clientNumberRentCents != null
+    && Number.isFinite(pricing.clientNumberRentCents) && pricing.clientNumberRentCents >= 0) {
     return Math.round(pricing.clientNumberRentCents);
   }
-  if (pricing?.markupPercent != null && pricing.markupPercent > 0) {
-    return Math.round(baseRentCents * (1 + pricing.markupPercent / 100));
+  const base = saneBaseCents(baseRentCents);
+  const markup = saneMarkup(pricing);
+  if (markup !== null) {
+    return Math.round(base * (1 + markup / 100));
   }
-  return baseRentCents;
+  return base;
 }
 
 export function computeCallCharge(
@@ -125,12 +154,13 @@ export function computeCallCharge(
   pricing: SellerPhonePricing | null,
 ): CallCharge {
   const minutesBilled = ceilMinutes(durationSec);
-  const clientRate = clientRateCents(rate.perMinuteCents, pricing);
+  const rateCents = saneBaseCents(rate.perMinuteCents);
+  const clientRate = clientRateCents(rateCents, pricing);
   return {
     minutesBilled,
-    costCents: minutesBilled * rate.perMinuteCents,
+    costCents: minutesBilled * rateCents,
     clientChargeCents: minutesBilled * clientRate,
-    rateCents: rate.perMinuteCents,
+    rateCents,
     clientRateCents: clientRate,
   };
 }
@@ -149,7 +179,12 @@ export function balanceState(balanceCents: number): BalanceState {
 export function balanceWarning(balanceCents: number): string | null {
   const state = balanceState(balanceCents);
   if (state === 'empty') {
-    return 'Wallet balance is $0.00 — phone calls and SMS are paused until you top up. No number can be bought with an empty wallet.';
+    // A negative balance (rent debited past zero) must read as the
+    // real figure, not $0.00 — the seller owes the difference first.
+    const shown = Number.isFinite(balanceCents) && balanceCents < 0
+      ? formatCents(balanceCents)
+      : '$0.00';
+    return `Wallet balance is ${shown} — phone calls and SMS are paused until you top up. No number can be bought with an empty wallet.`;
   }
   if (state === 'low') {
     return `Wallet balance is low (${formatCents(balanceCents)}). Top up soon so calls are not cut off when it reaches $0.00.`;
@@ -159,8 +194,42 @@ export function balanceWarning(balanceCents: number): string | null {
 
 /** Rough minutes the balance covers at a rate (display only). */
 export function minutesCovered(balanceCents: number, perMinuteCents: number): number {
-  if (perMinuteCents <= 0 || balanceCents <= 0) return 0;
+  // NaN comparisons are all false, so a NaN balance rendered
+  // "Covers about NaN inbound minutes".
+  if (!Number.isFinite(balanceCents) || !Number.isFinite(perMinuteCents)
+    || perMinuteCents <= 0 || balanceCents <= 0) return 0;
   return Math.floor(balanceCents / perMinuteCents);
+}
+
+/** Top-up request status as the seller should read it. Refunded /
+ *  disputed requests used to render "Pending verification" — the
+ *  opposite of what happened to their money. */
+export function topupStatusLabel(status: string): string {
+  switch (status) {
+    case 'paid': return 'Paid';
+    case 'pending': return 'Pending verification';
+    case 'cancelled': return 'Cancelled';
+    case 'refunded': return 'Refunded';
+    case 'disputed': return 'Disputed — under review';
+    default: return status ? status.replace(/_/g, ' ') : 'Unknown status';
+  }
+}
+
+/** Owned-number tag: billing state wins over the raw number status.
+ *  A released/inactive-billing number whose status row still says
+ *  'active' used to render a lowercase raw "active" tag. */
+export function ownedNumberStatusLabel(billingStatus: string, status: string): string {
+  if (billingStatus === 'released' || status === 'released') return 'Released';
+  if (billingStatus === 'inactive') return 'Inactive';
+  if (billingStatus === 'past_due') return 'Past due';
+  if (billingStatus === 'setup_pending' || status === 'pending') return 'Setup pending';
+  if (billingStatus === 'active' && status === 'active') return 'Active';
+  // A missing half ('' billing or '' status) used to fall through
+  // to the other field and render "Active" — claiming a working,
+  // billing number on half a record. Unknown stays Setup pending.
+  if (!billingStatus || !status) return 'Setup pending';
+  const raw = billingStatus || status || 'setup_pending';
+  return raw.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
 export function walletKindLabel(kind: WalletTransaction['kind']): string {

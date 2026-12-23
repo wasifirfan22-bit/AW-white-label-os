@@ -86,8 +86,14 @@ export function normalizeDomain(input: string): NormalizeDomainResult {
     }
   }
   const tld = labels[labels.length - 1];
-  if (tld.length < 2 || /^\d+$/.test(tld)) {
-    return { ok: false, error: 'Enter a full domain, e.g. example.com' };
+  // Real TLDs are letters only (or punycode xn--…): "example.c0m" /
+  // "example.123a" can never resolve, and reserved TLDs (.local,
+  // .test, .invalid, .example, .internal, .onion) can never carry a
+  // public TXT record — accepting them left the seller Pending
+  // forever with no hint the domain itself was the problem.
+  const reservedTlds = new Set(['local', 'test', 'invalid', 'example', 'internal', 'onion', 'localhost']);
+  if (tld.length < 2 || (!/^[a-z]+$/.test(tld) && !tld.startsWith('xn--')) || reservedTlds.has(tld)) {
+    return { ok: false, error: 'Enter a full public domain, e.g. example.com' };
   }
   return { ok: true, domain: s };
 }
@@ -131,15 +137,28 @@ export function domainDnsInstructions(
   const value = expectedTxtValue(sellerId);
   if (!n.ok || !value) return null;
   const host = `_aw-verify.${n.domain}`;
+  // The host field most panels want is relative to the DNS zone,
+  // which is the registrable domain — for a subdomain the seller
+  // actually uses (agents.yourbusiness.com, the Settings placeholder)
+  // plain "_aw-verify" created the record on the apex instead and
+  // verification could never pass. Guess the zone (last two labels,
+  // three for known second-level suffixes like co.uk / com.pk) and
+  // give the relative host for that zone; the full host is always
+  // shown too for panels that want it.
+  const labels = n.domain.split('.');
+  const secondLevel = new Set(['co.uk', 'org.uk', 'com.pk', 'org.pk', 'net.pk', 'com.au', 'co.nz', 'com.bd', 'co.in', 'com.ng', 'co.za', 'com.br', 'com.tr', 'co.ke']);
+  const zoneLabels = labels.length > 2 && secondLevel.has(labels.slice(-2).join('.')) ? 3 : 2;
+  const sub = labels.slice(0, Math.max(0, labels.length - zoneLabels)).join('.');
+  const hostField = sub ? `_aw-verify.${sub}` : '_aw-verify';
   return {
     domain: n.domain,
     host,
-    hostField: '_aw-verify',
+    hostField,
     type: 'TXT',
     value,
     steps: [
       `Open the DNS settings for ${n.domain} at your domain registrar or DNS host.`,
-      `Add a new TXT record with host/name "_aw-verify" (full host ${host}).`,
+      `Add a new TXT record with host/name "${hostField}" (full host ${host}). If your panel asks for the full host instead, enter ${host}.`,
       `Set the value to exactly: ${value}`,
       'Save, wait a few minutes for DNS to update, then run the check here.',
       'The server re-checks this record for your saved domain; on an exact match your status becomes Verified. Until that server check confirms it, the domain stays Pending — and page routing is switched on separately, so Verified alone does not make the domain serve your pages yet.',
@@ -274,7 +293,16 @@ export async function checkDomainTxt(
       detail: `No DNS record found at ${host} yet. Add the TXT record, wait a few minutes, then check again.`,
     };
   }
-  if (typeof status === 'number' && status !== 0) {
+  if (typeof status !== 'number') {
+    // A 200 reply without a DNS Status is not a DNS answer at all
+    // (proxy/error page shape) — reporting "record not found" sent
+    // the seller to fix a record that may already be correct.
+    return {
+      state: 'error', domain: n.domain, host, expected, foundValues: [],
+      detail: 'DNS lookup returned an unexpected reply. Try again in a moment.',
+    };
+  }
+  if (status !== 0) {
     return {
       state: 'error', domain: n.domain, host, expected, foundValues: [],
       detail: `DNS resolver returned an error (status ${status}). Try again in a moment.`,

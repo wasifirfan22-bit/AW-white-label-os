@@ -50,7 +50,10 @@ export interface PhoneSetupValidation {
 /** Strip spaces, brackets, dashes and dots; turn a leading 00 into +. */
 export function normalizePhoneNumber(raw: string): string {
   const trimmed = (raw ?? '').trim();
-  const compact = trimmed.replace(/[\s().-]/g, '');
+  // "+44 (0)20 ..." is how UK numbers are commonly written: the (0)
+  // is a trunk marker, not a dialled digit. Keeping it saved
+  // +44020... — a number that cannot be connected.
+  const compact = trimmed.replace(/\(0\)/g, '').replace(/[\s().-]/g, '');
   if (compact.startsWith('00')) return `+${compact.slice(2)}`;
   return compact;
 }
@@ -85,6 +88,20 @@ export function validateInternationalNumber(raw: string, dialCode?: string): Num
   const digits = normalized.slice(1);
   if (!/^[1-9]\d{6,14}$/.test(digits)) {
     return { ok: false, normalized, error: 'That does not look like a complete international number (7–15 digits after the +).' };
+  }
+  // Placeholder/example numbers must not save as a setup request:
+  // the example in the messages above (+44 20 7946 0958, a reserved
+  // fictional UK number), the reserved fictional NANP range
+  // (+1 xxx 555 01xx), the Pakistani example (+92 300 1234567),
+  // all-same-digit and straight-run sequences. A request recorded
+  // against one of these can never be connected.
+  if (/^(\d)\1+$/.test(digits)
+    || digits === '442079460958'
+    || /^1\d{3}55501\d{2}$/.test(digits)
+    || (digits.startsWith('92') && /(?:1234567|7654321)$/.test(digits))
+    || '123456789012345'.startsWith(digits)
+    || '987654321098765'.startsWith(digits)) {
+    return { ok: false, normalized, error: 'That number looks like an example placeholder — enter the real number that should ring the agent.' };
   }
   const dial = (dialCode ?? '').trim();
   if (dial && dial.startsWith('+')) {
@@ -152,6 +169,12 @@ export function validatePhoneSetup(
   const errors: string[] = [];
   const normalized = { existingNumber: '', sipHost: '', sipUsername: '' };
 
+  // Runtime junk kind (hand-edited row / stale caller) used to skip
+  // every number/host check below and save as a valid request.
+  if (input.kind !== 'new' && input.kind !== 'forwarding' && input.kind !== 'sip') {
+    errors.push('Choose how this number should be set up — a new number, forwarding, or SIP.');
+  }
+
   if (!input.agentId) {
     errors.push('Choose an agent first — a number request must belong to an agent. Create a voice or voice + chatbot agent if none is listed.');
   } else if (input.agentType === 'chat') {
@@ -175,8 +198,12 @@ export function validatePhoneSetup(
     normalized.sipUsername = (input.sipUsername ?? '').trim();
     if (!normalized.sipUsername) {
       errors.push('Enter the SIP username — it is saved with the request so the trunk can be set up. Never enter a SIP password here.');
-    } else if (/\s/.test(normalized.sipUsername) || normalized.sipUsername.length > 128) {
-      errors.push('The SIP username must be a single value with no spaces (max 128 characters).');
+    } else if (/[\s:/\\<>"'`\u0000-\u001f\u007f]/.test(normalized.sipUsername) || normalized.sipUsername.length > 128) {
+      // A colon means "user:password" was pasted — a SIP password is
+      // never accepted or stored here, so reject instead of saving
+      // it. Control characters / markup brackets are never part of
+      // a real SIP username either and only corrupt the saved row.
+      errors.push('The SIP username must be a single value with no spaces, colon or slash (max 128 characters) — username only, never the password.');
     }
   }
 

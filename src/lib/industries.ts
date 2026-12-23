@@ -165,6 +165,36 @@ export function industryTemplate(name: string): IndustryTemplate {
   return INDUSTRIES.find((i) => i.name === name) ?? INDUSTRIES[INDUSTRIES.length - 1];
 }
 
+// Prospect demo knowledge (gap-hunt 2026-12-21x). A prospect demo is
+// built for a business we know nothing about, so the industry
+// template's concrete facts (timings, delivery days, return window,
+// check-in times…) must never be presented as that business's own.
+// Answers carrying a specific number are replaced with a clearly
+// labelled sample placeholder; generic process answers ("share your
+// name and number, we will confirm", "depends — the team will
+// confirm") stay, and a header line tells the brain this is a
+// sample demo whose real details the business confirms.
+export function prospectDemoKnowledge(industry: string, businessName: string): string {
+  const biz = businessName.trim() || 'this business';
+  const lines = industryTemplate(industry).knowledge.map((line) => {
+    const split = line.indexOf(' A: ');
+    if (split < 0) return line;
+    const question = line.slice(0, split);
+    const answer = line.slice(split + 4);
+    // Keep only generic process answers (collect details / depends /
+    // team confirms). Anything asserting a concrete fact — a number,
+    // an available payment method, a document requirement, a free
+    // offer — is invented for this business, so it becomes sample.
+    const processOnly = /\b(depends|share your|fill in|leave your|will confirm|will be confirmed|will guide|will call|will send you matching)\b/i.test(answer);
+    if (processOnly && !/\d/.test(answer)) return line;
+    return `${question} A: This is a sample demo answer — ${biz}'s real details will be confirmed by their team. Please share your name and number and they will confirm.`;
+  });
+  return [
+    `Note: This is a sample demo for ${biz}. Sample answers are placeholders only — real prices, timings and policies are confirmed by ${biz}, never invented.`,
+    ...lines,
+  ].join('\n');
+}
+
 // Local "Let AI Suggest" — a sensible goal from industry + business name.
 // This is template logic in the browser, clearly labeled a suggestion in the UI.
 export function suggestGoal(industry: string, businessName: string, kind: 'voice' | 'chat'): string {
@@ -175,6 +205,40 @@ export function suggestGoal(industry: string, businessName: string, kind: 'voice
   return `For ${biz}: ${base.charAt(0).toLowerCase()}${base.slice(1)} Always be polite, confirm details back to the customer, and hand over to the team when unsure.`;
 }
 
+// Changing industry must never silently destroy goals/knowledge the
+// seller already edited. A field is only replaced with the new
+// industry template when it is empty or still exactly an unedited
+// template/suggestion; anything else is the seller's own words and
+// is kept (named in `kept` so the UI can say so honestly).
+export function industryChangeUpdate(opts: {
+  from: string;
+  to: string;
+  businessName?: string;
+  voiceGoal: string;
+  chatbotGoal: string;
+  knowledge?: string;
+}): { voiceGoal: string; chatbotGoal: string; knowledge?: string; kept: string[] } {
+  const biz = opts.businessName ?? '';
+  const unedited = (current: string, kind: 'voice' | 'chat') => {
+    const cur = current.trim();
+    if (!cur) return true;
+    return INDUSTRIES.some((i) => cur === (kind === 'voice' ? i.voiceGoal : i.chatbotGoal)
+      || cur === suggestGoal(i.name, biz, kind).trim());
+  };
+  const t = industryTemplate(opts.to);
+  const kept: string[] = [];
+  const voiceGoal = unedited(opts.voiceGoal, 'voice') ? t.voiceGoal : (kept.push('voice goal'), opts.voiceGoal);
+  const chatbotGoal = unedited(opts.chatbotGoal, 'chat') ? t.chatbotGoal : (kept.push('chatbot goal'), opts.chatbotGoal);
+  let knowledge = opts.knowledge;
+  if (knowledge !== undefined) {
+    const cur = knowledge.trim();
+    const templateKnowledge = INDUSTRIES.some((i) => cur === i.knowledge.join('\n').trim());
+    if (!cur || templateKnowledge) knowledge = t.knowledge.join('\n');
+    else kept.push('knowledge');
+  }
+  return { voiceGoal, chatbotGoal, knowledge, kept };
+}
+
 export function generateSystemPrompt(opts: {
   businessName: string;
   agentName: string;
@@ -183,12 +247,21 @@ export function generateSystemPrompt(opts: {
   chatbotGoal: string;
   knowledge: string;
 }): string {
-  const facts = opts.knowledge
+  const factLines = opts.knowledge
     .split('\n')
     .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 12)
-    .join('\n');
+    .filter(Boolean);
+  // Cap the prompt, but never silently: facts past the cap used to
+  // vanish with no sign, so a price on line 13 was simply never in
+  // the prompt the seller saw/copied. Say how many lines were left
+  // out so the seller can trim or reorder the Knowledge Base.
+  const FACT_LINE_CAP = 40;
+  const facts = [
+    ...factLines.slice(0, FACT_LINE_CAP),
+    ...(factLines.length > FACT_LINE_CAP
+      ? [`(Note for the seller: ${factLines.length - FACT_LINE_CAP} more Knowledge Base lines did not fit here — the first ${FACT_LINE_CAP} lines are included. Move the most important facts to the top.)`]
+      : []),
+  ].join('\n');
   return [
     `You are ${opts.agentName || 'the AI assistant'} for ${opts.businessName || 'this business'} (${opts.industry}).`,
     `Voice goal: ${opts.voiceGoal}`,

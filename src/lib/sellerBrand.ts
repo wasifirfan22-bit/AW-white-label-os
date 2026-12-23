@@ -50,6 +50,25 @@ export interface SellerBrandLookup {
   payToken?: string;
 }
 
+/**
+ * Outcome of a brand lookup, for surfaces where "could not load" must
+ * not be dressed up as "does not exist" (the seller landing page):
+ *  - loaded: the RPC confirmed a live seller row (branding may still
+ *    be unset — see liveSeller / isSellerBrand on the brand).
+ *  - not-found: no live seller row (unknown / suspended / expired),
+ *    no usable lookup key, or the brand RPC is not deployed yet
+ *    (pre-DELTA #17b) — the deliberate graceful fallback.
+ *  - load-failed: the lookup itself failed (network / RPC error), so
+ *    nothing is known about the seller; the surface must say so and
+ *    offer a retry instead of claiming the page is unavailable.
+ */
+export type SellerBrandLoadStatus = 'loaded' | 'not-found' | 'load-failed';
+
+export interface SellerBrandLoadResult {
+  status: SellerBrandLoadStatus;
+  brand: SellerBrand;
+}
+
 export const BRAND_ACCENTS = ['#111111', '#3f3f46', '#6b7280'];
 export const DEFAULT_BRAND_ACCENT = '#111111';
 
@@ -75,7 +94,10 @@ function cleanText(v: unknown, max: number): string {
   if (typeof v !== 'string') return '';
   // Strip control characters (a brand name is one line of plain text)
   // and collapse whitespace; React escapes the rest on render.
-  return v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  // Slice by code point: a plain slice(0, max) could cut an emoji
+  // (surrogate pair) in half and render a broken character.
+  const cleaned = v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return [...cleaned].slice(0, max).join('');
 }
 
 /**
@@ -89,9 +111,29 @@ export function safeLogoUrl(v: unknown): string {
   if (typeof v !== 'string') return '';
   const url = v.trim();
   if (!url || url.length > 2_000_000) return '';
-  if (/^https?:\/\/[^\s"'<>]+$/i.test(url)) return url;
-  if (/^\/(?!\/)[^\s"'<>]*$/.test(url)) return url;
-  if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml);/i.test(url)) return url;
+  if (/^https?:\/\//i.test(url)) {
+    // A regex alone accepted broken sources ("https://.", "https://?x")
+    // that rendered as a broken-image icon instead of the platform
+    // logo, and credentialed URLs. Require a real public hostname.
+    if (/[\s"'<>\\]/.test(url)) return '';
+    try {
+      const parsed = new URL(url);
+      if (parsed.username || parsed.password) return '';
+      const host = parsed.hostname;
+      if (!host.includes('.') || !/^[a-z0-9.-]+$/i.test(host) || host.startsWith('.') || host.endsWith('.')) return '';
+      return url;
+    } catch {
+      return '';
+    }
+  }
+  // Root-relative only; a backslash ("/\evil.example/…") is treated
+  // as a slash by browsers and becomes protocol-relative.
+  if (/^\/(?![/\\])[^\s"'<>\\]*$/.test(url)) return url;
+  // data:image needs an actual payload after the comma — a bare
+  // "data:image/png;" is a broken image, while the comma form
+  // ("data:image/png;base64,…", "data:image/svg+xml,<svg…>") is how
+  // uploads are stored.
+  if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml)(;[^,]*)?,.+$/is.test(url)) return url;
   return '';
 }
 
@@ -118,7 +160,11 @@ export function isPlaceholderBrandName(name: string): boolean {
 export function normalizeSellerBrand(row: SellerBrandRow | null | undefined): SellerBrand {
   if (!row || typeof row !== 'object') return awFallbackBrand();
   const name = cleanText(row.brand_name, 80);
-  const sellerName = cleanText(row.seller_name, 80);
+  const rawSellerName = cleanText(row.seller_name, 80);
+  // The seller's display name is shown on public client surfaces;
+  // if the stored name is actually their email address, showing it
+  // leaks the login email to every visitor — treat it as unset.
+  const sellerName = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawSellerName) ? '' : rawSellerName;
   if (!name || isPlaceholderBrandName(name)) {
     return {
       name: sellerName || PLATFORM_NAME,
@@ -158,4 +204,37 @@ export function sellerBrandLookupKey(lookup: SellerBrandLookup | null | undefine
     lookup.payToken?.trim() ? `pay:${lookup.payToken.trim()}` : '',
   ].filter(Boolean);
   return parts.length === 1 ? parts[0] : '';
+}
+
+/**
+ * True only for "the get_seller_brand function does not exist" —
+ * PostgREST PGRST202 (not in the schema cache) or Postgres 42883
+ * (undefined_function), or the matching message. That is the
+ * pre-DELTA #17b state, where the platform fallback is deliberate;
+ * every other error is a real load failure.
+ */
+export function isMissingSellerBrandRpcError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; message?: unknown };
+  if (e.code === 'PGRST202' || e.code === '42883') return true;
+  const message = typeof e.message === 'string' ? e.message : '';
+  return /could not find the function[^.]*get_seller_brand/i.test(message)
+    || /function[^.]*get_seller_brand[^.]*does not exist/i.test(message);
+}
+
+/** Classify one RPC response (data + error) into a load result. */
+export function sellerBrandLoadResultFromRpc(
+  data: unknown,
+  error: unknown,
+): SellerBrandLoadResult {
+  if (error) {
+    return isMissingSellerBrandRpcError(error)
+      ? { status: 'not-found', brand: awFallbackBrand() }
+      : { status: 'load-failed', brand: awFallbackBrand() };
+  }
+  const row = (Array.isArray(data) ? data[0] : data) as SellerBrandRow | null;
+  if (!row || typeof row !== 'object') {
+    return { status: 'not-found', brand: awFallbackBrand() };
+  }
+  return { status: 'loaded', brand: normalizeSellerBrand(row) };
 }

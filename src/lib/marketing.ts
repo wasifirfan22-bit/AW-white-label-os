@@ -108,7 +108,7 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
   },
   'ai-call-agents': {
     slug: 'ai-call-agents', eyebrow: 'AI call agents', title: 'An agent that answers, qualifies and books.',
-    intro: 'Your clients’ callers reach a polite AI receptionist that knows the business, answers from its real prices and timings, and books appointments field by field.',
+    intro: 'Your clients’ callers reach a polite AI receptionist that knows the business, answers from its real prices and timings, and books appointments field by field. Browser test calls work today; real phone calls are Setup pending until telephony is connected.',
     sections: [
       { heading: 'Grounded answers', body: 'The agent answers from the knowledge you train it on. If it does not know, it says so and takes a name and number instead of inventing an answer.' },
       { heading: 'Bookings and leads', body: 'Appointments land in the calendar view; every enquiry becomes a lead with contact details your client can follow up.' },
@@ -144,7 +144,7 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
     intro: 'No software to build and nothing to install. This is the whole journey:',
     sections: [
       { heading: 'The seven steps', body: '', bullets: [
-        '1. Create your seller account and pay the yearly platform fee.',
+        '1. Create your seller account and pay the yearly platform fee by bank transfer — it activates once we verify your payment.',
         '2. Add your brand — name, logo and colour.',
         '3. Build a demo agent from a prospect’s website link.',
         '4. Send the demo and let the prospect talk to it.',
@@ -165,7 +165,7 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
     slug: 'ai-voice-library', eyebrow: 'Voice library', title: 'Pick a voice that fits the business.',
     intro: 'Choose the agent’s voice and speaking style in the builder, and preview it before you publish.',
     sections: [
-      { heading: 'Preview before you publish', body: 'Hear the greeting and answers in the test call, adjust tone and pace, then publish when it sounds right.' },
+      { heading: 'Preview before you publish', body: 'Hear the greeting and answers in the test call, adjust the voice, greeting and tone, then publish when it sounds right.' },
       { heading: 'Honest status', body: 'Browser test calls work today. Real phone-call voices go live when telephony is connected for your account — Setup pending until then.' },
     ],
   },
@@ -209,8 +209,8 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
     slug: 'learn-more', eyebrow: 'Learn more', title: 'See it working before you decide.',
     intro: 'Honest ways to judge the platform before you buy.',
     sections: [
-      { heading: 'Buy and start selling', body: 'Take the yearly seller account and your branded dashboard is ready the same day. Inside, you build demo agents for your own clients and send them test links.' },
-      { heading: 'Talk to Ava', body: 'Ava is our demo assistant on the home page. She explains the seller offer and demos a salon, clinic, restaurant or gym agent. She is a demo — answers are grounded in the platform details we gave her.' },
+      { heading: 'Buy and start selling', body: 'Take the yearly seller account; once your payment is verified and the account is activated, your branded dashboard is ready. Inside, you build demo agents for your own clients and send them test links.' },
+      { heading: 'Talk to Ava', body: 'Ava is our demo assistant on the home page. She explains the seller offer, the yearly fee and what your agents can do for clients. She is a demo — answers are grounded in the platform details we gave her. Demo agents for your own clients are built inside your seller account.' },
       { heading: 'Read the plain answers', body: 'The FAQ and pricing page state the yearly fee, the optional extras, and exactly what is still Setup pending.' },
     ],
   },
@@ -252,11 +252,11 @@ export const MARKETING_PAGES: Record<string, MarketingPage> = {
 export interface FaqItem { q: string; a: string }
 
 /** FAQ answers read prices from the same settings source as pricing. */
-export function buildFaq(feePkr: number, phoneUsd: number, domainUsd: number): FaqItem[] {
+export function buildFaq(feePkr: number, phoneUsd: number, domainUsd: number, feeIndicative = false): FaqItem[] {
   const fee = `Rs ${feePkr.toLocaleString('en-US')}`;
   return [
     { q: 'What exactly am I buying?', a: `A white-label seller account on AW White Label Hub for one year: your own dashboard, agent and chatbot builders, client portals, landing page and payment links, all under your brand.` },
-    { q: 'How much does it cost?', a: `${fee} Pakistani rupees per year. That is the only platform fee — unlimited agents and clients for the full year.` },
+    { q: 'How much does it cost?', a: `${fee} Pakistani rupees per year${feeIndicative ? ' (indicative — the final fee is confirmed at checkout before you pay)' : ''}. That is the only platform fee — unlimited agents and clients for the full year.` },
     { q: 'Is there a monthly plan?', a: 'No. One yearly plan keeps it simple and keeps your cost per client low.' },
     { q: 'What else might I pay for?', a: `Optional extras are billed separately: a phone number is about $${phoneUsd}/month plus per-minute call usage from your wallet, and a custom domain is about $${domainUsd}/month. AI usage is included, or bring your own Gemini key and pay your provider directly.` },
     { q: 'How do phone numbers and minutes work?', a: 'Buy a number once, then pay per minute for calls from a prepaid wallet. You set the markup your clients pay. Real calls are Setup pending until telephony is connected for your account.' },
@@ -266,13 +266,13 @@ export function buildFaq(feePkr: number, phoneUsd: number, domainUsd: number): F
     { q: 'How many agents can I build?', a: 'Unlimited agents and chatbots within your year.' },
     { q: 'What do I charge my clients?', a: 'Your price is your decision. Many sellers charge a monthly retainer per client; the income calculator shows example maths, not a promise.' },
     { q: 'How do clients pay me?', a: 'Send a payment link from your dashboard; clients pay by the manual methods you set up (JazzCash, Easypaisa, bank, cash) and you verify receipt, or by Safepay card checkout into your USD Wallet once Safepay is configured: links are priced in USD, Safepay charges/settles PKR at the owner USD/PKR rate locked on the link — Safepay card checkout is Setup pending until the owner rate, production approval and keys are in place.' },
-    { q: 'How do I pay for my seller account?', a: 'At checkout you enter your details, then pay by normal bank transfer to the IBAN shown at checkout (copy button included), upload your payment screenshot below the details, and your account stays pending until the owner verifies the payment — only then is it activated.' },
+    { q: 'How do I pay for my seller account?', a: 'At checkout you enter your details, then pay by normal bank transfer to the payment details confirmed at checkout before you pay (IBAN with a copy button, once set up), upload your payment screenshot below the details, and your account stays pending until the owner verifies the payment — only then is it activated.' },
     { q: 'How long does activation take?', a: 'After we verify your payment, your seller account is activated and you sign in with the same email you used at checkout.' },
     { q: 'Can the agent book appointments?', a: 'Yes — it collects details field by field, reads the booking back for confirmation, and the appointment appears in the calendar view.' },
     { q: 'What if the agent does not know an answer?', a: 'It says so honestly and takes a name and phone number as a lead instead of inventing prices or timings.' },
     { q: 'Can I test before I sell?', a: 'Yes. Every agent has a test call and a shareable test link, and chatbots preview live over the client website.' },
     { q: 'Does the chatbot work on any website?', a: 'Yes — one embed snippet works on most websites, and there is also a direct chat link.' },
-    { q: 'Can a client use their existing phone number?', a: 'Existing numbers can forward to the agent number. Real phone connections are Setup pending until telephony is connected.' },
+    { q: 'Can a client use their existing phone number?', a: 'Not yet. Once telephony is connected (Setup pending today), an existing number will be able to forward to the agent number.' },
     { q: 'Is WhatsApp included?', a: 'WhatsApp Business messaging is Setup pending. Prepared WhatsApp messages for demos and payment links work today.' },
     { q: 'What support do I get?', a: 'Message us on WhatsApp from the site footer, and use the in-platform support tools for your clients.' },
     { q: 'What happens when my year ends?', a: 'Renew for another year to keep selling. Expired seller accounts are paused until renewed; your data is kept for renewal.' },
@@ -308,17 +308,20 @@ export interface CalculatorResult {
 /** Example USD client-economics maths only. The PKR platform fee is
  * shown separately by the UI and never mixed into USD totals. */
 export function incomeCalculator(i: CalculatorInput): CalculatorResult {
-  const clients = Math.max(0, i.clients);
-  const monthlyRevenue = clients * Math.max(0, i.pricePerClient);
+  const sane = (v: number) => (Number.isFinite(v) ? Math.max(0, v) : 0);
+  const clients = Math.floor(sane(i.clients));
+  const monthlyRevenue = clients * sane(i.pricePerClient);
   const monthlyCosts =
-    clients * (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd)) +
-    Math.max(0, i.domainUsd);
+    clients * (sane(i.numberPerClientUsd) + sane(i.usagePerClientUsd)) +
+    sane(i.domainUsd);
   const monthlyProfit = monthlyRevenue - monthlyCosts;
   const marginPerClient =
-    Math.max(0, i.pricePerClient) -
-    (Math.max(0, i.numberPerClientUsd) + Math.max(0, i.usagePerClientUsd));
-  const fixedMonthly = Math.max(0, i.domainUsd);
-  const breakEvenClients = marginPerClient > 0 ? Math.ceil(fixedMonthly / marginPerClient) : null;
+    sane(i.pricePerClient) -
+    (sane(i.numberPerClientUsd) + sane(i.usagePerClientUsd));
+  const fixedMonthly = sane(i.domainUsd);
+  // At least 1: "break-even: 0 clients" reads as a bug when there is no
+  // fixed cost — the first client is the one that puts you ahead.
+  const breakEvenClients = marginPerClient > 0 ? Math.max(1, Math.ceil(fixedMonthly / marginPerClient)) : null;
   return { monthlyRevenue, monthlyCosts, monthlyProfit, yearlyProfit: monthlyProfit * 12, breakEvenClients };
 }
 
@@ -359,7 +362,7 @@ export const LEGAL_PAGES: Record<string, MarketingPage> = {
     slug: 'cookie-policy', eyebrow: 'Legal', title: 'Cookie Policy',
     intro: 'The small files this site stores in your browser.',
     sections: [
-      { heading: 'What we store', body: 'Sign-in session data, your navigation and draft state so work is not lost when you leave and return, and basic preferences such as sound on/off.' },
+      { heading: 'What we store', body: 'Sign-in session data, your navigation and draft state so work is not lost when you leave and return, and basic preferences such as Ava’s listening language.' },
       { heading: 'What we do not do', body: 'We do not use advertising trackers on the platform pages. Clearing your browser storage signs you out and removes local drafts.' },
     ],
   },

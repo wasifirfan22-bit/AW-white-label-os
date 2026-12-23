@@ -12,7 +12,9 @@ import {
   type SellerRow,
   type SupportMessageRow,
 } from './supabase';
+import { normalizeWidgetSettings } from './agentStudioGuard';
 import { resolveGeminiModel } from './gemini';
+import { defaultTimezone } from './config';
 import { escapeIlikePattern } from './text';
 export { escapeIlikePattern } from './text';
 import { bookingFromRow, isUuid, newUuid, type BookingRow } from './data';
@@ -21,8 +23,6 @@ import { addYear, expiryStatus } from './expiry';
 import { type AuditAction, type AuditEntry, newAuditEntry } from './audit';
 import {
   DEFAULT_DATA_FIELDS,
-  DEFAULT_WIDGET,
-  WIDGET_THEMES,
   type Agent,
   type Booking,
   type BusinessType,
@@ -41,11 +41,12 @@ import {
 } from './types';
 import {
   awFallbackBrand,
-  normalizeSellerBrand,
+  isMissingSellerBrandRpcError,
+  sellerBrandLoadResultFromRpc,
   sellerBrandLookupKey,
   type SellerBrand,
+  type SellerBrandLoadResult,
   type SellerBrandLookup,
-  type SellerBrandRow,
 } from './sellerBrand';
 
 // ---- Row → app-type mappers ----
@@ -57,7 +58,10 @@ function parseDataFields(raw: unknown): DataField[] {
     if (item && typeof item === 'object') {
       const f = item as Record<string, unknown>;
       if (typeof f.key === 'string' && typeof f.label === 'string') {
-        fields.push({ key: f.key, label: f.label, enabled: f.enabled === true, custom: f.custom === true });
+        // Match data.ts parseDataFields: a field with no enabled flag is
+        // enabled — the same agent must not show different data fields
+        // in the dashboard vs the portal/public path (2026-12-22g).
+        fields.push({ key: f.key, label: f.label, enabled: f.enabled !== false, custom: f.custom === true });
       }
     }
   }
@@ -65,25 +69,11 @@ function parseDataFields(raw: unknown): DataField[] {
 }
 
 function parseWidget(raw: unknown): WidgetSettings {
-  const base = structuredClone(DEFAULT_WIDGET);
-  if (!raw || typeof raw !== 'object') return base;
-  const w = raw as Record<string, unknown>;
-  const theme = WIDGET_THEMES.some((t) => t.name === w.theme) ? (w.theme as WidgetSettings['theme']) : base.theme;
-  return {
-    size: w.size === 'compact' || w.size === 'large' || w.size === 'custom' ? w.size : base.size,
-    icon:
-      w.icon === 'dots' || w.icon === 'stack' || w.icon === 'bubbles' || w.icon === 'phone' || w.icon === 'doodle' || w.icon === 'upload'
-        ? w.icon
-        : base.icon,
-    avatarUrl: typeof w.avatarUrl === 'string' ? w.avatarUrl : base.avatarUrl,
-    shade: typeof w.shade === 'string' && w.shade ? w.shade : base.shade,
-    theme,
-    customColor: typeof w.customColor === 'string' ? w.customColor : base.customColor,
-    customWidth: typeof w.customWidth === 'number' && w.customWidth > 0 ? w.customWidth : base.customWidth,
-    iconUrl: typeof w.iconUrl === 'string' ? w.iconUrl : base.iconUrl,
-    position: w.position === 'left' ? 'left' : 'right',
-    bot: w.bot && typeof w.bot === 'object' ? (w.bot as WidgetSettings['bot']) : undefined,
-  };
+  // Shared normaliser (gap-hunt 2026-12-23y): the bot object used to
+  // be cast unchecked, so corrupt field types (leadCapture "false",
+  // non-string offline message/avatar) reached the builder/widget
+  // as-is. Both mapper paths now sanitise identically.
+  return normalizeWidgetSettings(raw);
 }
 
 // Agent fields with no agents-table column (build-form website, SMS &
@@ -150,22 +140,25 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     voice: row.voice,
     llmKey: '',
     voiceKey: '',
-    active: row.active,
+    // Derive from status like agentFromRow/normalizeAgent: a legacy row
+    // whose active flag disagrees with status must not show ON in the
+    // portal while the dashboard shows Paused (2026-12-22g).
+    active: row.status === 'active',
     demo: false,
-    industry: row.industry,
+    industry: row.industry || 'Other',
     agentType: row.agent_type,
     status: row.status,
     voiceGoal: row.voice_goal,
     chatbotGoal: row.chatbot_goal,
     firstMessage: row.first_message || row.greeting,
     systemPrompt: row.system_prompt,
-    personalityDefault: row.personality_default,
-    timezone: row.timezone,
-    language: row.language,
+    personalityDefault: row.personality_default !== false,
+    timezone: row.timezone || defaultTimezone(),
+    language: row.language || 'English',
     llmModel: resolveGeminiModel(row.llm_model),
-    responsiveness: row.responsiveness,
-    voiceProvider: row.voice_provider,
-    voiceName: row.voice_name,
+    responsiveness: row.responsiveness ?? 50,
+    voiceProvider: row.voice_provider === 'ElevenLabs' ? 'ElevenLabs' : 'OpenAI',
+    voiceName: row.voice_name || 'Alloy',
     dataFields: parseDataFields(row.data_fields),
     widget: parseWidget(row.widget_settings),
     botLlmModel: parseWidget(row.widget_settings).bot?.llmModel,
@@ -182,8 +175,8 @@ export function mapAgentRow(row: AgentRow, knowledge: string): Agent {
     smsEnabled: extras.smsEnabled,
     transferActions: extras.transferActions,
     integrationRequest: extras.integrationRequest,
-    callsCount: row.calls_count,
-    chatsCount: row.chats_count,
+    callsCount: row.calls_count ?? 0,
+    chatsCount: row.chats_count ?? 0,
     createdAt: row.created_at ? row.created_at.slice(0, 10) : undefined,
   };
 }
@@ -198,16 +191,27 @@ export function mapClientRow(row: ClientRow): Client {
     businessName: row.business_name,
     type,
     phone: row.phone,
-    contactName: row.contact_name ?? undefined,
-    contactEmail: row.contact_email ?? undefined,
-    contactPhone: row.contact_phone ?? undefined,
+    contactName: row.contact_name || undefined,
+    contactEmail: row.contact_email || undefined,
+    contactPhone: row.contact_phone || undefined,
+    // Saved by createClient/updateClient (DELTA #6) and read back by
+    // clientFromRow, but dropped here — the portal bundle's client
+    // lost its Google review link (2026-12-22g). ClientRow predates
+    // the column, same cast pattern as website below.
+    reviewUrl: (row as ClientRow & { review_url?: string | null }).review_url || undefined,
     // DELTA #13 column; absent (undefined) on a database where that
     // delta has not run yet, and on explicit-column selects that do
     // not ask for it. ClientRow in supabase.ts predates the column.
     website: (row as ClientRow & { website?: string | null }).website || undefined,
     userId: row.user_id ?? null,
-    city: row.city ?? '—',
-    monthlyPrice: row.monthly_price_pkr,
+    // Client self-signup status (pending/active/suspended): read by
+    // clientFromRow, dropped here, so a pending/suspended client
+    // looked status-less in the portal bundle (2026-12-22g).
+    status: (['pending', 'active', 'suspended'].includes(row.status ?? '')
+      ? row.status
+      : 'active') as Client['status'],
+    city: row.city || '—',
+    monthlyPrice: row.monthly_price_pkr ?? 0,
     demo: false,
     createdAt: row.created_at.slice(0, 10),
   };
@@ -216,12 +220,23 @@ export function mapClientRow(row: ClientRow): Client {
 export function mapLeadRow(row: LeadRow): Lead {
   const collected: Record<string, string> = {};
   if (row.collected_data && typeof row.collected_data === 'object') {
-    for (const [k, v] of Object.entries(row.collected_data)) collected[k] = String(v);
+    // Match listLeads: null/undefined collected values are '' — String()
+    // turned them into the literal text "null"/"undefined" in the
+    // portal (2026-12-22g).
+    for (const [k, v] of Object.entries(row.collected_data)) {
+      collected[k] = v === null || v === undefined ? '' : String(v);
+    }
   }
+  const leadStatus = (row as LeadRow & { status?: string }).status;
   return {
     id: row.id,
     clientId: row.client_id,
     agentId: row.agent_id ?? undefined,
+    // Lead status (delta20) read by listLeads, dropped here — portal
+    // leads always looked status-less/'new' (2026-12-22g).
+    status: (['new', 'contacted', 'booked', 'closed', 'lost'].includes(leadStatus ?? '')
+      ? leadStatus
+      : 'new') as Lead['status'],
     name: row.name,
     phone: row.phone,
     note: row.note ?? '',
@@ -418,7 +433,10 @@ export async function loadSellersWithCounts(): Promise<{ sellers: SellerWithCoun
     .order('created_at', { ascending: false })
     .returns<SellerRow[]>();
   if (error) return { sellers: [], error: error.message };
-  const { data: clients } = await supabase.from('clients').select('seller_id').returns<{ seller_id: string }[]>();
+  const { data: clients, error: clientsError } = await supabase.from('clients').select('seller_id').returns<{ seller_id: string }[]>();
+  // A failed clients read must not silently report every seller as
+  // having 0 clients (2026-12-22g).
+  if (clientsError) return { sellers: [], error: clientsError.message };
   const counts = new Map<string, number>();
   for (const c of clients ?? []) counts.set(c.seller_id, (counts.get(c.seller_id) ?? 0) + 1);
   return {
@@ -471,8 +489,14 @@ export async function setSellerStatus(id: string, status: 'active' | 'suspended'
   if (!/function .* does not exist|relation .* does not exist/i.test(rpcError.message)) {
     return { error: rpcError.message };
   }
-  const { error } = await supabase.from('sellers').update({ status }).eq('id', id);
+  // Row-check: a zero-row update (seller deleted / RLS-hidden) returns
+  // no PostgREST error, so without .select('id') the UI claimed the
+  // status changed when nothing did (2026-12-23q).
+  const { data, error } = await supabase.from('sellers').update({ status }).eq('id', id).select('id');
   if (error) return { error: error.message };
+  if (!data || data.length === 0) {
+    return { error: 'Seller status was not changed — no seller row was updated (it may have been deleted, or this account lacks permission). Refresh the list and try again.' };
+  }
   await logOwnerAction(status === 'suspended' ? 'suspend_seller' : 'activate_seller', 'seller', id, `status -> ${status} (direct update, DELTA #9 not run yet)`);
   return { error: null };
 }
@@ -493,8 +517,13 @@ export async function renewSellerPayment(id: string, amount?: number): Promise<{
   const current = (row as { expires_at: string | null } | null)?.expires_at ?? null;
   const base = current && new Date(current) > new Date() ? new Date(current) : new Date();
   const next = addYear(base).toISOString();
-  const { error } = await supabase.from('sellers').update({ paid_at: new Date().toISOString(), expires_at: next }).eq('id', id);
+  const { data: renewed, error } = await supabase.from('sellers').update({ paid_at: new Date().toISOString(), expires_at: next }).eq('id', id).select('id');
   if (error) return { expiresAt: null, error: error.message };
+  // Zero rows = seller gone/RLS-hidden; never report a new expiry that
+  // was not written (2026-12-23q).
+  if (!renewed || renewed.length === 0) {
+    return { expiresAt: null, error: 'Renewal was not saved — no seller row was updated (it may have been deleted, or this account lacks permission). Refresh the list and try again.' };
+  }
   await logOwnerAction('renew_seller', 'seller', id, `renewed 1 year${amount ? `, amount Rs ${amount.toLocaleString()}` : ''}, expires ${next.slice(0, 10)} (direct update, DELTA #9 not run yet)`);
   return { expiresAt: next, error: null };
 }
@@ -582,25 +611,38 @@ export async function insertPlatformLead(name: string, phone: string, note: stri
  * directly, and the RPC exposes only brand name / logo / accent +
  * seller display name, only for a live seller.
  *
- * Best-effort by contract: never throws. Until DELTA #17b runs, when
- * the seller set no branding, or when the seller is unknown / not
- * live, the platform fallback comes back and the surface renders
- * exactly as it did before white-label branding.
+ * Never throws. Until DELTA #17b runs, when the seller set no
+ * branding, or when the seller is unknown / not live, the platform
+ * fallback comes back and the surface renders exactly as it did
+ * before white-label branding. loadSellerBrandResult additionally
+ * distinguishes that not-found fallback from a lookup that FAILED
+ * (network / RPC error), for surfaces that must not claim a live
+ * seller's page is unavailable just because the lookup broke; the
+ * plain loadSellerBrand wrapper keeps the old best-effort contract
+ * for the join / portal / pay / test / embed surfaces, where the
+ * brand is decoration on a page that works without it.
  */
-export async function loadSellerBrand(lookup: SellerBrandLookup): Promise<SellerBrand> {
-  if (!supabase || !sellerBrandLookupKey(lookup)) return awFallbackBrand();
+export async function loadSellerBrandResult(lookup: SellerBrandLookup): Promise<SellerBrandLoadResult> {
+  if (!supabase || !sellerBrandLookupKey(lookup)) {
+    return { status: 'not-found', brand: awFallbackBrand() };
+  }
   try {
     const { data, error } = await supabase.rpc('get_seller_brand', {
       p_seller_id: lookup.sellerId?.trim() || null,
       p_client_id: lookup.clientId?.trim() || null,
       p_pay_token: lookup.payToken?.trim() || null,
     });
-    if (error) return awFallbackBrand();
-    const row = (Array.isArray(data) ? data[0] : data) as SellerBrandRow | null;
-    return normalizeSellerBrand(row);
-  } catch {
-    return awFallbackBrand();
+    return sellerBrandLoadResultFromRpc(data, error);
+  } catch (err) {
+    return isMissingSellerBrandRpcError(err)
+      ? { status: 'not-found', brand: awFallbackBrand() }
+      : { status: 'load-failed', brand: awFallbackBrand() };
   }
+}
+
+/** Best-effort brand only (join / portal / pay / test / embed). */
+export async function loadSellerBrand(lookup: SellerBrandLookup): Promise<SellerBrand> {
+  return (await loadSellerBrandResult(lookup)).brand;
 }
 
 // ---- Public test links (anon) ----
@@ -616,18 +658,75 @@ export interface PublicAgentBundle {
   /** Wave 6: the seller's white-label brand for the test-link / embed
    *  header (platform fallback until DELTA #17b / no branding set). */
   sellerBrand: SellerBrand;
+  /** DELTA #25: the seller's own Bot Builder offline message, when the
+   *  public bundle carries it (draft/paused agent, live seller).
+   *  Undefined before delta25 runs — callers show the generic Away
+   *  text then, never an invented one. */
+  offlineMessage?: string;
 }
 
 function deriveBusinessName(row: AgentRow): string {
-  // Anonymous visitors cannot read the clients table, so the business name
-  // is taken from the agent's welcome message when it names the business.
+  // Pre-delta24 fallback only: the business name is taken from the
+  // agent's welcome message when it names the business.
   const text = row.first_message || row.greeting || '';
   const m = text.match(/Welcome to ([^.!]+)[.!]/i);
   return m ? m[1].trim() : row.name;
 }
 
+/**
+ * The name a public widget/test link shows for the business. DELTA #24
+ * returns the client's real business_name in the public bundle (the
+ * Bot Builder Business Name edit saves there); before that SQL runs —
+ * or if it is blank — the greeting-derived fallback above applies, so
+ * the header never shows a blank or an invented name.
+ */
+export function resolvePublicBusinessName(
+  bundleBusinessName: unknown,
+  row: Pick<AgentRow, 'first_message' | 'greeting' | 'name'>,
+): string {
+  if (typeof bundleBusinessName === 'string' && bundleBusinessName.trim()) {
+    return bundleBusinessName.trim();
+  }
+  return deriveBusinessName(row as AgentRow);
+}
+
+/**
+ * The seller's offline message from the public bundle (DELTA #25),
+ * capped and trimmed — or undefined when the bundle does not carry
+ * one (pre-delta25, blank, or a suspended seller), so the widget /
+ * paused card falls back to the generic Away text.
+ */
+export function resolvePublicOfflineMessage(bundleOfflineMessage: unknown): string | undefined {
+  if (typeof bundleOfflineMessage !== 'string') return undefined;
+  const text = bundleOfflineMessage.trim().slice(0, 500);
+  return text || undefined;
+}
+
+export async function loadPublicAgentResult(agentId: string): Promise<PublicAgentLoadResult> {
+  try {
+    return await loadPublicAgentInner(agentId);
+  } catch (e) {
+    return { bundle: null, error: e instanceof Error ? e.message : 'Demo load failed.' };
+  }
+}
+
+/** Bundle-only wrapper for callers that do not show load errors. */
 export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundle | null> {
-  if (!supabase) return null;
+  const { bundle } = await loadPublicAgentResult(agentId);
+  return bundle;
+}
+
+export interface PublicAgentLoadResult {
+  bundle: PublicAgentBundle | null;
+  /** Non-null only when the load itself failed (network/DB/config) —
+   *  bundle null with error null means genuinely missing, so callers
+   *  never tell a visitor a valid link does not exist because of a
+   *  temporary failure (2026-12-22y). */
+  error: string | null;
+}
+
+async function loadPublicAgentInner(agentId: string): Promise<PublicAgentLoadResult> {
+  if (!supabase) return { bundle: null, error: 'Real mode is not configured.' };
   // DELTA #20: narrow RPC — only this agent's public fields, never
   // system_prompt or widget extras, and only when active + seller live.
   const rpc = await supabase.rpc('get_public_agent', { p_agent_id: agentId });
@@ -635,6 +734,8 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     const bundle = rpc.data as {
       paused?: boolean;
       seller_id?: string;
+      business_name?: string;
+      offline_message?: string;
       agent?: Record<string, unknown>;
       knowledge?: Array<{ id?: string; question?: string; answer?: string; channel?: string }>;
       sources?: Array<Record<string, unknown>>;
@@ -658,7 +759,10 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
         } as AgentRow,
         '',
       );
-      return {
+      const offlineMessage = resolvePublicOfflineMessage(bundle.offline_message);
+      if (offlineMessage) placeholder.botOfflineMessage = offlineMessage;
+      return { error: null, bundle: {
+        offlineMessage,
         agent: placeholder,
         client: {
           id: '', businessName: 'This business', type: 'other', phone: '—',
@@ -669,7 +773,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
         sellerId,
         sellerPaused: true,
         sellerBrand: await loadSellerBrand({ sellerId }),
-      };
+      } };
     }
     const row = {
       ...(bundle.agent as Record<string, unknown>),
@@ -705,7 +809,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     agent.knowledgeItems = items;
     const client: Client = {
       id: row.client_id,
-      businessName: deriveBusinessName(row),
+      businessName: resolvePublicBusinessName(bundle.business_name, row),
       type: 'other',
       phone: '—',
       city: '—',
@@ -713,16 +817,17 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
       demo: false,
       createdAt: row.created_at ? row.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
     };
-    return {
+    return { error: null, bundle: {
       agent,
       client,
       sources,
       sellerId: row.seller_id,
       sellerPaused: false,
+      offlineMessage: resolvePublicOfflineMessage(bundle.offline_message) ?? agent.botOfflineMessage,
       sellerBrand: await loadSellerBrand({ sellerId: row.seller_id }),
-    };
+    } };
   }
-  if (rpc.error && !isMissingFunctionError(rpc.error.message)) return null;
+  if (rpc.error && !isMissingFunctionError(rpc.error.message)) return { bundle: null, error: rpc.error.message };
   // Pre-delta20 fallback: old anon reads (explicit columns, extras and
   // system prompt stripped client-side) until the SQL has run.
   const { data, error } = await supabase
@@ -731,7 +836,8 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
     .eq('id', agentId)
     .maybeSingle();
   const rawRow = data as (AgentRow & Record<string, unknown>) | null;
-  if (error || !rawRow) return null;
+  if (error) return { bundle: null, error: error.message };
+  if (!rawRow) return { bundle: null, error: null };
   const row = {
     ...rawRow,
     system_prompt: '',
@@ -748,10 +854,11 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
   } as AgentRow;
   const agentPaused = row.status !== 'active';
   let rpcPaused = false;
-  try {
-    const { data: paused } = await supabase.rpc('seller_pause_status', { p_seller_id: row.seller_id });
-    if (typeof paused === 'boolean') rpcPaused = paused;
-  } catch { /* agent-status check above still applies */ }
+  const pauseCheck = await supabase.rpc('seller_pause_status', { p_seller_id: row.seller_id });
+  if (pauseCheck.error && !isMissingFunctionError(pauseCheck.error.message)) {
+    return { bundle: null, error: pauseCheck.error.message };
+  }
+  if (typeof pauseCheck.data === 'boolean') rpcPaused = pauseCheck.data;
   const sellerPaused = agentPaused || rpcPaused;
   // Channel columns arrive with delta20; on an older database the
   // channel select errors, so retry without it rather than losing
@@ -762,13 +869,13 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
       .from('agent_knowledge')
       .select('id, agent_id, question, answer, channel')
       .eq('agent_id', agentId);
-    if (!withChannel.error) return withChannel.data ?? [];
+    if (!withChannel.error) return { rows: withChannel.data ?? [], error: null };
     const plain = await sb
       .from('agent_knowledge')
       .select('id, agent_id, question, answer')
       .eq('agent_id', agentId)
       .returns<AgentKnowledgeRow[]>();
-    return plain.data ?? [];
+    return { rows: plain.data ?? [], error: plain.error ? plain.error.message : null };
   };
   const loadSourceRows = async () => {
     const withChannel = await sb
@@ -776,20 +883,25 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
       .select('id, agent_id, kind, title, content, url, enabled, channel')
       .eq('agent_id', agentId)
       .eq('enabled', true);
-    if (!withChannel.error) return withChannel.data ?? [];
+    if (!withChannel.error) return { rows: withChannel.data ?? [], error: null };
     const plain = await sb
       .from('knowledge_sources')
       .select('id, agent_id, kind, title, content, url, enabled')
       .eq('agent_id', agentId)
       .eq('enabled', true)
       .returns<KnowledgeSourceRow[]>();
-    return plain.data ?? [];
+    return { rows: plain.data ?? [], error: plain.error ? plain.error.message : null };
   };
-  const [knowledgeRows, sourceRows, sellerBrand] = await Promise.all([
+  const [knowledgeLoad, sourceLoad, sellerBrand] = await Promise.all([
     loadKnowledgeRows(),
     loadSourceRows(),
     loadSellerBrand({ sellerId: row.seller_id }),
   ]);
+  if (knowledgeLoad.error || sourceLoad.error) {
+    return { bundle: null, error: knowledgeLoad.error ?? sourceLoad.error };
+  }
+  const knowledgeRows = knowledgeLoad.rows;
+  const sourceRows = sourceLoad.rows;
   const items = (knowledgeRows as Array<Record<string, unknown>>)
     .filter((k) => typeof k.answer === 'string' && k.answer.trim())
     .map((k) => ({
@@ -822,7 +934,7 @@ export async function loadPublicAgent(agentId: string): Promise<PublicAgentBundl
   };
   const agent = mapAgentRow(row, knowledge);
   agent.knowledgeItems = items;
-  return { agent, client, sources, sellerId: row.seller_id, sellerPaused, sellerBrand };
+  return { error: null, bundle: { agent, client, sources, sellerId: row.seller_id, sellerPaused, sellerBrand } };
 }
 
 export async function insertPublicLead(args: {
@@ -936,11 +1048,19 @@ export async function incrementAgentCalls(
   }
   // RPC missing (DELTA #3f not run yet) or another server error — fall back
   // to the direct update instead of losing the count entirely.
-  const { error } = await supabase
+  const { data: bumped, error } = await supabase
     .from('agents')
     .update({ calls_count: currentCount + 1 })
-    .eq('id', agentId);
-  return { error: error ? error.message : null, newCount: error ? null : currentCount + 1 };
+    .eq('id', agentId)
+    .select('id');
+  if (error) return { error: error.message, newCount: null };
+  // Zero rows (agent deleted / update not permitted) is not a saved
+  // count — reporting currentCount + 1 would be a false success that
+  // reverts on reload (2026-12-23q).
+  if (!bumped || bumped.length === 0) {
+    return { error: 'Call count was not saved — no agent row was updated.', newCount: null };
+  }
+  return { error: null, newCount: currentCount + 1 };
 }
 
 // Chat-session bookkeeping: bump the agent's chats counter once per
@@ -1121,6 +1241,42 @@ export interface PortalBundle {
   /** DELTA #19 phone usage cost; null when no usage rows exist or the
    *  delta has not run yet — the portal then shows no cost section. */
   phoneUsage: PortalPhoneUsage | null;
+  /** Sections whose query failed (error or rejection). Their lists are
+   *  empty because the load failed, NOT because nothing exists — the
+   *  portal must say so instead of showing false empty states. */
+  failedSections: PortalSection[];
+}
+
+/** Portal sections loaded by loadPortalData. */
+export type PortalSection = 'agents' | 'leads' | 'bookings' | 'support' | 'calls' | 'subscription';
+
+export interface PortalSectionOutcome<T> {
+  section: PortalSection;
+  data: T | null;
+  failed: boolean;
+}
+
+/**
+ * Settle one portal query: a PostgREST error or a rejected promise
+ * (network drop) marks the section failed instead of silently
+ * becoming an empty list. The raw error goes to the console only —
+ * never to the client, who gets plain "could not be loaded" copy.
+ */
+export async function settlePortalSection<T>(
+  section: PortalSection,
+  query: PromiseLike<{ data: T; error: unknown }>,
+): Promise<PortalSectionOutcome<T>> {
+  try {
+    const { data, error } = await query;
+    if (error) {
+      console.error(`Portal section "${section}" failed to load:`, error);
+      return { section, data: null, failed: true };
+    }
+    return { section, data: data ?? null, failed: false };
+  } catch (e) {
+    console.error(`Portal section "${section}" failed to load:`, e);
+    return { section, data: null, failed: true };
+  }
 }
 
 interface CallRow {
@@ -1152,21 +1308,28 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
   subscription: PortalSubscription | null;
   sellerBrand: SellerBrand;
   phoneUsage: PortalPhoneUsage | null;
+  failedSections: PortalSection[];
 }> {
-  const empty = { agents: [] as Agent[], leads: [] as Lead[], bookings: [] as Booking[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null, sellerBrand: awFallbackBrand(), phoneUsage: null as PortalPhoneUsage | null };
+  const empty = { agents: [] as Agent[], leads: [] as Lead[], bookings: [] as Booking[], support: [] as SupportMessage[], calls: [] as PortalCall[], subscription: null as PortalSubscription | null, sellerBrand: awFallbackBrand(), phoneUsage: null as PortalPhoneUsage | null, failedSections: [] as PortalSection[] };
   if (!supabase) return empty;
+  // Every section settles on its own: one failed query (or a dropped
+  // connection rejecting one) must not blank the whole portal, and a
+  // failed section is reported as failed — never as "nothing here".
   const [agentRes, leadRes, bookingRes, supportRes, callRes, subRes, sellerBrand] = await Promise.all([
-    supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>(),
-    supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>(),
+    settlePortalSection('agents', supabase.from('agents').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<AgentRow[]>()),
+    settlePortalSection('leads', supabase.from('leads').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<LeadRow[]>()),
     // Bookings: client read policy added in delta20; before it runs this
     // returns no rows for clients (seller preview still reads own).
-    supabase.from('bookings').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<BookingRow[]>(),
-    supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>(),
-    supabase.from('calls').select('id, caller_number, summary, duration_sec, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>(),
-    supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    settlePortalSection('bookings', supabase.from('bookings').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<BookingRow[]>()),
+    settlePortalSection('support', supabase.from('support_messages').select('*').eq('client_id', clientRow.id).order('created_at', { ascending: true }).returns<SupportMessageRow[]>()),
+    settlePortalSection('calls', supabase.from('calls').select('id, caller_number, summary, duration_sec, created_at').eq('client_id', clientRow.id).order('created_at', { ascending: false }).returns<CallRow[]>()),
+    settlePortalSection('subscription', supabase.from('subscriptions').select('status, amount_pkr, period_end').eq('client_id', clientRow.id).order('created_at', { ascending: false }).limit(1).maybeSingle()),
     // Portal header brand (best-effort; platform fallback on any miss).
     loadSellerBrand({ sellerId: clientRow.seller_id }),
   ]);
+  const failedSections = [agentRes, leadRes, bookingRes, supportRes, callRes, subRes]
+    .filter((r) => r.failed)
+    .map((r) => r.section);
   const agentRows = agentRes.data ?? [];
   // Agent knowledge text is not needed for the portal summary; keep it empty
   // so the portal never waits on extra reads.
@@ -1215,6 +1378,7 @@ async function loadPortalData(clientRow: ClientRow): Promise<{
     calls,
     subscription: sub ? { status: sub.status, amountPkr: Number(sub.amount_pkr) || 0, periodEnd: sub.period_end } : null,
     sellerBrand,
+    failedSections,
   };
 }
 
@@ -1236,7 +1400,11 @@ export async function loadClientPortal(clientRow: ClientRow): Promise<PortalBund
  */
 export async function loadSellerClientPortal(clientId: string): Promise<PortalBundle | null> {
   if (!supabase) return null;
-  const { data: row } = await supabase.from('clients').select('*').eq('id', clientId).maybeSingle();
+  const { data: row, error } = await supabase.from('clients').select('*').eq('id', clientId).maybeSingle();
+  // A failed read is not "no such client": throw so the caller shows a
+  // load error with retry, not a false "portal not found". Null is
+  // only a genuinely missing / not-owned client row.
+  if (error) throw error;
   const clientRow = row as ClientRow | null;
   if (!clientRow) return null;
   const client = mapClientRow(clientRow);
@@ -1639,7 +1807,17 @@ export async function verifyPaymentRequest(
   // If anything below fails, hand the claim back to 'pending' so the owner
   // can retry instead of being stuck with a verified-but-not-extended seller.
   const releaseClaim = async () => {
-    await supabase?.from('payment_requests').update({ status: 'pending' }).eq('id', req.id).eq('status', 'verified');
+    const { data: released, error: releaseError } = (await supabase
+      ?.from('payment_requests')
+      .update({ status: 'pending' })
+      .eq('id', req.id)
+      .eq('status', 'verified')
+      .select('id')) ?? { data: null, error: null };
+    // A failed/zero-row release leaves the request stuck 'verified'
+    // with no extension — never swallow that silently (2026-12-23q).
+    if (releaseError || !released || released.length === 0) {
+      console.error('Payment request claim could not be released back to pending:', releaseError?.message ?? 'no row updated');
+    }
   };
   const { data: existing, error: existingError } = await supabase
     .from('sellers')
@@ -1674,8 +1852,14 @@ export async function verifyPaymentRequest(
     const patch = !(existing as { phone: string | null }).phone && req.phone.trim()
       ? { phone: req.phone.trim(), paid_at: now.toISOString(), expires_at: newExpiry, status: 'active' as const }
       : { paid_at: now.toISOString(), expires_at: newExpiry, status: 'active' as const };
-    const { error: extendError } = await supabase.from('sellers').update(patch).eq('id', (existing as { id: string }).id);
+    const { data: extended, error: extendError } = await supabase.from('sellers').update(patch).eq('id', (existing as { id: string }).id).select('id');
     if (extendError) { await releaseClaim(); return { error: extendError.message }; }
+    // Zero rows would leave the payment 'verified' while the seller's
+    // access never extended — hand the claim back and say so.
+    if (!extended || extended.length === 0) {
+      await releaseClaim();
+      return { error: 'Payment was not verified — the seller row could not be updated (it may have been deleted, or this account lacks permission), so access was not extended. Refresh the list and try again.' };
+    }
   }
   // Affiliate: the payment is verified, so the referral is 'paid' and
   // the commission is the owner-set rate (DELTA #20) applied to the
@@ -1710,11 +1894,13 @@ export async function verifyPaymentRequest(
       });
       if (refError) console.error('Referral record failed:', refError.message);
     } else if ((dup as { status?: string }).status !== 'paid') {
-      const { error: refError } = await supabase
+      const { data: refUpdated, error: refError } = await supabase
         .from('referrals')
         .update({ status: 'paid', commission_pkr: commission })
-        .eq('id', (dup as { id: string }).id);
+        .eq('id', (dup as { id: string }).id)
+        .select('id');
       if (refError) console.error('Referral update failed:', refError.message);
+      else if (!refUpdated || refUpdated.length === 0) console.error('Referral update failed: no referral row was updated');
     }
   }
   // Subscription record for the paid year (amount_pkr holds PKR here — see the
@@ -1738,7 +1924,7 @@ export async function verifyPaymentRequest(
   } else {
     subscriptionWarning = 'Payment verified, but no seller row id was returned, so no subscription record was saved.';
   }
-  await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), $${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}${subscriptionRecorded ? '; subscription recorded' : '; subscription record FAILED'}`);
+  await logOwnerAction('verify_payment', 'payment_request', req.id, `${req.name.trim()} (${req.email.trim()}), Rs ${req.amountPkr.toLocaleString()} — access to ${newExpiry.slice(0, 10)}${subscriptionRecorded ? '; subscription recorded' : '; subscription record FAILED'}`);
   return { error: null, subscriptionRecorded, subscriptionWarning };
 }
 
@@ -1823,23 +2009,39 @@ export async function addPromoCode(
 
 export async function setPromoActive(id: string, active: boolean): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('promo_codes').update({ active }).eq('id', id);
-  if (!error) await logOwnerAction('promo_change', 'promo', id, active ? 'activated' : 'deactivated');
-  return { error: error ? error.message : null };
+  // Row-check every promo write: a zero-row update/delete (code
+  // deleted in another tab / RLS-hidden) returns no PostgREST error,
+  // so without .select('id') the UI claimed a change that never
+  // happened and the audit log recorded it too (2026-12-23q).
+  const { data, error } = await supabase.from('promo_codes').update({ active }).eq('id', id).select('id');
+  if (error) return { error: error.message };
+  if (!data || data.length === 0) {
+    return { error: 'Promo code was not changed — no promo row was updated (it may have been deleted, or this account lacks permission). Refresh the list and try again.' };
+  }
+  await logOwnerAction('promo_change', 'promo', id, active ? 'activated' : 'deactivated');
+  return { error: null };
 }
 
 export async function deletePromoCode(id: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('promo_codes').delete().eq('id', id);
-  if (!error) await logOwnerAction('promo_delete', 'promo', id, 'deleted');
-  return { error: error ? error.message : null };
+  const { data, error } = await supabase.from('promo_codes').delete().eq('id', id).select('id');
+  if (error) return { error: error.message };
+  if (!data || data.length === 0) {
+    return { error: 'Promo code was not deleted — no promo row was removed (it may already be deleted, or this account lacks permission). Refresh the list and try again.' };
+  }
+  await logOwnerAction('promo_delete', 'promo', id, 'deleted');
+  return { error: null };
 }
 
 export async function updatePromoPercent(id: string, percentOff: number): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase.from('promo_codes').update({ percent_off: percentOff }).eq('id', id);
-  if (!error) await logOwnerAction('promo_change', 'promo', id, `discount -> ${percentOff}%`);
-  return { error: error ? error.message : null };
+  const { data, error } = await supabase.from('promo_codes').update({ percent_off: percentOff }).eq('id', id).select('id');
+  if (error) return { error: error.message };
+  if (!data || data.length === 0) {
+    return { error: 'Promo discount was not changed — no promo row was updated (it may have been deleted, or this account lacks permission). Refresh the list and try again.' };
+  }
+  await logOwnerAction('promo_change', 'promo', id, `discount -> ${percentOff}%`);
+  return { error: null };
 }
 
 /** Usage count per promo code = payment_requests rows carrying that code. */
@@ -2104,9 +2306,16 @@ export async function loadOwnerOversight(): Promise<{ oversight: OwnerOversight;
  */
 export async function markWhatsAppNotified(id: string): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('payment_requests')
     .update({ whatsapp_notified_at: new Date().toISOString() })
-    .eq('id', id);
-  return { error: error ? error.message : null };
+    .eq('id', id)
+    .select('id');
+  if (error) return { error: error.message };
+  // Zero rows = request gone/RLS-hidden; the tracking stamp was not
+  // saved, so do not report it as recorded (2026-12-23q).
+  if (!data || data.length === 0) {
+    return { error: 'WhatsApp tracking was not saved — no payment request row was updated. Refresh the list and try again.' };
+  }
+  return { error: null };
 }

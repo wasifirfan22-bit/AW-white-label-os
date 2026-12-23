@@ -84,15 +84,24 @@ interface RateRow {
 }
 
 function mapRate(r: RateRow): PhoneRate {
+  const knownDirection = ['inbound', 'outbound', 'sms'].includes(r.direction);
   return {
     id: r.id,
     countryCode: r.country_code,
-    direction: (['inbound', 'outbound', 'sms'].includes(r.direction)
-      ? r.direction
-      : 'inbound') as PhoneRate['direction'],
-    perMinuteCents: Number(r.per_minute_cents) || 0,
-    numberRentCents: Number(r.number_rent_cents) || 0,
-    active: r.active !== false,
+    direction: (knownDirection ? r.direction : 'inbound') as PhoneRate['direction'],
+    // A null/junk rate read used to become an active $0.00 rate
+    // (free calls, $0 rent) instead of honest Setup pending;
+    // lookupRate already excludes non-finite rates.
+    perMinuteCents: Number.isFinite(Number(r.per_minute_cents)) && r.per_minute_cents !== null
+      ? Number(r.per_minute_cents) : NaN,
+    numberRentCents: Number.isFinite(Number(r.number_rent_cents)) && r.number_rent_cents !== null
+      ? Number(r.number_rent_cents) : NaN,
+    // Only a real boolean true is active: `!== false` turned a
+    // null / "false" read into an active rate that priced calls,
+    // defeating lookupRate's boolean check. An unknown direction
+    // must never silently price as inbound either
+    // (gap-hunt 2026-12-24ay).
+    active: r.active === true && knownDirection,
   };
 }
 
@@ -122,18 +131,32 @@ export async function loadAllPhoneRates(): Promise<{ rates: PhoneRate[]; unavail
 /** Owner-only rate save (admin RLS on phone_rates). */
 export async function savePhoneRate(rate: PhoneRate): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
+  if (!Number.isFinite(rate.perMinuteCents) || rate.perMinuteCents < 0
+    || !Number.isFinite(rate.numberRentCents) || rate.numberRentCents < 0) {
+    return { error: 'Phone rates cannot be negative — nothing was saved.' };
+  }
+  if ((rate.countryCode !== '*' && !/^\+\d{1,5}$/.test(rate.countryCode))
+    || !['inbound', 'outbound', 'sms'].includes(rate.direction)) {
+    return { error: 'Phone rate country/direction looks wrong — nothing was saved.' };
+  }
   const { error } = await supabase.from('phone_rates').upsert(
     {
       country_code: rate.countryCode,
       direction: rate.direction,
-      per_minute_cents: Math.max(0, Math.round(rate.perMinuteCents)),
-      number_rent_cents: Math.max(0, Math.round(rate.numberRentCents)),
+      per_minute_cents: Math.round(rate.perMinuteCents),
+      number_rent_cents: Math.round(rate.numberRentCents),
       active: rate.active,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'country_code,direction' },
   );
   return { error: error ? maskPhoneBillingError(error, 'The phone rate could not be saved. Please try again.') : null };
+}
+
+function finiteOrNull(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 export async function loadPhoneBilling(): Promise<PhoneBillingState> {
@@ -165,9 +188,34 @@ export async function loadPhoneBilling(): Promise<PhoneBillingState> {
       .order('created_at', { ascending: false })
       .limit(20),
   ]);
-  if (walletRes.error || txnRes.error) {
-    // Never present a fake $0 balance when the wallet could not be read.
+  const balanceRead = finiteOrNull(
+    (walletRes.data as { balance_cents: number } | null)?.balance_cents ?? 0,
+  );
+  if (walletRes.error || txnRes.error || balanceRead === null) {
+    // Never present a fake $0 balance when the wallet could not be
+    // read (a junk balance value is a failed read, not $0.00).
     return { ...EMPTY, rates };
+  }
+  const partialError = pricingRes.error || numbersRes.error || topupRes.error;
+  if (partialError) {
+    // A failed pricing/numbers/top-up read used to render as "nothing
+    // set / no numbers" — and Save client pricing then overwrote the
+    // seller's real pricing from a blank form. Mark unavailable (the
+    // UI disables top-up/pricing) but keep the real balance/history.
+    return {
+      ...EMPTY,
+      rates,
+      balanceCents: balanceRead,
+      transactions: ((txnRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+        id: String(r.id),
+        kind: r.kind as WalletTransaction['kind'],
+        amountCents: Number(r.amount_cents) || 0,
+        balanceAfterCents: Number(r.balance_after_cents) || 0,
+        refType: (r.ref_type as string | null) ?? null,
+        refId: (r.ref_id as string | null) ?? null,
+        createdAt: String(r.created_at ?? '').slice(0, 16).replace('T', ' '),
+      })),
+    };
   }
   const pricingRow = pricingRes.data as {
     client_per_minute_cents: number | null;
@@ -177,7 +225,7 @@ export async function loadPhoneBilling(): Promise<PhoneBillingState> {
   return {
     unavailable: false,
     // No wallet row yet = genuinely $0 (nothing topped up), shown as such.
-    balanceCents: Number((walletRes.data as { balance_cents: number } | null)?.balance_cents ?? 0),
+    balanceCents: balanceRead,
     transactions: ((txnRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
       id: String(r.id),
       kind: r.kind as WalletTransaction['kind'],
@@ -190,9 +238,9 @@ export async function loadPhoneBilling(): Promise<PhoneBillingState> {
     rates,
     pricing: pricingRow
       ? {
-          clientPerMinuteCents: pricingRow.client_per_minute_cents,
-          clientNumberRentCents: pricingRow.client_number_rent_cents,
-          markupPercent: pricingRow.markup_percent,
+          clientPerMinuteCents: finiteOrNull(pricingRow.client_per_minute_cents),
+          clientNumberRentCents: finiteOrNull(pricingRow.client_number_rent_cents),
+          markupPercent: finiteOrNull(pricingRow.markup_percent),
         }
       : null,
     numbers: ((numbersRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
@@ -200,8 +248,8 @@ export async function loadPhoneBilling(): Promise<PhoneBillingState> {
       e164: String(r.e164),
       status: String(r.status ?? 'pending'),
       billingStatus: String(r.billing_status ?? 'setup_pending'),
-      monthlyRentCents: r.monthly_rent_cents == null ? null : Number(r.monthly_rent_cents),
-      clientRentCents: r.client_rent_cents == null ? null : Number(r.client_rent_cents),
+      monthlyRentCents: finiteOrNull(r.monthly_rent_cents),
+      clientRentCents: finiteOrNull(r.client_rent_cents),
       nextRenewalAt: (r.next_renewal_at as string | null)?.slice(0, 10) ?? null,
       agentId: (r.agent_id as string | null) ?? null,
       clientId: (r.client_id as string | null) ?? null,
@@ -221,6 +269,12 @@ export async function saveSellerPhonePricing(
   pricing: SellerPhonePricing,
 ): Promise<{ error: string | null }> {
   if (!supabase) return { error: 'Real mode is not configured.' };
+  const centsOk = (v: number | null) => v === null || (Number.isInteger(v) && v >= 0);
+  if (!centsOk(pricing.clientPerMinuteCents) || !centsOk(pricing.clientNumberRentCents)
+    || (pricing.markupPercent !== null
+      && (!Number.isFinite(pricing.markupPercent) || pricing.markupPercent < 0 || pricing.markupPercent > 1000))) {
+    return { error: 'Client pricing values look wrong — nothing was saved.' };
+  }
   const sellerId = await getSellerId();
   const { error } = await supabase.from('seller_phone_pricing').upsert(
     {
@@ -265,7 +319,13 @@ export async function createTopupRequest(
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
-    if (!pending.error && pending.data) {
+    if (pending.error) {
+      // A failed dedupe read must not insert blind: that stacked a
+      // second identical pending top-up the seller could be asked
+      // to pay twice (gap-hunt 2026-12-24ay).
+      return { request: null, error: maskPhoneBillingError(pending.error, 'Top-up request could not be created. Please try again.') };
+    }
+    if (pending.data) {
       const r = pending.data as Record<string, unknown>;
       return {
         request: {
@@ -342,6 +402,9 @@ export async function startCardTopup(
         : maskPhoneBillingError({ message: rawMessage }, 'Card checkout could not be started. Please try again.'),
       setupPending,
     };
+  }
+  if (!/^https:\/\//i.test(payload.url)) {
+    return { url: null, request, error: 'Card checkout could not be started. Please try again.', setupPending: false };
   }
   return { url: payload.url, request, error: null, setupPending: false };
 }
