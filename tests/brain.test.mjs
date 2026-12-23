@@ -33,12 +33,12 @@ check('facts are grouped for the brain', () => {
   assert.ok(f.contact.some((l) => l.includes('Mayfair')));
 });
 
-check('brain prompt is grounded and dollar-only', () => {
+check('brain prompt is grounded, prices exact as written', () => {
   const p = buildBrainPrompt({ businessName: 'Glow Salon', agentName: 'Ava', knowledge: KNOWLEDGE, channel: 'voice', bookingFields: ['Name', 'Phone Number'], transferPhone: '+44 20 7946 0958' });
   assert.ok(p.includes('ONLY from the business facts'));
   assert.ok(p.includes('Never invent'));
   assert.ok(p.includes('$25'));
-  assert.ok(p.includes('US dollars ($)'));
+  assert.ok(p.includes('exactly as written')); assert.ok(!p.includes('Prices are in US dollars'));
   assert.ok(p.includes('+44 20 7946 0958'));
   assert.ok(p.includes('one question at a time'));
 });

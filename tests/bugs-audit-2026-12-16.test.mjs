@@ -54,7 +54,7 @@ check('P0 chatbot Gemini needsLead: change/unknown asks for lead, off means off'
 
 check('P0 telephony/whatsapp plain facts + history + lead save', () => {
   for (const src of [telephony, whatsapp]) {
-    assert.ok(src.includes('else if (row.answer?.trim()) parts.push(row.answer.trim())'), 'plain facts');
+    assert.ok(src.includes("typeof row.answer === 'string' ? row.answer.slice(0, 4000)"), 'plain facts type-guarded + capped');
   }
   assert.ok(telephony.includes('history.slice(-6)') && telephony.includes('saveCallLead'));
   assert.ok(telephony.includes("collected_data->>call_sid"), 'call lead dedupe');
@@ -86,7 +86,8 @@ check('P0 ilike email wildcard escape', () => {
 
 check('P0 payment link payer paid->claimed (frontend + delta22)', () => {
   assert.ok(app.includes("status: 'claimed' as const"));
-  assert.ok(read('src/views/PayPage.tsx').includes("status === 'claimed'"));
+  assert.ok(read('src/views/PayPage.tsx').includes('payLinkStatusNotice(status)'));
+  assert.ok(read('src/lib/sellerFlowGuard.ts').includes("case 'claimed':"));
   assert.ok(dashboard.includes("link.status === 'claimed'"));
   assert.ok(delta22.includes("'active', 'claimed', 'paid'"));
   assert.ok(delta22.includes("set status = 'claimed'"));
@@ -96,7 +97,8 @@ check('P0 payment link payer paid->claimed (frontend + delta22)', () => {
 check('P0 duplicate Stripe session guard: stable key, durable reuse', () => {
   assert.ok(!checkout.includes('body.idempotencyKey'), 'caller key ignored');
   assert.ok(checkout.includes('`aw-checkout-${targetId}-${amountCents}`'));
-  assert.ok(checkout.includes('if (existingSession) return json(existingSession);'));
+  // 2026-12-22f: reuse only after Stripe confirms open/unpaid/exact amount
+  assert.ok(checkout.includes('if (reusable) return json(existingSession);'));
   assert.ok(delta22.includes('checkout_session_id'));
 });
 

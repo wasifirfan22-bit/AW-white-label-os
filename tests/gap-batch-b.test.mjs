@@ -41,16 +41,15 @@ check('setAgentActive selects id and treats zero rows as failure', () => {
   assert.ok(toggleBody.indexOf('if (error)') < toggleBody.indexOf('setPortalBundle(updated)'));
   assert.ok(toggleBody.includes('Agent status was not changed'));
   // ClientPortal renders the error.
-  assert.ok(read('src/views/ClientPortal.tsx').includes('{toggleError && <p className="err">{toggleError}</p>}'));
+  assert.ok(read('src/views/ClientPortal.tsx').includes('{toggleError && <p className="err" role="alert">{toggleError}</p>}'));
 });
 
 // (23) AI Home renders the usage summary Dashboard computes/passes.
-check('AI Home renders usageSummary on the first screen', () => {
+check('usage lives in Advanced Dashboard, not on the empty first screen', () => {
   const d = read('src/views/Dashboard.tsx');
-  assert.ok(d.includes('usageSummary={usageSummary}'));
+  assert.ok(d.includes('usageSummary'), 'usage still computed for Advanced Dashboard');
   const h = read('src/views/AIHome.tsx');
-  assert.ok(h.includes('{p.usageSummary && ('), 'usageSummary prop never rendered');
-  assert.ok(h.includes('Usage — {p.usageSummary}'));
+  assert.ok(!h.includes('Usage — {p.usageSummary}'), 'usage line off the first screen');
 });
 
 // (25) Sign-out clears seller-scoped localStorage, keeps prefs/demo.
@@ -71,7 +70,9 @@ check('sign-out clears seller-scoped keys and keeps non-sensitive prefs', () => 
   assert.ok(!lists.includes('awsp_state_v1'));
   // signOut clears even if the network sign-out throws; demo mode untouched.
   assert.ok(a.includes('} finally {\n    clearSellerScopedLocalStorage();'));
-  assert.ok(a.includes('if (!supabase) return; // demo mode'));
+  // Updated 2026-12-23v: signOut now returns { error } (server failure
+  // was previously ignored); demo mode still returns before any clear.
+  assert.ok(a.includes('if (!supabase) return { error: null }; // demo mode'));
   // App sweeps again after leaving the dashboard (pending autosave timers).
   const app = read('src/App.tsx');
   assert.ok(app.includes('if (isRealMode) clearSellerScopedLocalStorage();'));

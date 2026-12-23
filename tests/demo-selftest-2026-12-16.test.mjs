@@ -146,8 +146,8 @@ check('new agent timezone follows the browser, not New York', () => {
 
 check('Other business defaults are not salon-flavoured', () => {
   assert.ok(!src('src/components/ChatWidget.tsx').includes('haircut price'));
-  assert.match(src('src/views/Dashboard.tsx'), /useState<BusinessType>\('other'\)/);
-  assert.match(src('src/views/ClientSignup.tsx'), /useState<BusinessType>\(savedDraft\?\.type \?\? 'other'\)/); // gapwave draft restore, still 'other' default
+  assert.match(src('src/views/Dashboard.tsx'), /useState<BusinessType>\(savedClient\?\.type \?\? 'other'\)/); // 2026-12-21 tab-draft restore, still 'other' default
+  assert.match(src('src/views/ClientSignup.tsx'), /includes\(savedDraft\?\.type as BusinessType\)/); // 22v: draft industry whitelist, invalid -> 'other'
   assert.ok(!src('src/lib/chatbot.ts').includes('Haircut + Facial'));
   // Seed salon agent/prospect carry the salon industry, not fitness.
   const store = src('src/lib/store.ts');

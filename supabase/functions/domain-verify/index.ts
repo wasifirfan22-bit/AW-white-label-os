@@ -123,8 +123,12 @@ function normalizeDomainValue(input) {
     }
   }
   const tld = labels[labels.length - 1];
-  if (tld.length < 2 || /^\d+$/.test(tld)) {
-    return { ok: false, error: 'Enter a full domain, e.g. example.com' };
+  // Client parity: real TLDs are letters only (or punycode xn--…);
+  // reserved TLDs can never carry a public TXT record, so the saved
+  // value is invalid, not a DNS not-found the seller chases.
+  const reservedTlds = new Set(['local', 'test', 'invalid', 'example', 'internal', 'onion', 'localhost']);
+  if (tld.length < 2 || (!/^[a-z]+$/.test(tld) && !tld.startsWith('xn--')) || reservedTlds.has(tld)) {
+    return { ok: false, error: 'Enter a full public domain, e.g. example.com' };
   }
   return { ok: true, domain: s };
 }
@@ -178,7 +182,8 @@ function parseTxtAnswers(json) {
   for (const entry of answer) {
     if (!entry || typeof entry !== 'object') continue;
     if (entry.type !== 16 || typeof entry.data !== 'string') continue;
-    values.push(unquoteTxtData(entry.data));
+    values.push(unquoteTxtData(entry.data).slice(0, 1000));
+    if (values.length >= 20) break;
   }
   return values;
 }
@@ -195,7 +200,10 @@ function txtValuesMatch(values, expected) {
 function classifyDohAnswer(json, expected) {
   const status = json && typeof json === 'object' ? json.Status : undefined;
   if (status === 3) return { state: 'not_found', foundValues: [] }; // NXDOMAIN
-  if (typeof status === 'number' && status !== 0) {
+  // A 200 reply without a numeric DNS Status is not a DNS answer
+  // (proxy/error-page shape): 'error' tries the fallback resolver
+  // instead of telling the seller their record is missing.
+  if (typeof status !== 'number' || status !== 0) {
     return { state: 'error', foundValues: [] };
   }
   const foundValues = parseTxtAnswers(json);
@@ -215,7 +223,8 @@ function minIntervalDecision(lastCheckedAt, now) {
   if (elapsed >= MIN_CHECK_INTERVAL_MS) return { allowed: true, retryAfterSeconds: 0 };
   return {
     allowed: false,
-    retryAfterSeconds: Math.max(1, Math.ceil((MIN_CHECK_INTERVAL_MS - elapsed) / 1000)),
+    // Cap: a future/skewed stamp must not lock checks for hours.
+    retryAfterSeconds: Math.min(30, Math.max(1, Math.ceil((MIN_CHECK_INTERVAL_MS - elapsed) / 1000))),
   };
 }
 
@@ -231,6 +240,7 @@ function clientIp(headers) {
   return ip;
 }
 
+let lastRatePruneAt = 0;
 function checkRateLimit(store, ip, now) {
   const cutoff = now - RATE_LIMIT_WINDOW_MS;
   let stamps = store.get(ip);
@@ -241,10 +251,18 @@ function checkRateLimit(store, ip, now) {
   }
   if (!stamps || stamps.length === 0) {
     if (store.size >= MAX_TRACKED_IPS) {
-      for (const [key, list] of store) {
-        const fresh = list.filter((t) => t > cutoff);
-        if (fresh.length === 0) store.delete(key);
-        else store.set(key, fresh);
+      if (now - lastRatePruneAt >= 1000) {
+        lastRatePruneAt = now;
+        for (const [key, list] of store) {
+          const fresh = list.filter((t) => t > cutoff);
+          if (fresh.length === 0) store.delete(key);
+          else store.set(key, fresh);
+        }
+      }
+      // Still full of active buckets: fail closed for new IPs instead
+      // of growing the store past its cap under a distinct-IP flood.
+      if (store.size >= MAX_TRACKED_IPS) {
+        return { allowed: false, retryAfterSeconds: 60 };
       }
     }
     stamps = [];
@@ -304,6 +322,7 @@ async function dbFetch(
       method: init.method ?? 'GET',
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(8000),
     });
     const text = await res.text();
     let data: unknown = null;
@@ -334,7 +353,9 @@ async function lookupTxt(
         signal: controller.signal,
       });
       if (!res.ok) continue;
-      const classified = classifyDohAnswer(await res.json(), expected);
+      const dohText = await res.text();
+      if (dohText.length > 256 * 1024) continue;
+      const classified = classifyDohAnswer(JSON.parse(dohText), expected);
       if (classified.state !== 'error') return classified;
     } catch {
       // Network/timeout on this endpoint — try the next fixed endpoint.
@@ -408,6 +429,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const userRes = await fetch(`${db.url}/auth/v1/user`, {
       headers: { apikey: db.anonKey || db.serviceKey, Authorization: authorization },
+      signal: AbortSignal.timeout(8000),
     });
     if (!userRes.ok) return json({ error: 'Invalid or expired session.', code: 'unauthorized' }, 401);
     const user = (await userRes.json()) as { id?: string; role?: string };

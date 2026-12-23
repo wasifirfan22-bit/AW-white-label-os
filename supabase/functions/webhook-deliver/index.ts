@@ -96,6 +96,12 @@ function checkSellerRate(sellerId: string): boolean {
     rateStore.set(sellerId, stamps);
     return false;
   }
+  if (!rateStore.has(sellerId) && rateStore.size >= 10000) {
+    for (const [k, v] of rateStore) {
+      if (v.every((t) => t <= now - 60_000)) rateStore.delete(k);
+    }
+    if (rateStore.size >= 10000) return false;
+  }
   stamps.push(now);
   rateStore.set(sellerId, stamps);
   return true;
@@ -109,13 +115,18 @@ const DELIVERY_TIMEOUT_MS = 8000;
 const SECRET_KEY_NAMES = new Set([
   'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
   'authorization', 'servicerolekey', 'signingsecret', 'token', 'privatekey',
+  // Exact names only (substring would kill author/authority): auth
+  // headers, session ids and payment secrets never leave in a payload
+  // (client scrub parity, gap-hunt 2026-12-23at).
+  'auth', 'bearer', 'session', 'sessionid', 'otp', 'pin', 'cvv', 'cvc',
+  'cardnumber', 'creditcard', 'cardno',
 ]);
 // Substring match too: seller_api_key_backup, xAuthToken, clientSecret
 // and friends must not slip past an exact-name list.
 const SECRET_KEY_SUBSTRINGS = [
   'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
   'authorization', 'servicerole', 'signingsecret', 'privatekey',
-  'credential', 'cookie', 'sessiontoken', 'bearertoken',
+  'credential', 'cookie', 'sessiontoken', 'bearertoken', 'accesskey',
 ];
 
 function isSecretKey(normalised: string): boolean {
@@ -131,7 +142,18 @@ function scrubSecretValue(value: string): string {
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
     .replace(/AQ\.[0-9A-Za-z_-]{10,}/g, '[redacted]')
     .replace(/sk_(live|test)_[0-9A-Za-z]{8,}/g, '[redacted]')
-    .replace(/Bearer\s+[0-9A-Za-z._-]{10,}/gi, 'Bearer [redacted]');
+    .replace(/(rk|whsec)_(live|test)?_?[0-9A-Za-z]{8,}/g, '[redacted]')
+    .replace(/eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{5,}/g, '[redacted]')
+    .replace(/Bearer\s+[0-9A-Za-z._-]{10,}/gi, 'Bearer [redacted]')
+    // Other providers' key shapes quoted in a note field, and secret
+    // query params in a URL value (client scrub parity, 2026-12-23at).
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, '[redacted]')
+    .replace(/\bgh[pousr]_[0-9A-Za-z]{16,}/g, '[redacted]')
+    .replace(/\bgithub_pat_[0-9A-Za-z_]{16,}/g, '[redacted]')
+    .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}/g, '[redacted]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
+    .replace(/\bBasic\s+[0-9A-Za-z+/]{8,}={0,2}(?![0-9A-Za-z+/=])/g, 'Basic [redacted]')
+    .replace(/([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password)=)[^&\s]+/gi, '$1[redacted]');
 }
 
 function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -222,10 +244,23 @@ function isPrivateIpv6(groups: number[]): boolean {
   if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentation
   if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64 discard
   // IPv4-mapped / NAT64-embedded IPv4: judge the embedded address.
+  // Covers ::ffff:a.b.c.d, deprecated IPv4-compatible ::a.b.c.d,
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48, and
+  // 6to4 2002:<ipv4>:: — all can otherwise smuggle a private target.
   const mapped = head.slice(0, 5).every((g) => g === 0) && g5 === 0xffff;
-  const nat64 = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
-  if (mapped || nat64) {
+  // Deprecated IPv4-compatible ::a.b.c.d — never a legitimate public
+  // webhook target, whatever the embedded address claims.
+  if (head.every((g) => g === 0)) return true;
+  const nat64WellKnown = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+  if (mapped || nat64WellKnown) {
     return isPrivateIpv4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
+  }
+  // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 in the next groups.
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+    return isPrivateIpv4([g3 >> 8, g3 & 0xff, g4 >> 8, g4 & 0xff]);
+  }
+  if (g0 === 0x2002) {
+    return isPrivateIpv4([g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff]);
   }
   return false;
 }
@@ -251,7 +286,7 @@ function isSafeWebhookUrl(raw: unknown): boolean {
   if (url.protocol !== 'https:') return false;
   if (url.username || url.password) return false;
   let host = url.hostname.toLowerCase();
-  if (host.endsWith('.')) host = host.slice(0, -1);
+  host = host.replace(/\.+$/, '');
   if (!host || host === 'localhost') return false;
   if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
   if (host.startsWith('[') && host.endsWith(']')) {
@@ -268,15 +303,18 @@ function isSafeWebhookUrl(raw: unknown): boolean {
 
 // ---------- payload hygiene ----------
 
-function scrubSecrets(value: unknown): unknown {
+function scrubSecrets(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return scrubSecretValue(value);
-  if (Array.isArray(value)) return value.map(scrubSecrets);
+  // Deeply nested JSON (still under the size cap) must not blow the
+  // stack and 500 the delivery.
+  if (depth > 20) return '[truncated]';
+  if (Array.isArray(value)) return value.map((v) => scrubSecrets(v, depth + 1));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      const normalised = key.toLowerCase().replace(/[_-]/g, '');
+      const normalised = key.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (isSecretKey(normalised)) continue;
-      out[key] = scrubSecrets(v);
+      out[key] = scrubSecrets(v, depth + 1);
     }
     return out;
   }
@@ -328,6 +366,7 @@ async function dbFetch(
         'Content-Type': 'application/json',
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(8000),
     });
     const text = await res.text();
     let data: unknown = null;
@@ -445,6 +484,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const userRes = await fetch(`${db.url}/auth/v1/user`, {
       headers: { apikey: db.anonKey || db.serviceKey, Authorization: authorization },
+      signal: AbortSignal.timeout(8000),
     });
     if (!userRes.ok) return json({ error: 'Invalid or expired session.', code: 'unauthorized' }, 401);
     const user = (await userRes.json()) as { id?: string; role?: string };
@@ -458,11 +498,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const declared = Number.parseInt(req.headers.get('Content-Length') ?? '', 10);
+    if (Number.isFinite(declared) && declared > 64 * 1024) {
+      return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+    }
+    const rawText = await req.text();
+    if (new TextEncoder().encode(rawText).length > 64 * 1024) {
+      return json({ error: 'Request body is too large.', code: 'payload_too_large' }, 413);
+    }
+    body = JSON.parse(rawText) as Record<string, unknown>;
   } catch {
     return json({ error: 'Request body must be valid JSON.', code: 'bad_request' }, 400);
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return json({ error: 'Request body must be a JSON object.', code: 'bad_request' }, 400);
+  }
   const event = typeof body.event === 'string' ? body.event.trim() : '';
   if (!ALLOWED_EVENTS.includes(event)) {
     return json(

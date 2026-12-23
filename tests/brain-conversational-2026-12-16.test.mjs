@@ -24,7 +24,10 @@ test('helpers exist: language, interruption, prefill, natural prompts', () => {
 test('call + chat wire prefill and interruption-resume, no history duplicate', () => {
   for (const s of [testCall, widget]) {
     assert.match(s, /extractGivenDetails\(text\)/);
-    assert.match(s, /isInterruption\(text\)/);
+    // Gap-hunt 2026-12-21q: interruption/correction/abandon handling
+    // moved into the shared applyCollectionAnswer helper (which uses
+    // isInterruption internally) so chat + call behave identically.
+    assert.match(s, /applyCollectionAnswer\(/);
     assert.match(s, /slice\(0, -1\)\.slice\(-6\)/);
     assert.match(s, /conversationalFieldPrompt/);
   }
@@ -33,7 +36,9 @@ test('call + chat wire prefill and interruption-resume, no history duplicate', (
 });
 
 test('voice language follows agent setting', () => {
-  assert.match(testCall, /ur-PK/);
+  // Gap-hunt 2026-12-22q: language mapping moved to callGuard
+  // (speechLangFor); TestCall must use it, ur-PK lives in the helper.
+  assert.match(testCall, /speechLangFor\(agent\.language/);
 });
 
 test('scenario: roman urdu booking prefills name/time, mirrors language', () => {

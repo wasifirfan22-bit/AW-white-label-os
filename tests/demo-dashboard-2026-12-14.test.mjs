@@ -28,7 +28,7 @@ for (const key of ['clients', 'agents', 'calls', 'leads', 'bookings', 'payments'
   assert.ok(lib.includes(`s.${key}`), `sample ${key}`);
 }
 assert.match(lib, /\(Sample\)/);
-assert.match(lib, /DEMO_WALLET_BALANCE_CENTS = 4250/);
+assert.match(lib, /DEMO_WALLET_BALANCE_CENTS = 4412/);
 assert.match(lib, /DEMO_WALLET_LEDGER/);
 // No owner/platform records leak into the sandbox.
 assert.match(lib, /s\.sellers = \[\]/);

@@ -79,13 +79,17 @@ function checkRate(key: string, limit: number): boolean {
     rateStore.set(key, stamps);
     return false;
   }
-  stamps.push(now);
-  rateStore.set(key, stamps);
-  if (rateStore.size > 10000) {
+  // Memory bound: a distinct-key flood inside one window must not grow
+  // the store past its cap (pruning only expired keys never shrank it).
+  // New keys fail closed while full; tracked keys keep working.
+  if (!rateStore.has(key) && rateStore.size >= 10000) {
     for (const [k, v] of rateStore) {
       if (v.every((t) => t <= now - RATE_WINDOW_MS)) rateStore.delete(k);
     }
+    if (rateStore.size >= 10000) return false;
   }
+  stamps.push(now);
+  rateStore.set(key, stamps);
   return true;
 }
 
@@ -111,6 +115,7 @@ function parseReturnUrl(raw: unknown): URL | null {
   try {
     const url = new URL(raw.trim());
     const isLocalhost = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    if (url.username || url.password) return null;
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalhost)) return null;
     return url;
   } catch {
@@ -198,6 +203,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     try {
       const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
         headers: { apikey: anonKey, Authorization: authorization },
+        signal: AbortSignal.timeout(8000),
       });
       if (!userRes.ok) return json({ error: 'Invalid or expired session.', code: 'unauthorized' }, 401);
       const user = (await userRes.json()) as { id?: string; role?: string };
@@ -211,9 +217,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const dbHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
     const sellerRes = await fetch(
       `${supabaseUrl}/rest/v1/sellers?user_id=eq.${encodeURIComponent(userId)}&status=eq.active&select=id,expires_at&limit=1`,
-      { headers: dbHeaders },
+      { headers: dbHeaders, signal: AbortSignal.timeout(8000) },
     ).catch(() => null);
-    const sellerRows = sellerRes?.ok ? ((await sellerRes.json().catch(() => null)) as Array<{ id?: string; expires_at?: string | null }> | null) : null;
+    if (!sellerRes?.ok) {
+      return json({ error: 'Could not load your seller account. Please try again.', code: 'db_error' }, 502);
+    }
+    const sellerRows = ((await sellerRes.json().catch(() => null)) as Array<{ id?: string; expires_at?: string | null }> | null);
     const sellerId = Array.isArray(sellerRows) ? sellerRows[0]?.id : undefined;
     if (!sellerId) {
       return json({ error: 'Only an active seller account can top up a wallet.', code: 'forbidden' }, 403);
@@ -224,11 +233,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     const reqRes = await fetch(
       `${supabaseUrl}/rest/v1/topup_requests?id=eq.${encodeURIComponent(requestId)}&select=*&limit=1`,
-      { headers: dbHeaders },
+      { headers: dbHeaders, signal: AbortSignal.timeout(8000) },
     ).catch(() => null);
-    const reqRows = reqRes?.ok
-      ? ((await reqRes.json().catch(() => null)) as Array<{ seller_id?: string; amount_cents?: number; status?: string }> | null)
-      : null;
+    if (!reqRes?.ok) {
+      return json({ error: 'Could not load the top-up request. Please try again.', code: 'db_error' }, 502);
+    }
+    const reqRows = ((await reqRes.json().catch(() => null)) as Array<{ seller_id?: string; amount_cents?: number; status?: string }> | null);
     const row = Array.isArray(reqRows) ? reqRows[0] : undefined;
     if (!row || row.seller_id !== sellerId) {
       return json({ error: 'Top-up request not found for this account.', code: 'bad_request' }, 400);
@@ -284,8 +294,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       : linkToken
         ? `payment_links?token=eq.${encodeURIComponent(linkToken)}&select=*&limit=1`
         : `payment_links?id=eq.${encodeURIComponent(linkId)}&select=*&limit=1`;
-    const rowRes = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers: dbHeaders }).catch(() => null);
-    const rows = rowRes?.ok ? ((await rowRes.json().catch(() => null)) as Array<Record<string, unknown>> | null) : null;
+    const rowRes = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers: dbHeaders, signal: AbortSignal.timeout(8000) }).catch(() => null);
+    if (!rowRes?.ok) {
+      return json({ error: 'Could not load this payment. Please try again.', code: 'db_error' }, 502);
+    }
+    const rows = ((await rowRes.json().catch(() => null)) as Array<Record<string, unknown>> | null);
     const row = Array.isArray(rows) ? rows[0] : undefined;
     if (!row) {
       return json({ error: 'Payment not found.', code: 'bad_request' }, 400);
@@ -304,14 +317,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
       if (linkExpiry && new Date(linkExpiry).getTime() <= Date.now()) {
         return json({ error: 'This payment link has expired. Please ask the seller for a new link.', code: 'payment_link_expired' }, 400);
       }
-      if (row.seller_id) {
+      // No seller at all also fails closed (safepay-create-checkout
+      // parity): taking a card payment for an orphaned link strands
+      // it with no seller to credit or invoice.
+      if (!row.seller_id) {
+        return json(
+          { error: 'This payment link cannot be paid right now.', code: 'seller_expired' },
+          403,
+        );
+      }
+      {
         const sellerRes2 = await fetch(
           `${supabaseUrl}/rest/v1/sellers?id=eq.${encodeURIComponent(String(row.seller_id))}&select=status,expires_at&limit=1`,
-          { headers: dbHeaders },
+          { headers: dbHeaders, signal: AbortSignal.timeout(8000) },
         ).catch(() => null);
-        const sellerRows2 = sellerRes2?.ok
-          ? ((await sellerRes2.json().catch(() => null)) as Array<{ status?: string; expires_at?: string | null }> | null)
-          : null;
+        if (!sellerRes2?.ok) {
+          return json({ error: 'Could not load this payment. Please try again.', code: 'db_error' }, 502);
+        }
+        const sellerRows2 = ((await sellerRes2.json().catch(() => null)) as Array<{ status?: string; expires_at?: string | null }> | null);
         const sellerRow2 = Array.isArray(sellerRows2) ? sellerRows2[0] : undefined;
         const sellerLive = Boolean(sellerRow2)
           && sellerRow2?.status === 'active'
@@ -381,12 +404,44 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const label = topup ? 'Phone wallet top-up' : derived!.label;
   const customerEmail =
-    typeof body.customerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail.trim())
+    typeof body.customerEmail === 'string' && body.customerEmail.trim().length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail.trim())
       ? body.customerEmail.trim()
       : '';
 
   const targetId = topup ? topup.requestId : derived!.referenceId;
-  if (existingSession) return json(existingSession);
+  // A recorded session is reused only while Stripe still shows it
+  // open, unpaid and for exactly this amount/currency. Reusing a
+  // completed/expired session (or one minted before the amount
+  // changed) strands the payer on a dead page or charges the wrong
+  // amount, which the webhook then refuses to mark paid. When
+  // Stripe cannot be asked, reuse stands — minting a second payable
+  // session blind is the worse failure.
+  let staleSessionId = '';
+  if (existingSession) {
+    let reusable = true;
+    try {
+      const checkRes = await fetch(
+        `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(existingSession.id)}`,
+        { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(8000) },
+      );
+      if (checkRes.status === 404) {
+        reusable = false; // definitively gone — mint a replacement
+      } else if (checkRes.ok) {
+        const live = (await checkRes.json().catch(() => null)) as {
+          status?: string; payment_status?: string; amount_total?: number; currency?: string;
+        } | null;
+        if (live && (live.status !== 'open' || live.payment_status === 'paid'
+          || live.amount_total !== amountCents
+          || (live.currency ?? '').toLowerCase() !== 'usd')) {
+          reusable = false;
+        }
+      }
+    } catch {
+      reusable = true;
+    }
+    if (reusable) return json(existingSession);
+    staleSessionId = existingSession.id;
+  }
   if (!checkRate(`target:${targetId}`, 5)) return rateLimited();
 
   const form = new URLSearchParams();
@@ -428,7 +483,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // derived key is stable for the row+amount (Stripe retains keys
   // 24h, matching session lifetime) — no hour bucket, which used to
   // allow a second live session an hour later.
-  const idempotencyKey = `aw-checkout-${targetId}-${amountCents}`;
+  // A replacement for a dead session needs its own key: the base key
+  // would make Stripe hand back the completed/expired session. The
+  // suffix is the dead session id, so repeat clicks derive the same
+  // replacement instead of minting duplicates.
+  const idempotencyKey = staleSessionId
+    ? `aw-checkout-${targetId}-${amountCents}-after-${staleSessionId}`
+    : `aw-checkout-${targetId}-${amountCents}`;
 
   try {
     const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
@@ -439,6 +500,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         'Idempotency-Key': idempotencyKey,
       },
       body: form.toString(),
+      signal: AbortSignal.timeout(15000),
     });
     const data = (await res.json().catch(() => null)) as { id?: string; url?: string } | null;
     if (!res.ok || !data?.id || !data?.url) {
@@ -468,6 +530,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             checkout_url: data.url,
             checkout_created_at: new Date().toISOString(),
           }),
+          signal: AbortSignal.timeout(8000),
         }).catch(() => null);
       }
     }

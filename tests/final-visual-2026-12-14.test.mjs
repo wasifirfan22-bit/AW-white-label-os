@@ -11,16 +11,15 @@ let n=0; const ok=(c,m)=>{assert.ok(c,m);n++;};
 //   bottom items 4 = Advanced Dashboard + Settings +
 //     Notifications + Logout (Advanced moved into bottom block)
 const navItems = [...dash.matchAll(/\{ tab: '(\w+)', label:/g)].map(m => m[1]);
-ok(navItems.length === 11, `scroll inventory 11 items, got ${navItems.length}`);
-ok(['home','agents','numbers','clients','landing','calendar','payments','billing','referrals','videos','support']
+ok(navItems.length === 9, `scroll inventory 9 items, got ${navItems.length}`);
+ok(['home','agents','numbers','clients','landing','calendar','payments','billing','support']
   .every(t => navItems.includes(t)), 'scroll inventory exact tabs');
-ok((dash.match(/label: '(BUILD|MANAGE|FINANCE|HELP)'/g) || []).length === 4, '4 section labels');
+ok((dash.match(/label: '(MANAGE|FINANCE|HELP)'/g) || []).length === 3, '3 section labels');
 const bottom = dash.slice(dash.indexOf('className="side-bottom"'));
-ok(bottom.indexOf('Advanced Dashboard') > -1
-  && bottom.indexOf('Advanced Dashboard') < bottom.indexOf('Settings')
+ok(bottom.indexOf('Settings') > -1
   && bottom.indexOf('Settings') < bottom.indexOf('Notifications')
-  && bottom.indexOf('Notifications') < bottom.indexOf('Logout'),
-  'bottom block order Advanced/Settings/Notifications/Logout');
+  && bottom.indexOf('Notifications') < bottom.indexOf('side-account-menu'),
+  'bottom block order Settings/Notifications/Account');
 ok(!dash.slice(dash.indexOf('className="side-scroll"'), dash.indexOf('className="side-bottom"'))
   .includes('Advanced Dashboard'), 'Advanced not in scroll area');
 // Exact CSS values the budget is computed from (no estimates):
@@ -59,7 +58,9 @@ ok(!dash.includes('Seller Dashboard ·'), 'brand subtitle text dropped');
 ok(dash.includes('className={`side-brand-dot'), 'status dot only');
 ok(css.includes('.side-brand-dot {'), 'dot styled');
 ok(css.includes('.side-brand-meta { flex-direction: row; align-items: center; gap: 7px; }'), 'brand meta single row');
-const brandTail = css.slice(css.indexOf('Brand line fix 2026-12-14'));
+const brandStart = css.indexOf('Brand line fix 2026-12-14');
+const brandNext = css.indexOf('/* ----', brandStart + 10);
+const brandTail = css.slice(brandStart, brandNext > -1 ? brandNext : undefined);
 ok(brandTail.includes('overflow: visible; text-overflow: clip;'), 'brand name no ellipsis');
 ok(!brandTail.includes('text-overflow: ellipsis'), 'no ellipsis in brand fix');
 console.log(`final-visual: ${n} checks PASS`);

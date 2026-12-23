@@ -141,6 +141,7 @@ async function dbFetch(
         ...(init.prefer ? { Prefer: init.prefer } : {}),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(8000),
     });
     const text = await res.text();
     let data: unknown = null;
@@ -180,7 +181,16 @@ interface ChargeLike {
 
 function paymentIntentId(obj: ChargeLike): string {
   if (typeof obj.payment_intent === 'string') return obj.payment_intent;
-  return obj.payment_intent?.id ?? '';
+  const id = obj.payment_intent?.id;
+  return typeof id === 'string' ? id : '';
+}
+
+// Metadata values are strings from Stripe, but a corrupt-shaped
+// signed payload must read as 'no target', never throw a 500 that
+// Stripe retries for days.
+function metaStr(metadata: Record<string, unknown>, key: string): string {
+  const value = metadata?.[key];
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 // Mark refund/dispute on the matching row (stored Stripe reference
@@ -217,78 +227,98 @@ async function markRefundOrDispute(
   const attempt = async (
     table: string,
     filter: string,
-    from: string,
+    from: string | string[],
     to: string,
     patch: Record<string, unknown>,
     targetType: string,
-  ): Promise<Record<string, unknown> | null> => {
+  ): Promise<Record<string, unknown> | null | 'db_error'> => {
     if (!filter) return null;
+    const fromFilter = Array.isArray(from) ? `status=in.(${from.join(',')})` : `status=eq.${from}`;
     const { ok, data } = await dbFetch(
       db,
-      `${table}?${filter}&status=eq.${from}&select=*`,
+      `${table}?${filter}&${fromFilter}&select=*`,
       { method: 'PATCH', body: { status: to, ...patch }, prefer: 'return=representation' },
     );
+    if (!ok) return 'db_error';
     const rows = data as Array<Record<string, unknown>> | null;
-    if (ok && Array.isArray(rows) && rows[0]?.id) {
+    if (Array.isArray(rows) && rows[0]?.id) {
       await audit(targetType, String(rows[0].id));
       return rows[0];
     }
+    // Already marked by an earlier delivery whose protective side
+    // effect (suspend / freeze) failed: a Stripe retry must still
+    // find the row so the side effect re-runs instead of acking
+    // 'unmatched'. Protective kinds only — a restored row is never
+    // re-matched this way.
+    if (kind === 'refunded' || kind === 'disputed') {
+      const again = await dbFetch(db, `${table}?${filter}&status=eq.${to}&select=*&limit=1`);
+      if (!again.ok) return 'db_error';
+      const againRows = again.data as Array<Record<string, unknown>> | null;
+      if (Array.isArray(againRows) && againRows[0]?.id) return againRows[0];
+    }
     return null;
   };
-  const suspendSellerByEmail = async (email: unknown, suspend: boolean) => {
-    if (typeof email !== 'string' || !email.trim()) return;
-    await dbFetch(
+  const suspendSellerByEmail = async (email: unknown, suspend: boolean): Promise<boolean> => {
+    if (typeof email !== 'string' || !email.trim()) return true;
+    const res = await dbFetch(
       db,
       `sellers?email=ilike.${encodeURIComponent(email.trim().replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_'))}`,
       { method: 'PATCH', body: { status: suspend ? 'suspended' : 'active' }, prefer: 'return=minimal' },
     );
+    return res.ok;
   };
-  const freezeWallet = async (sellerId: unknown, freeze: boolean) => {
-    if (typeof sellerId !== 'string' || !sellerId) return;
-    // frozen_at arrives with DELTA #22; before it runs this PATCH
-    // fails and is ignored (marking + audit still applied).
-    await dbFetch(db, `wallets?seller_id=eq.${encodeURIComponent(sellerId)}`, {
+  const freezeWallet = async (sellerId: unknown, freeze: boolean): Promise<boolean> => {
+    if (typeof sellerId !== 'string' || !sellerId) return true;
+    const res = await dbFetch(db, `wallets?seller_id=eq.${encodeURIComponent(sellerId)}`, {
       method: 'PATCH',
       body: { frozen_at: freeze ? now : null },
       prefer: 'return=minimal',
     });
+    // frozen_at arrives with DELTA #22: before it runs, PostgREST
+    // answers PGRST204 (column missing) — that pre-delta state is
+    // not a transient failure to retry; marking + audit stand.
+    if (!res.ok && (res.data as { code?: string } | null)?.code === 'PGRST204') return true;
+    return res.ok;
   };
-  const requestId = (metadata.payment_request_id ?? '').trim();
-  const linkId = (metadata.payment_link_id ?? '').trim();
-  const topupId = (metadata.topup_request_id ?? '').trim();
+  const requestId = metaStr(metadata, 'payment_request_id');
+  const linkId = metaStr(metadata, 'payment_link_id');
+  const topupId = metaStr(metadata, 'topup_request_id');
   const enc = encodeURIComponent;
   const requestRow = await attempt(
     'payment_requests',
     reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(requestId) ? `id=eq.${enc(requestId)}` : '',
-    kind === 'restored' ? 'disputed' : 'verified',
+    kind === 'restored' ? 'disputed' : ['verified', 'disputed'],
     kind === 'restored' ? 'verified' : kind,
     kind === 'refunded' ? { refunded_at: now } : kind === 'disputed' ? { disputed_at: now } : {},
     'payment_request',
   );
+  if (requestRow === 'db_error') return `${kind}_mark_failed`;
   if (requestRow) {
-    await suspendSellerByEmail(requestRow.email, kind !== 'restored');
-    return `payment_request_${kind}`;
+    const applied = await suspendSellerByEmail(requestRow.email, kind !== 'restored');
+    return applied ? `payment_request_${kind}` : `${kind}_side_effect_failed`;
   }
   const linkRow = await attempt(
     'payment_links',
     reference ? `reference=eq.${enc(reference)}` : UUID_RE.test(linkId) ? `id=eq.${enc(linkId)}` : '',
-    kind === 'restored' ? 'disputed' : 'paid',
+    kind === 'restored' ? 'disputed' : ['paid', 'disputed'],
     kind === 'restored' ? 'paid' : kind,
     {},
     'payment_link',
   );
+  if (linkRow === 'db_error') return `${kind}_mark_failed`;
   if (linkRow) return `payment_link_${kind}`;
   const topupRow = await attempt(
     'topup_requests',
     reference ? `stripe_reference=eq.${enc(reference)}` : UUID_RE.test(topupId) ? `id=eq.${enc(topupId)}` : '',
-    kind === 'restored' ? 'disputed' : 'paid',
+    kind === 'restored' ? 'disputed' : ['paid', 'disputed'],
     kind === 'restored' ? 'paid' : kind,
     {},
     'topup_request',
   );
+  if (topupRow === 'db_error') return `${kind}_mark_failed`;
   if (topupRow) {
-    await freezeWallet(topupRow.seller_id, kind !== 'restored');
-    return `topup_request_${kind}`;
+    const applied = await freezeWallet(topupRow.seller_id, kind !== 'restored');
+    return applied ? `topup_request_${kind}` : `${kind}_side_effect_failed`;
   }
   return `${kind}_unmatched`;
 }
@@ -342,9 +372,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const eventType = event.type ?? 'unknown';
-  const session: CheckoutSession & ChargeLike = event.data?.object ?? {};
-  const metadata = session.metadata ?? {};
+  const eventType = typeof event.type === 'string' ? event.type : 'unknown';
+  const rawObject = event.data?.object;
+  const session: CheckoutSession & ChargeLike =
+    rawObject && typeof rawObject === 'object' ? rawObject : {};
+  const metadata: Record<string, string> =
+    session.metadata && typeof session.metadata === 'object' && !Array.isArray(session.metadata)
+      ? session.metadata
+      : {};
 
   let handled = 'ignored';
 
@@ -367,13 +402,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     } else if (typeof (session as { livemode?: boolean }).livemode === 'boolean'
       && (session as { livemode?: boolean }).livemode !== expected) {
       handled = 'ignored_livemode_mismatch';
-    } else if ((session.currency ?? '').toLowerCase() !== 'usd') {
+    } else if ((typeof session.currency === 'string' ? session.currency : '').toLowerCase() !== 'usd') {
       console.warn('[stripe-webhook] non-USD session — nothing marked paid');
       handled = 'ignored_currency_mismatch';
     } else if (typeof session.amount_total !== 'number') {
       handled = 'ignored_amount_mismatch';
     } else {
-      const expectedCents = Number.parseInt(metadata.amount_cents ?? '', 10);
+      const expectedCents = Number.parseInt(metaStr(metadata, 'amount_cents'), 10);
       const amountMismatch =
         Number.isFinite(expectedCents) &&
         typeof session.amount_total === 'number' &&
@@ -382,8 +417,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
         console.warn('[stripe-webhook] amount mismatch — nothing marked paid');
         handled = 'ignored_amount_mismatch';
       } else {
-        const reference = session.payment_intent || session.id || null;
-        const topupRequestId = (metadata.topup_request_id ?? '').trim();
+        const reference = (typeof session.payment_intent === 'string' && session.payment_intent)
+          || (typeof session.id === 'string' && session.id) || null;
+        const topupRequestId = metaStr(metadata, 'topup_request_id');
         if (metadata.purpose === 'wallet_topup' && UUID_RE.test(topupRequestId)) {
           // Amount comes from the request row, never from metadata:
           // it must be a fixed denomination and equal what was paid.
@@ -393,7 +429,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
           );
           const reqRows = reqRes.data as Array<{ seller_id?: string; amount_cents?: number; status?: string }> | null;
           const row = reqRes.ok && Array.isArray(reqRows) ? reqRows[0] : undefined;
-          if (!row?.seller_id || ![1000, 2500, 5000, 10000].includes(Number(row.amount_cents))) {
+          if (!reqRes.ok) {
+            // A DB read failure is not an invalid request: acking
+            // would lose a paid top-up with no Stripe retry.
+            handled = 'topup_lookup_failed';
+          } else if (!row?.seller_id || ![1000, 2500, 5000, 10000].includes(Number(row.amount_cents))) {
             handled = 'topup_request_invalid';
           } else if (typeof session.amount_total === 'number' && session.amount_total !== Number(row.amount_cents)) {
             console.warn('[stripe-webhook] top-up amount mismatch — wallet not credited');
@@ -416,35 +456,68 @@ Deno.serve(async (req: Request): Promise<Response> => {
               console.warn('[stripe-webhook] wallet credit failed with status', credit.status);
               handled = 'topup_credit_failed';
             } else {
-              await dbFetch(db, `topup_requests?id=eq.${encodeURIComponent(topupRequestId)}&status=eq.pending`, {
+              const markRes = await dbFetch(db, `topup_requests?id=eq.${encodeURIComponent(topupRequestId)}&status=eq.pending`, {
                 method: 'PATCH',
                 body: { status: 'paid', paid_at: new Date().toISOString(), stripe_reference: reference },
                 prefer: 'return=minimal',
               });
-              handled = 'wallet_topup_credited';
+              // Credited but still 'pending' would let a later
+              // checkout mint a second session for this request;
+              // 503 retries (credit is idempotent per session).
+              handled = markRes.ok ? 'wallet_topup_credited' : 'topup_mark_failed';
             }
           }
         } else {
-        const linkToken = (metadata.payment_link_token ?? '').trim();
-        const linkId = (metadata.payment_link_id ?? '').trim();
-        const requestId = (metadata.payment_request_id ?? session.client_reference_id ?? '').trim();
+        const linkToken = metaStr(metadata, 'payment_link_token');
+        const linkId = metaStr(metadata, 'payment_link_id');
+        const requestId = metaStr(metadata, 'payment_request_id')
+          || (typeof session.client_reference_id === 'string' ? session.client_reference_id.trim() : '');
 
         if (linkToken || (linkId && UUID_RE.test(linkId))) {
           const filter = linkToken
             ? `token=eq.${encodeURIComponent(linkToken)}`
             : `id=eq.${encodeURIComponent(linkId)}`;
           // Amount is verified against the DB row, never metadata alone.
-          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,seller_id,client_id,label,amount_pkr,status,expires_at,currency,provider&limit=1`);
-          const rowRows = rowRes.data as Array<{ id?: string; seller_id?: string; client_id?: string; label?: string; amount_pkr?: number; status?: string; expires_at?: string | null; currency?: string; provider?: string | null }> | null;
+          const rowRes = await dbFetch(db, `payment_links?${filter}&select=id,seller_id,client_id,label,amount_pkr,status,expires_at,currency,provider,reference&limit=1`);
+          const rowRows = rowRes.data as Array<{ id?: string; seller_id?: string; client_id?: string; label?: string; amount_pkr?: number; status?: string; expires_at?: string | null; currency?: string; provider?: string | null; reference?: string | null }> | null;
           const row = rowRes.ok && Array.isArray(rowRows) ? rowRows[0] : undefined;
           const linkExpired = Boolean(row?.expires_at && new Date(row.expires_at).getTime() <= Date.now());
-          if (!row?.id || row.status !== 'active' || linkExpired || row.provider === 'safepay' || row.currency === 'PKR') {
+          if (!rowRes.ok) {
+            handled = 'payment_link_lookup_failed';
+          } else if (row?.id && row.status === 'paid' && reference && row.reference === reference
+            && row.provider !== 'safepay' && row.currency !== 'PKR'
+            && session.amount_total === Math.round(Number(row.amount_pkr)) * 100) {
+            // Replay of the same paid session (e.g. the invoice write
+            // failed last time and Stripe retried): finish the invoice
+            // instead of acking 'not active' with it permanently missing.
+            // The unique link_id index makes a duplicate insert a 23505,
+            // which means the invoice already exists — also done.
+            if (!row.seller_id) {
+              handled = 'payment_link_paid';
+            } else {
+              const invoiceRetry = await dbFetch(db, 'invoices', {
+                method: 'POST',
+                body: {
+                  seller_id: row.seller_id,
+                  client_id: row.client_id ?? null,
+                  amount_pkr: Math.round(Number(row.amount_pkr)),
+                  method: 'card',
+                  status: 'paid',
+                  link_id: row.id,
+                  label: `${typeof row.label === 'string' && row.label ? row.label.slice(0, 200) : 'Payment'} (payment link)`,
+                },
+                prefer: 'return=minimal',
+              });
+              const duplicate = (invoiceRetry.data as { code?: string } | null)?.code === '23505';
+              handled = invoiceRetry.ok || duplicate ? 'payment_link_paid' : 'payment_link_invoice_failed';
+            }
+          } else if (!row?.id || row.status !== 'active' || linkExpired || row.provider === 'safepay' || row.currency === 'PKR') {
             handled = 'payment_link_not_active';
           } else if (session.amount_total !== Math.round(Number(row.amount_pkr)) * 100) {
             console.warn('[stripe-webhook] payment link amount mismatch — nothing marked paid');
             handled = 'ignored_amount_mismatch';
           } else {
-            const { ok, data } = await dbFetch(db, `payment_links?id=eq.${encodeURIComponent(row.id)}&status=eq.active`, {
+            const { ok, status: markStatus, data } = await dbFetch(db, `payment_links?id=eq.${encodeURIComponent(row.id)}&status=eq.active`, {
               method: 'PATCH',
               body: { status: 'paid', method: 'card', reference, paid_at: new Date().toISOString() },
               prefer: 'return=representation',
@@ -454,7 +527,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
               // Verified-invoice evidence (DELTA #21): one Paid
               // invoice per link; duplicates on replay are ignored.
               if (row.seller_id) {
-                await dbFetch(db, 'invoices', {
+                const invoiceWrite = await dbFetch(db, 'invoices', {
                   method: 'POST',
                   body: {
                     seller_id: row.seller_id,
@@ -463,11 +536,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
                     method: 'card',
                     status: 'paid',
                     link_id: row.id,
-                    label: `${row.label ?? 'Payment'} (payment link)`,
+                    label: `${typeof row.label === 'string' && row.label ? row.label.slice(0, 200) : 'Payment'} (payment link)`,
                   },
                   prefer: 'return=minimal',
                 });
+                if (!invoiceWrite.ok
+                  && (invoiceWrite.data as { code?: string } | null)?.code !== '23505') {
+                  // 503 retry: the replay path above finishes the invoice.
+                  console.warn('[stripe-webhook] invoice write failed with status', invoiceWrite.status);
+                  handled = 'payment_link_invoice_failed';
+                }
               }
+            } else if (!ok) {
+              // DB failure marking a paid link is not 'not active':
+              // acking would lose the payment with no Stripe retry.
+              console.warn('[stripe-webhook] payment link mark failed with status', markStatus);
+              handled = 'payment_link_mark_failed';
             } else {
               handled = 'payment_link_not_active';
             }
@@ -486,7 +570,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  if (handled === 'topup_credit_failed' || handled === 'activation_failed') {
+  if (handled.endsWith('_failed')) {
     return json({ error: 'Payment processing failed; please retry.', code: 'processing_failed', handled }, 503);
   }
 

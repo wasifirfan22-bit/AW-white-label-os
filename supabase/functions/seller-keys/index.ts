@@ -182,6 +182,7 @@ function clientIp(headers) {
   return ip;
 }
 
+let lastRatePruneAt = 0;
 function checkRateLimit(store, ip, now) {
   const cutoff = now - RATE_LIMIT_WINDOW_MS;
   let stamps = store.get(ip);
@@ -192,10 +193,18 @@ function checkRateLimit(store, ip, now) {
   }
   if (!stamps || stamps.length === 0) {
     if (store.size >= MAX_TRACKED_IPS) {
-      for (const [key, list] of store) {
-        const fresh = list.filter((t) => t > cutoff);
-        if (fresh.length === 0) store.delete(key);
-        else store.set(key, fresh);
+      if (now - lastRatePruneAt >= 1000) {
+        lastRatePruneAt = now;
+        for (const [key, list] of store) {
+          const fresh = list.filter((t) => t > cutoff);
+          if (fresh.length === 0) store.delete(key);
+          else store.set(key, fresh);
+        }
+      }
+      // Still full of active buckets: fail closed for new IPs instead
+      // of growing the store past its cap under a distinct-IP flood.
+      if (store.size >= MAX_TRACKED_IPS) {
+        return { allowed: false, retryAfterSeconds: 60 };
       }
     }
     stamps = [];
@@ -252,6 +261,7 @@ async function dbFetch(
       method: init.method ?? 'GET',
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(8000),
     });
     const text = await res.text();
     let data: unknown = null;
@@ -326,6 +336,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const userRes = await fetch(`${db.url}/auth/v1/user`, {
       headers: { apikey: db.anonKey || db.serviceKey, Authorization: authorization },
+      signal: AbortSignal.timeout(8000),
     });
     if (!userRes.ok) return json({ error: 'Invalid or expired session.', code: 'unauthorized' }, 401);
     const user = (await userRes.json()) as { id?: string; role?: string };
@@ -337,25 +348,33 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Could not verify the session. Please try again.', code: 'auth_check_failed' }, 502);
   }
 
-  // The caller's own active seller row (mirrors public.my_seller_id()).
-  // Identity comes from the JWT only — body seller_id/user_id are ignored.
+  // The caller's own seller row (any status). Identity comes from the
+  // JWT only — body seller_id/user_id are ignored. Status/delete stay
+  // available to an expired/suspended seller (they must always be
+  // able to remove their own saved key); only 'set' requires a live
+  // account, enforced below.
   const sellerRes = await dbFetch(
     db,
-    `sellers?select=id,expires_at&user_id=eq.${encodeURIComponent(userId)}&status=eq.active&limit=1`,
+    `sellers?select=id,status,expires_at&user_id=eq.${encodeURIComponent(userId)}&limit=1`,
   );
   if (!sellerRes.ok) {
     console.warn('[seller-keys] seller lookup failed with status', sellerRes.status);
     return json({ error: 'Could not load your seller account. Please try again.', code: 'db_error' }, 502);
   }
   const seller = Array.isArray(sellerRes.data)
-    ? (sellerRes.data[0] as { id?: string; expires_at?: string | null } | undefined)
+    ? (sellerRes.data[0] as { id?: string; status?: string; expires_at?: string | null } | undefined)
     : undefined;
   if (!seller?.id) {
     return json({ error: 'No active seller account for this session.', code: 'no_seller' }, 403);
   }
-  // Expiry is enforced server-side too (mirrors public.seller_is_live):
-  // an expired seller gets an honest 403, not working features.
-  if (seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now()) {
+  // Expiry/status are enforced server-side too (mirrors
+  // public.seller_is_live) — for 'set'. An expired seller saving a
+  // new key gets an honest 403; checking/removing their own saved
+  // key above stays possible.
+  if (action === 'set' && seller.status !== 'active') {
+    return json({ error: 'No active seller account for this session.', code: 'no_seller' }, 403);
+  }
+  if (action === 'set' && seller.expires_at && new Date(seller.expires_at).getTime() <= Date.now()) {
     return json({ error: 'Your seller account has expired. Please renew to continue.', code: 'seller_expired' }, 403);
   }
   const sellerId = seller.id;
