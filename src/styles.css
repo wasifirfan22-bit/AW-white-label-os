@@ -2442,9 +2442,33 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
 /* Reference-simple pass (2026-12-24): light sidebar, slim studio
    header, one-row tabs, empty first screen, chatbot builder with the
    real site full-width. Overrides only — no function removed. */
-.side-nav, .ai-home-side { background: #f7f7f8; }
-.side-item { font-size: 13.5px; padding: 7px 10px; border-radius: 8px; }
-.side-section { font-size: 10.5px; margin: 14px 4px 4px; }
+.side-nav, .ai-home-side { background: #f7f7f8; color: var(--ink); }
+.side-nav { scrollbar-color: rgba(0,0,0,.25) transparent; }
+.side-brand .logo { border-color: var(--line); }
+.side-brand-meta strong { color: var(--ink); }
+.side-brand-meta span { color: var(--muted); }
+.side-item { font-size: 13.5px; padding: 7px 10px; border-radius: 8px; color: #3f3f46; }
+.side-item:hover { background: #ececef; color: var(--ink); }
+.side-nav .side-item.active, .side-nav .side-item.active:hover {
+  background: #111 !important; color: #fff !important; box-shadow: none;
+}
+.side-section { font-size: 10.5px; margin: 14px 4px 4px; color: var(--muted); }
+.side-bottom { border-top-color: var(--line); }
+.side-logout { color: #3f3f46; }
+.side-count { background: #111; color: #fff; }
+.side-scroll::-webkit-scrollbar-thumb { background: rgba(0,0,0,.22); }
+.ai-home-brand { color: var(--ink); }
+.ai-home-today { color: var(--muted); }
+.ai-history-item { color: #3f3f46; }
+.ai-history-item:hover { background: #ececef; color: var(--ink); }
+.ai-history-item.active { background: #111; color: #fff; }
+.ai-home-side .muted { color: var(--muted); }
+.ai-logout { color: #3f3f46; }
+.ai-logout:hover { background: #ececef; color: var(--ink); border-color: var(--line); }
+.ai-seller-pill { background: #fff; border-color: var(--line); }
+.ai-seller-meta strong { color: var(--ink); }
+.ai-seller-meta span { color: var(--muted); }
+.ai-new-chat { border: 1px solid var(--line); }
 .side-account-menu { position: relative; }
 .side-account-menu > summary { list-style: none; cursor: pointer; }
 .side-account-menu > summary::-webkit-details-marker { display: none; }
