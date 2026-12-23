@@ -21,7 +21,10 @@ import { clearCachedSellerId, createCallRow, createPaymentLink as createPaymentL
 import ChatWidget from './components/ChatWidget';
 import { listClientChats, mergeChatMessages, newChatSessionId, persistChatSession, shouldPersistChat } from './lib/chatPersist';
 import { fireWebhookEvent } from './lib/webhooks';
-import { clearLastRoute, loadLastRoute, saveLastRoute } from './lib/navState';
+import { linkUsdAmount } from './lib/paymentGuard';
+import { clearLastRoute, loadLastRoute, makeOverlayHistoryState, parseOverlayHistoryState, saveLastRoute } from './lib/navState';
+import { authEmailCooldownLeft, friendlyAuthMessage } from './lib/authGuard';
+import { shouldIgnoreResurrectedSession, signOutServerFailureNotice } from './lib/signOutGuard';
 import { confirmPaymentLink as confirmPaymentLinkDb } from './lib/realData';
 import { dataMode, isRealMode, type ClientRow, type SellerRow } from './lib/supabase';
 import {
@@ -31,6 +34,7 @@ import {
   onAuthChange,
   parseAuthCallbackHash,
   requestPasswordReset,
+  resendConfirmation,
   resolveClient,
   resolveSeller,
   signIn,
@@ -49,6 +53,7 @@ import {
   loadClientPortal,
   loadPlatformSettings,
   loadPublicAgent,
+  loadPublicAgentResult,
   loadSellerClientPortal,
   sendClientSupport,
   setAgentActive,
@@ -58,7 +63,7 @@ import { PLATFORM_NAME } from './lib/config';
 import SellerBrandMark, { useSellerBrand } from './components/SellerBrandMark';
 import { brandFromLocalBrand, type SellerBrandLookup } from './lib/sellerBrand';
 import { buildBookingFromCollected, parseAppointmentDateTime } from './lib/bookings';
-import { industryTemplate, suggestGoal } from './lib/industries';
+import { industryTemplate, prospectDemoKnowledge, suggestGoal } from './lib/industries';
 import type { Agent, AgentStatus, AppState, Booking, Brand, BusinessType, CallDoneResult, ChatMessage, CheckoutMethod, Client, KnowledgeSource, Lead, PaymentLink, PaymentRecord, PaymentRequest, PhoneSetup, PlatformSettings, PromoCode, Prospect, SupportMessage, Webhook } from './lib/types';
 
 type Screen =
@@ -71,7 +76,7 @@ type Screen =
   | { kind: 'dashboard' }
   | { kind: 'demo' }
   | { kind: 'widget'; clientId: string; agentId?: string }
-  | { kind: 'call'; clientId: string; agentId?: string }
+  | { kind: 'call'; clientId: string; agentId?: string; dialledNumber?: string }
   | { kind: 'portal'; clientId: string }
   | { kind: 'join'; sellerId: string }
   | { kind: 'sellerLanding'; sellerId: string }
@@ -189,17 +194,50 @@ function recoveryLinkErrorMessage(description: string): string {
 }
 
 function friendlyAuthError(message: string): string {
-  const m = message.toLowerCase();
-  if (m.includes('invalid login credentials')) return 'Incorrect email or password.';
-  if (m.includes('email not confirmed')) return 'Please confirm your email first — check your inbox for the confirmation link, then sign in.';
-  if (m.includes('already registered') || m.includes('already exists')) return 'An account with this email already exists. Please sign in instead.';
-  if (m.includes('password should be')) return 'Password is too short. Please use at least 6 characters.';
-  if (m.includes('different from the old') || m.includes('same as the old')) return 'Your new password must be different from your old password.';
-  if (m.includes('session missing') || m.includes('session_missing') || m.includes('not authenticated') || m.includes('jwt expired') || m.includes('token has expired')) {
-    return 'This password reset link has expired or is no longer valid. Go back to sign in and tap “Forgot password?” to get a new link.';
-  }
-  if (m.includes('rate limit') || m.includes('too many')) return 'Too many attempts just now. Please wait a few minutes and try again.';
-  return message;
+  // Pure mapping lives in lib/authGuard (unit-tested): weak/common
+  // password, security-purpose rate limit, invalid email format,
+  // refresh-token expiry and network failure all get a plain next
+  // step instead of the raw service text.
+  return friendlyAuthMessage(message);
+}
+
+/** Password input with a Show/Hide toggle and a Caps Lock warning —
+ * the two silent causes of "correct password rejected" on sign-in.
+ * autoComplete differs per form: 'current-password' to sign in,
+ * 'new-password' when creating/resetting, so password managers
+ * offer to save/generate on the right screens. */
+function PasswordField(p: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  autoComplete: 'current-password' | 'new-password';
+  minLength?: number;
+}) {
+  const [visible, setVisible] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
+  return (
+    <label>
+      {p.label}
+      <input
+        value={p.value}
+        onChange={(e) => p.onChange(e.target.value)}
+        onKeyUp={(e) => setCapsLock(e.getModifierState?.('CapsLock') ?? false)}
+        onKeyDown={(e) => setCapsLock(e.getModifierState?.('CapsLock') ?? false)}
+        onBlur={() => setCapsLock(false)}
+        type={visible ? 'text' : 'password'}
+        required
+        minLength={p.minLength}
+        autoComplete={p.autoComplete}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+      />
+      <button className="btn ghost small" type="button" onClick={() => setVisible((v) => !v)}>
+        {visible ? 'Hide password' : 'Show password'}
+      </button>
+      {capsLock && <span className="err">Caps Lock is on — passwords are case-sensitive.</span>}
+    </label>
+  );
 }
 
 interface AuthFormProps {
@@ -214,6 +252,9 @@ interface AuthFormProps {
   onEmail: (v: string) => void;
   onPassword: (v: string) => void;
   onSubmit: () => void;
+  /** 'new-password' on the create-account form so password managers
+   *  offer to generate/save; sign-in keeps 'current-password'. */
+  passwordAutoComplete?: 'current-password' | 'new-password';
   children?: ReactNode;
   /** Wave 6: when the sign-in surface belongs to a seller (client
    *  portal link), show that seller's brand instead of the platform's.
@@ -233,8 +274,8 @@ function AuthForm(p: AuthFormProps) {
         <SellerBrandMark brand={brand} />
         <p className="muted" style={{ textAlign: 'center', margin: 0 }}>{p.title}</p>
         <p className="muted">{p.subtitle}</p>
-        <label>Email<input value={p.email} onChange={(e) => p.onEmail(e.target.value)} type="email" required autoComplete="email" /></label>
-        <label>Password<input value={p.password} onChange={(e) => p.onPassword(e.target.value)} type="password" required autoComplete="current-password" /></label>
+        <label>Email<input value={p.email} onChange={(e) => p.onEmail(e.target.value)} type="email" inputMode="email" required autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} /></label>
+        <PasswordField label="Password" value={p.password} onChange={p.onPassword} autoComplete={p.passwordAutoComplete ?? 'current-password'} minLength={p.passwordAutoComplete === 'new-password' ? 6 : undefined} />
         {p.error && <p className="err">{p.error}</p>}
         {p.notice && <p className="ok">{p.notice}</p>}
         <button className="btn primary" type="submit" disabled={p.busy} style={{ background: brand.accent, borderColor: brand.accent }}>{p.busy ? 'Please wait…' : p.submitLabel}</button>
@@ -268,7 +309,8 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
   onDemoLead: (clientId: string, agentId: string, name: string, phone: string, note: string, collectedData: Record<string, string>) => Promise<boolean>;
 }) {
   const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadPublicAgent>>>(null);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>(isRealMode ? 'loading' : 'ready');
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing' | 'error'>(isRealMode ? 'loading' : 'ready');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Chat counter (DELTA #13): count this session once, on the visitor's
   // first message. ChatWidget reports every message list through
@@ -320,24 +362,37 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
     if (!isRealMode) return;
     let cancelled = false;
     setLoadState('loading');
-    loadPublicAgent(agentId)
-      .then((b) => {
+    loadPublicAgentResult(agentId)
+      .then(({ bundle: b, error }) => {
         if (cancelled) return;
         setBundle(b);
-        setLoadState(b ? 'ready' : 'missing');
+        setLoadState(b ? 'ready' : error ? 'error' : 'missing');
       })
       .catch(() => {
-        if (!cancelled) setLoadState('missing');
+        if (!cancelled) setLoadState('error');
       });
     return () => {
       cancelled = true;
     };
-  }, [agentId]);
+  }, [agentId, loadAttempt]);
 
   if (isRealMode && loadState === 'loading') {
     return (
       <div className="card wide">
         <p className="muted">Loading chat…</p>
+      </div>
+    );
+  }
+
+  if (isRealMode && loadState === 'error') {
+    return (
+      <div className="card wide" role="alert">
+        <h2>Chat could not load</h2>
+        <p className="muted">
+          Something went wrong while loading this chat — your link may still be valid. Please try
+          again, or contact the business directly.
+        </p>
+        <button className="btn" onClick={() => setLoadAttempt((n) => n + 1)}>Try again</button>
       </div>
     );
   }
@@ -363,8 +418,9 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
       <div className="card wide">
         <h2>Chat paused</h2>
         <p className="muted">
-          {client.businessName.replace(/ \(Demo\)$/, '')}&apos;s chat assistant is paused right now.
-          Please contact the business directly.
+          {bundle?.offlineMessage
+            ? bundle.offlineMessage
+            : `${client.businessName.replace(/ \(Demo\)$/, '')}'s chat assistant is paused right now. Please contact the business directly.`}
         </p>
       </div>
     );
@@ -426,6 +482,13 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
         return false;
       }
       void fireWebhookEvent('booking_created', { bookingId: res.bookingId, leadId, clientId: bundle.client.id, agentId: bundle.agent.id, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status });
+    } else if (collectedData.appointment || collectedData.reservation) {
+      // Appointment was given but rejected (e.g. in the past): honest
+      // failure so the visitor is asked for a future time, matching
+      // maybeBookFromCollected — never a silent "all done" with no
+      // booking on the server. The lead itself is saved; a retry
+      // reuses its id.
+      return false;
     }
     return true;
   }
@@ -435,22 +498,37 @@ function EmbedPage({ agentId, demoAgent, demoClient, demoSources, accent, demoBr
   const sellerBrand = isRealMode ? bundle?.sellerBrand : brandFromLocalBrand(demoBrand);
   const brandAccent = sellerBrand?.isSellerBrand ? sellerBrand.accent : accent;
 
+  // Inside the client-site iframe panel the chat fills the panel —
+  // no page heading behind a floating box. Opened as a direct link,
+  // the same route keeps its heading card.
+  let inIframe = false;
+  try {
+    inIframe = window.self !== window.top;
+  } catch {
+    inIframe = true;
+  }
+  const chat = (
+    <ChatWidget
+      agent={agent}
+      businessName={client.businessName}
+      sources={sources}
+      messages={messages}
+      onMessages={handleMessages}
+      onLead={handleLead}
+      accent={brandAccent}
+      preview
+      defaultOpen
+      fill={inIframe}
+      demoMode={!isRealMode}
+    />
+  );
+  if (inIframe) return <div className="embed-fill">{chat}</div>;
   return (
     <div className="card wide">
       {sellerBrand?.isSellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
       <h2>{client.businessName.replace(/ \(Demo\)$/, '')}</h2>
       <p className="muted">Chat with {agent.name} — ask a question or book an appointment.</p>
-      <ChatWidget
-        agent={agent}
-        businessName={client.businessName}
-        sources={sources}
-        messages={messages}
-        onMessages={handleMessages}
-        onLead={handleLead}
-        accent={brandAccent}
-        preview
-        demoMode={!isRealMode}
-      />
+      {chat}
     </div>
   );
 }
@@ -469,6 +547,10 @@ export default function App() {
   // history itself is kept in state, so reopening the widget and
   // continuing the same conversation is the same session, not a new one.
   const countedChatAgentsRef = useRef<Set<string>>(new Set());
+  // Last Dialer number per client, this session only (never persisted,
+  // never in the URL): reopening the Dialer after Back keeps the edited
+  // number. Held here because the dashboard unmounts during a test call.
+  const lastDialledRef = useRef<Record<string, string>>({});
   // Chat transcript persistence (DELTA #16): one session id per client
   // for the seller widget-demo chat, generated on the first visitor
   // message and reused for every save (one chats row per session,
@@ -497,6 +579,30 @@ export default function App() {
       : '',
   );
   const [authNotice, setAuthNotice] = useState('');
+  // Last auth email sent (reset link / confirmation resend): both
+  // buttons cool down together so an impatient re-tap cannot burn
+  // the service rate limit and replace "email sent" with an error.
+  const [authEmailSentAt, setAuthEmailSentAt] = useState<number | null>(null);
+  const [authNow, setAuthNow] = useState(() => Date.now());
+  const authEmailCooldown = authEmailCooldownLeft(authEmailSentAt, authNow);
+  useEffect(() => {
+    if (authEmailCooldown <= 0) return;
+    const t = window.setInterval(() => setAuthNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [authEmailCooldown > 0]);
+  // In-flight latch for auth submits (the disabled button alone does
+  // not stop a fast Enter/double-tap before re-render).
+  const authBusyRef = useRef(false);
+  // True while WE sign out (button / recovery exit), so the resulting
+  // SIGNED_OUT event is not reported as an unexpected session expiry.
+  const manualSignOutRef = useRef(false);
+  // The account the user explicitly signed out of on THIS browser.
+  // If the server sign-out failed, an in-flight token refresh or a
+  // tab-refocus event could replay that session and silently sign
+  // them back in; the auth listener ignores such events until an
+  // explicit sign-in (or a password-recovery link) clears this.
+  const signedOutUserRef = useRef<string | null>(null);
+  const sessionUserRef = useRef<string | null>(null);
   // Password recovery: true from the moment a reset link lands (hash
   // callback or PASSWORD_RECOVERY event) until the new password is
   // saved or the user cancels. While true, the set-new-password
@@ -505,18 +611,24 @@ export default function App() {
   const [recoveryMode, setRecoveryMode] = useState(initialAuthCallback?.kind === 'recovery');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showRecoveryPassword, setShowRecoveryPassword] = useState(false);
+  const [recoveryCapsLock, setRecoveryCapsLock] = useState(false);
   const [adminGate, setAdminGate] = useState<'unknown' | 'admin' | 'denied'>('unknown');
   const [sellerGate, setSellerGate] = useState<'unknown' | 'active' | 'suspended' | 'expired' | 'pending'>('unknown');
   const [sellerRow, setSellerRow] = useState<SellerRow | null>(null);
   const [clientGate, setClientGate] = useState<'unknown' | 'client' | 'none'>('unknown');
   const [clientRow, setClientRow] = useState<ClientRow | null>(null);
-  const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
+  const [portalGate, setPortalGate] = useState<'unknown' | 'ready' | 'none' | 'error'>('unknown');
+  // Bumped by the portal load-error / partial-failure Try again buttons;
+  // in the load effects' deps so retry really refetches.
+  const [portalRetry, setPortalRetry] = useState(0);
+  const [previewRetry, setPreviewRetry] = useState(0);
   const [portalBundle, setPortalBundle] = useState<PortalBundle | null>(null);
   // Seller preview of a client's portal (Batch 4): a seller opening
   // #/portal/<clientId> from their dashboard sees the client's portal
   // read-only, instead of the old "Ask your provider" dead end.
   const [previewBundle, setPreviewBundle] = useState<PortalBundle | null>(null);
-  const [previewGate, setPreviewGate] = useState<'unknown' | 'ready' | 'none'>('unknown');
+  const [previewGate, setPreviewGate] = useState<'unknown' | 'ready' | 'none' | 'error'>('unknown');
   const [toggleError, setToggleError] = useState('');
   // Payment links for the open portal (client or seller preview), loaded
   // via data.ts listClientPaymentLinks — RLS scopes the read to the
@@ -528,6 +640,11 @@ export default function App() {
   // linked client / owning seller. Keyed by client id like
   // portalLinks so a stale load never shows another client's chats.
   const [portalChats, setPortalChats] = useState<Record<string, ChatMessage[]>>({});
+  // Load-failure flags for those two sections, keyed the same way: a
+  // failed read must surface in the portal's failed-sections notice,
+  // not look like "no payment links / no chats yet".
+  const [portalLinksFailed, setPortalLinksFailed] = useState<Record<string, boolean>>({});
+  const [portalChatsFailed, setPortalChatsFailed] = useState<Record<string, boolean>>({});
   // Last test-call database sync failure, if any — shown on the dashboard
   // so a failed count save is visible instead of silently lost.
   const [callSyncError, setCallSyncError] = useState('');
@@ -571,6 +688,7 @@ export default function App() {
       }
       const s = screenFromHash();
       if (s) {
+        if (s.kind === 'dashboard' || s.kind === 'demo') portalFromDashboardRef.current = false;
         setScreen(s);
         return;
       }
@@ -586,11 +704,71 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // Widget demo / test call are in-app screens on the dashboard hash:
+  // opening one pushes a marked history entry (same URL) so browser
+  // Back returns to the dashboard list instead of leaving it, and
+  // Forward reopens the same screen (2026-12-22). Portal preview
+  // opened from the dashboard likewise returns via history, so Back
+  // after the in-app Back button does not bounce into the portal.
+  const portalFromDashboardRef = useRef(false);
+  useEffect(() => {
+    function onPop(e: PopStateEvent) {
+      const overlay = parseOverlayHistoryState(e.state);
+      if (overlay && (screen.kind === 'dashboard' || screen.kind === 'demo')) {
+        setScreen(overlay.kind === 'widget'
+          ? { kind: 'widget', clientId: overlay.clientId, agentId: overlay.agentId }
+          : { kind: 'call', clientId: overlay.clientId, agentId: overlay.agentId, dialledNumber: overlay.dialledNumber });
+      } else if (!overlay && (screen.kind === 'widget' || screen.kind === 'call')) {
+        const back = parseHashRoute(window.location.hash);
+        setScreen(back && (back.kind === 'demo' || back.kind === 'dashboard') ? back : { kind: 'dashboard' });
+      }
+    }
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [screen.kind]);
+
+  function openOverlay(next: { kind: 'widget' | 'call'; clientId: string; agentId?: string; dialledNumber?: string }) {
+    try {
+      window.history.pushState(
+        makeOverlayHistoryState(next.kind, next.clientId, next.agentId, next.dialledNumber),
+        '', window.location.href,
+      );
+    } catch { /* history unavailable — in-app Back still works */ }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    setScreen(next);
+  }
+
   // Real mode: track the Supabase session and load the public platform fee.
   useEffect(() => {
     if (!isRealMode) return;
     getSession().then(setSession);
     const unsub = onAuthChange((s, event) => {
+      const nextUser = s?.user?.id ?? null;
+      if (shouldIgnoreResurrectedSession(event, nextUser, signedOutUserRef.current)) {
+        // Replay of the session the user just signed out of here
+        // (failed server sign-out + refresh/refocus). Stay signed out.
+        return;
+      }
+      if (event === 'PASSWORD_RECOVERY') signedOutUserRef.current = null;
+      const prevUser = sessionUserRef.current;
+      if (event === 'SIGNED_OUT' || (prevUser && nextUser && prevUser !== nextUser)) {
+        // Session ended outside the sign-out button (expiry, another
+        // tab, password changed elsewhere) or a different account
+        // signed in over this one: the previous account's in-memory
+        // dashboard/portal data and local drafts must not flash or
+        // leak into the next account.
+        setSellerState(null);
+        setPortalLinks({});
+        setPortalChats({});
+        setPassword('');
+        clearCachedSellerId();
+        clearSellerScopedLocalStorage();
+        if (event === 'SIGNED_OUT' && prevUser && !manualSignOutRef.current) {
+          setAuthNotice('You have been signed out (your session ended). Sign in again to continue — your saved work is still in your account.');
+        }
+      }
+      if (event === 'SIGNED_OUT') manualSignOutRef.current = false;
+      sessionUserRef.current = nextUser;
       setSession(s);
       if (event === 'PASSWORD_RECOVERY') {
         // Arrived from a reset-email link: set-new-password first,
@@ -718,11 +896,18 @@ export default function App() {
       if (cancelled) return;
       setPortalBundle(bundle);
       setPortalGate('ready');
+    }).catch((e) => {
+      // A rejected load must not leave "Loading your portal…" up
+      // forever: show a plain load error with a working retry. The
+      // raw error stays in the console, never on the client's screen.
+      if (cancelled) return;
+      console.error('Client portal load failed:', e);
+      setPortalGate('error');
     });
     return () => {
       cancelled = true;
     };
-  }, [screen.kind, session, clientGate, clientRow]);
+  }, [screen.kind, session, clientGate, clientRow, portalRetry]);
 
   // Real mode: seller/admin preview of a client's portal. Only when the
   // signed-in user is a seller or admin AND the URL names a client — the
@@ -737,13 +922,19 @@ export default function App() {
       if (cancelled) return;
       setPreviewBundle(bundle);
       setPreviewGate(bundle ? 'ready' : 'none');
+    }).catch((e) => {
+      // Load failure is not "no such client" — error card + retry,
+      // not a false "Client portal not found" or stuck loading.
+      if (cancelled) return;
+      console.error('Client portal preview load failed:', e);
+      setPreviewGate('error');
     });
     return () => {
       cancelled = true;
     };
     // screen.clientId: switching portal links must reload, not show
     // the previous client's bundle.
-  }, [screen.kind, screen.kind === 'portal' ? screen.clientId : '', session, role]);
+  }, [screen.kind, screen.kind === 'portal' ? screen.clientId : '', session, role, previewRetry]);
 
   const portalClientIds = [portalBundle?.client.id, previewBundle?.client.id]
     .filter((x, i, arr): x is string => Boolean(x) && arr.indexOf(x) === i)
@@ -752,17 +943,32 @@ export default function App() {
     if (!isRealMode || !portalClientIds) return;
     let cancelled = false;
     for (const clientId of portalClientIds.split(',')) {
-      listClientPaymentLinks(clientId).then((links) => {
-        if (!cancelled) setPortalLinks((prev) => ({ ...prev, [clientId]: links }));
+      // The loaders report failure instead of throwing (raw error to
+      // the console there); keep the last good rows on a failed
+      // refetch so Try again never blanks data already on screen.
+      listClientPaymentLinks(clientId).then(({ links, failed }) => {
+        if (cancelled) return;
+        if (!failed) setPortalLinks((prev) => ({ ...prev, [clientId]: links }));
+        setPortalLinksFailed((prev) => ({ ...prev, [clientId]: failed }));
+      }).catch((e) => {
+        console.error('Portal payment links load failed:', e);
+        if (!cancelled) setPortalLinksFailed((prev) => ({ ...prev, [clientId]: true }));
       });
-      listClientChats(clientId).then((chats) => {
-        if (!cancelled) setPortalChats((prev) => ({ ...prev, [clientId]: chats }));
+      listClientChats(clientId).then(({ chats, failed }) => {
+        if (cancelled) return;
+        if (!failed) setPortalChats((prev) => ({ ...prev, [clientId]: chats }));
+        setPortalChatsFailed((prev) => ({ ...prev, [clientId]: failed }));
+      }).catch((e) => {
+        console.error('Portal chats load failed:', e);
+        if (!cancelled) setPortalChatsFailed((prev) => ({ ...prev, [clientId]: true }));
       });
     }
     return () => {
       cancelled = true;
     };
-  }, [portalClientIds]);
+    // portalRetry/previewRetry: the portal Try again button must
+    // refetch these two sections too, not just the bundle.
+  }, [portalClientIds, portalRetry, previewRetry]);
 
   const accent = state.brand.accent;
 
@@ -795,6 +1001,17 @@ export default function App() {
   }
 
   function goSellerDashboard() {
+    // In-app Back from widget/call/portal-preview: pop the entry we
+    // pushed so browser Back/Forward stay consistent afterwards.
+    if ((screen.kind === 'widget' || screen.kind === 'call') && parseOverlayHistoryState(window.history.state)) {
+      window.history.back();
+      return;
+    }
+    if (screen.kind === 'portal' && portalFromDashboardRef.current) {
+      portalFromDashboardRef.current = false;
+      window.history.back();
+      return;
+    }
     saveLastRoute('#/dashboard');
     window.location.hash = '#/dashboard';
     setScreen({ kind: 'dashboard' });
@@ -829,53 +1046,79 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    manualSignOutRef.current = true;
+    signedOutUserRef.current = session?.user?.id ?? sessionUserRef.current;
     clearLastRoute();
     clearCachedSellerId();
     setPortalLinks({});
     setPortalChats({});
     setSellerState(null);
-    await signOut();
+    // Local scope: this browser signs out, the same account stays
+    // signed in on the seller's phone/other devices. A returned error
+    // means the server could not confirm it; this browser is still
+    // signed out (persisted session purged in signOut), and the
+    // notice says so honestly on the sign-in screen.
+    const { error: signOutError } = await signOut('local');
+    // No SIGNED_OUT event fires when the server sign-out failed, so
+    // reset here too — otherwise a later genuine session expiry
+    // would be silently swallowed as "manual".
+    manualSignOutRef.current = false;
     setPassword('');
     setSession(null);
     setAuthError('');
-    setAuthNotice('');
+    setAuthNotice(signOutError ? signOutServerFailureNotice('local') : '');
     goHome();
     if (isRealMode) clearSellerScopedLocalStorage();
   }
 
   async function handleSignIn() {
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
     setAuthBusy(true);
     setAuthError('');
     setAuthNotice('');
-    const { error } = await signIn(email, password);
-    setPassword('');
-    setAuthBusy(false);
-    if (error) {
-      setAuthError(friendlyAuthError(error));
-      return;
+    try {
+      const { error } = await signIn(email, password);
+      setPassword('');
+      if (error) {
+        setAuthError(friendlyAuthError(error));
+        return;
+      }
+      // Explicit sign-in: the signed-out guard no longer applies.
+      signedOutUserRef.current = null;
+      const s = await getSession();
+      setSession(s);
+    } finally {
+      authBusyRef.current = false;
+      setAuthBusy(false);
     }
-    const s = await getSession();
-    setSession(s);
   }
 
   async function handleSignUp() {
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
     setAuthBusy(true);
     setAuthError('');
     setAuthNotice('');
-    const { error, needsConfirmation } = await signUp(email, password);
-    setPassword('');
-    setAuthBusy(false);
-    if (error) {
-      setAuthError(friendlyAuthError(error));
-      return;
+    try {
+      const { error, needsConfirmation } = await signUp(email, password);
+      setPassword('');
+      if (error) {
+        setAuthError(friendlyAuthError(error));
+        return;
+      }
+      if (needsConfirmation) {
+        setLoginMode('signin');
+        setAuthNotice('Account created. Please confirm your email, then sign in with the same email. No confirmation email? Use “Resend confirmation email” below. Once your payment is verified, your seller dashboard opens automatically.');
+        return;
+      }
+      signedOutUserRef.current = null;
+      const s = await getSession();
+      setSession(s);
+    } finally {
+      authBusyRef.current = false;
+      setAuthBusy(false);
     }
-    if (needsConfirmation) {
-      setLoginMode('signin');
-      setAuthNotice('Account created. Please confirm your email, then sign in with the same email. Once your payment is verified, your seller dashboard opens automatically.');
-      return;
-    }
-    const s = await getSession();
-    setSession(s);
   }
 
   // "Forgot password?" — send a reset link to the email typed in the
@@ -894,20 +1137,76 @@ export default function App() {
       setAuthError('Enter your email address above first, then tap “Forgot password?”.');
       return;
     }
-    setAuthBusy(true);
-    const { error } = await requestPasswordReset(trimmed);
-    setAuthBusy(false);
-    if (error) {
-      // Sending failed (rate limit / network) — say that plainly,
-      // without revealing anything about the account itself.
-      setAuthError(
-        /rate limit|too many/i.test(error)
-          ? 'Too many reset emails just now. Please wait a few minutes and try again.'
-          : 'We could not send the reset email just now. Please try again in a few minutes.',
-      );
+    if (authBusyRef.current) return;
+    const cooldown = authEmailCooldownLeft(authEmailSentAt, Date.now());
+    if (cooldown > 0) {
+      setAuthNotice(`An email was just sent. Please check your inbox (and spam folder) — you can request another in ${cooldown} seconds.`);
       return;
     }
-    setAuthNotice(`If an account exists for ${trimmed}, a password reset link has been sent to it. Check your inbox (and the spam folder), then open the link to set a new password.`);
+    authBusyRef.current = true;
+    setAuthBusy(true);
+    try {
+      const { error } = await requestPasswordReset(trimmed);
+      if (error) {
+        // Sending failed (rate limit / network) — say that plainly,
+        // without revealing anything about the account itself.
+        setAuthError(
+          /rate limit|too many|security purposes|only request/i.test(error)
+            ? 'Too many reset emails just now. Please wait a few minutes and try again.'
+            : 'We could not send the reset email just now. Please try again in a few minutes.',
+        );
+        return;
+      }
+      setAuthEmailSentAt(Date.now());
+      setAuthNow(Date.now());
+      setAuthNotice(`If an account exists for ${trimmed}, a password reset link has been sent to it. Check your inbox (and the spam folder), then open the link to set a new password.`);
+    } finally {
+      authBusyRef.current = false;
+      setAuthBusy(false);
+    }
+  }
+
+  // "Resend confirmation email" — a lost/expired confirmation email
+  // used to be a dead end (sign-in: confirm first; sign-up: account
+  // exists). Same generic reply + shared cooldown as password reset,
+  // so it reveals nothing about whether the account exists.
+  async function handleResendConfirmation() {
+    setAuthError('');
+    setAuthNotice('');
+    if (!isRealMode) {
+      setAuthError('Email confirmation is not available in demo mode — there is no real account to confirm.');
+      return;
+    }
+    const trimmed = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setAuthError('Enter your email address above first, then tap “Resend confirmation email”.');
+      return;
+    }
+    if (authBusyRef.current) return;
+    const cooldown = authEmailCooldownLeft(authEmailSentAt, Date.now());
+    if (cooldown > 0) {
+      setAuthNotice(`An email was just sent. Please check your inbox (and spam folder) — you can request another in ${cooldown} seconds.`);
+      return;
+    }
+    authBusyRef.current = true;
+    setAuthBusy(true);
+    try {
+      const { error } = await resendConfirmation(trimmed);
+      if (error) {
+        setAuthError(
+          /rate limit|too many|security purposes|only request/i.test(error)
+            ? 'Too many emails just now. Please wait a few minutes and try again.'
+            : 'We could not send the confirmation email just now. Please try again in a few minutes.',
+        );
+        return;
+      }
+      setAuthEmailSentAt(Date.now());
+      setAuthNow(Date.now());
+      setAuthNotice(`If an account exists for ${trimmed} and still needs confirmation, a new confirmation link has been sent to it. Check your inbox (and the spam folder), then sign in.`);
+    } finally {
+      authBusyRef.current = false;
+      setAuthBusy(false);
+    }
   }
 
   // Leave recovery and return to the normal sign-in flow. The
@@ -915,6 +1214,8 @@ export default function App() {
   // signs in with the new password like everyone else, and cancelling
   // must not leave a half-finished recovery session signed in.
   async function exitRecovery(notice: string) {
+    manualSignOutRef.current = true;
+    signedOutUserRef.current = session?.user?.id ?? sessionUserRef.current;
     setRecoveryMode(false);
     setNewPassword('');
     setConfirmPassword('');
@@ -923,8 +1224,15 @@ export default function App() {
     setLoginMode('signin');
     window.history.replaceState(null, '', `${window.location.pathname}#/login`);
     if (isRealMode) {
-      await signOut();
+      const { error: signOutError } = await signOut();
       setSession(null);
+      manualSignOutRef.current = false;
+      if (signOutError) {
+        // Global sign-out unconfirmed: this browser is signed out
+        // (persisted session purged), other devices may not be.
+        const failure = signOutServerFailureNotice('global');
+        setAuthNotice(notice ? `${notice} ${failure}` : failure);
+      }
     }
     setScreen({ kind: 'login' });
   }
@@ -941,20 +1249,26 @@ export default function App() {
       setAuthError(invalid);
       return;
     }
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
     setAuthBusy(true);
-    const { error } = await updatePassword(newPassword);
-    setAuthBusy(false);
-    if (error) {
-      setAuthError(friendlyAuthError(error));
-      return;
+    try {
+      const { error } = await updatePassword(newPassword);
+      if (error) {
+        setAuthError(friendlyAuthError(error));
+        return;
+      }
+    } finally {
+      authBusyRef.current = false;
+      setAuthBusy(false);
     }
     await exitRecovery('Your password has been updated. Sign in with your new password.');
   }
 
-  function addClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>): string {
+  function addClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>) {
     const client: Client = { ...c, id: uid(), demo: false, createdAt: new Date().toISOString().slice(0, 10) };
     setState((s) => ({ ...s, clients: [...s.clients, client] }));
-    return client.id;
+    return { id: client.id };
   }
 
   function updateClient(clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) {
@@ -1068,10 +1382,27 @@ export default function App() {
     setState((s) => ({ ...s, settings }));
   }
 
-  function addPlatformLead(name: string, phone: string, interest: string) {    if (isRealMode) {
-      insertPlatformLead(name, phone, interest).then(({ error }) => {
-        if (error) console.error('Platform lead insert failed:', error);
-      });
+  // Returns what actually happened so callers (Ava) never claim a
+  // save that did not happen: 'saved' = row inserted (real mode),
+  // 'demo' = noted in local demo state only, nothing sent to a
+  // server, 'failed' = real-mode insert failed (raw error to the
+  // console only, and no phantom local entry is kept).
+  async function addPlatformLead(
+    name: string,
+    phone: string,
+    interest: string,
+  ): Promise<'saved' | 'demo' | 'failed'> {
+    if (isRealMode) {
+      try {
+        const { error } = await insertPlatformLead(name, phone, interest);
+        if (error) {
+          console.error('Platform lead insert failed:', error);
+          return 'failed';
+        }
+      } catch (e) {
+        console.error('Platform lead insert failed:', e);
+        return 'failed';
+      }
     }
     setState((s) => ({
       ...s,
@@ -1087,12 +1418,14 @@ export default function App() {
         ...s.platformLeads,
       ],
     }));
+    return isRealMode ? 'saved' : 'demo';
   }
 
   // Seller community waitlist (Step 7): the seller joins via a platform
   // lead with interest 'Community waitlist'. The community opens in Phase 2.
-  function joinCommunity() {
-    addPlatformLead(sellerRow?.name ?? 'Seller', sellerRow?.phone ?? '', 'Community waitlist');
+  async function joinCommunity(): Promise<boolean> {
+    const outcome = await addPlatformLead(sellerRow?.name ?? 'Seller', sellerRow?.phone ?? '', 'Community waitlist');
+    return outcome !== 'failed';
   }
 
   function toggleSeller(sellerId: string) {
@@ -1213,14 +1546,14 @@ export default function App() {
     }));
   }
 
-  function saveAgent(a: Omit<Agent, 'id' | 'demo'>, existingId?: string): string {
+  function saveAgent(a: Omit<Agent, 'id' | 'demo'>, existingId?: string) {
     if (existingId) {
       setState((s) => ({ ...s, agents: s.agents.map((x) => (x.id === existingId ? { ...x, ...a } : x)) }));
-      return existingId;
+      return { id: existingId };
     }
     const agent: Agent = { ...a, id: uid(), demo: false };
     setState((s) => ({ ...s, agents: [...s.agents, agent] }));
-    return agent.id;
+    return { id: agent.id };
   }
 
   function saveAgentFull(a: Agent) {
@@ -1275,7 +1608,13 @@ export default function App() {
     setState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
     if (isRealMode) {
       const agent = b.agentId ? effState.agents.find((a) => a.id === b.agentId) : undefined;
-      if (!agent?.sellerId || !b.agentId) return false;
+      if (!agent?.sellerId || !b.agentId) {
+        // Same rollback as the insert-error path below: the caller is
+        // told the booking failed, so it must not stay on screen as
+        // if saved (it would vanish on reload).
+        setState((s) => ({ ...s, bookings: s.bookings.filter((x) => x.id !== booking.id) }));
+        return false;
+      }
       {
         const { error, bookingId } = await insertPublicBooking({
           id: booking.id,
@@ -1555,6 +1894,10 @@ export default function App() {
           : prev,
       );
       setCallSyncError('');
+      // Several saves below can fail independently; collect their
+      // honest messages instead of each overwriting the last.
+      const reportSyncError = (msg: string) =>
+        setCallSyncError((prev) => (prev ? `${prev} ${msg}` : msg));
       const agent = effState.agents.find((a) => a.id === agentId);
       // CALL-COUNT FIX (2026-12-07, live test): the increment must NEVER be
       // gated on agent.sellerId. Batch 3 put the whole block behind
@@ -1568,7 +1911,7 @@ export default function App() {
           // console.errored). The dashboard shows the database value on
           // reload, so a failed save means the count really is 0.
           console.error('Call count update failed:', error);
-          setCallSyncError(
+          reportSyncError(
             `Call count could not be saved to the database (${error}). Reload the dashboard — if the count is still 0, the call was not saved.`,
           );
           return;
@@ -1593,8 +1936,19 @@ export default function App() {
       createCallRow(callRecord, agentId).then(() => {
         void fireWebhookEvent('call_ended', { clientId, agentId, caller: phone, summary: callRecord.summary, durationSec: result.durationSec, collectedData });
       }).catch((e) => {
+        // Was console-only: the call sat in Conversations looking
+        // saved, then vanished on reload. Roll the optimistic row
+        // back and say so where the seller can see it.
         console.error('Call record save failed:', e);
+        setState((s) => ({ ...s, calls: s.calls.filter((c) => c.id !== callRecord.id) }));
+        setSellerState((prev) => (prev ? { ...prev, calls: prev.calls.filter((c) => c.id !== callRecord.id) } : prev));
+        reportSyncError('This test call could not be saved to the database, so it will not appear in Conversations after a reload.');
       });
+      if (hasLeadDetails && !agent?.sellerId) {
+        setState((s) => ({ ...s, leads: s.leads.filter((l) => l.id !== leadRecord.id) }));
+        setSellerState((prev) => (prev ? { ...prev, leads: prev.leads.filter((l) => l.id !== leadRecord.id) } : prev));
+        reportSyncError('The lead from this test call could not be saved (the agent record is incomplete), so no booking was made from it. Reload the dashboard and try again.');
+      }
       if (agent?.sellerId && hasLeadDetails) {
         // Lead first, booking with the DB lead id (never the local id).
         insertPublicLead({
@@ -1608,13 +1962,23 @@ export default function App() {
           collectedData,
         }).then(({ error, leadId }) => {
           if (error || !leadId) {
+            // Was console-only with the optimistic lead left on
+            // screen: it looked captured, then vanished on reload
+            // and no booking was ever attempted. Roll back + say so.
             console.error('Lead insert failed:', error);
+            setState((s) => ({ ...s, leads: s.leads.filter((l) => l.id !== leadRecord.id) }));
+            setSellerState((prev) => (prev ? { ...prev, leads: prev.leads.filter((l) => l.id !== leadRecord.id) } : prev));
+            reportSyncError('The lead from this test call could not be saved to the database, so no booking was made from it.');
             return;
           }
           setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) }));
           setSellerState((prev) => (prev ? { ...prev, leads: prev.leads.map((l) => (l.id === leadRecord.id ? { ...l, id: leadId } : l)) } : prev));
           void fireWebhookEvent('lead_captured', { leadId, clientId, agentId, name, phone, note: leadRecord.note, collectedData });
-          void maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'test_call');
+          void maybeBookFromCollected(clientId, agentId, leadId, name, phone, collectedData, 'test_call').then((booked) => {
+            if (!booked) {
+              reportSyncError('The lead from this test call was saved, but its booking could not be saved. Check the Calendar tab after reloading.');
+            }
+          });
         });
       }
     }
@@ -1667,7 +2031,7 @@ export default function App() {
           voiceGoal: suggestGoal(prospect.industry, prospect.businessName, 'voice'),
           chatbotGoal: suggestGoal(prospect.industry, prospect.businessName, 'chat'),
           firstMessage: `Hello! Welcome to ${prospect.businessName}. I can help you with bookings and answer your questions.`,
-          knowledge: t.knowledge.join('\n'),
+          knowledge: prospectDemoKnowledge(prospect.industry, prospect.businessName),
         }),
         id: uid(),
         demo: false,
@@ -1736,6 +2100,11 @@ export default function App() {
   // The seller verifies a payment that arrived through a link: it becomes
   // a normal Paid payment record; the link stays 'paid' as its receipt.
   function verifyPaymentLink(link: PaymentLink) {
+    // Safepay amountPkr is the PKR charge, not USD (see linkUsdAmount).
+    // No USD snapshot = no honest USD record: refuse (the Payments tab
+    // shows "could not be verified") instead of inflating Paid totals.
+    const usdAmount = linkUsdAmount(link);
+    if (usdAmount === null) return Promise.resolve(false);
     setState((s) => ({
       ...s,
       paymentLinks: s.paymentLinks.map((l) => (l.id === link.id ? { ...l, status: 'paid' as const, paidAt: new Date().toISOString().slice(0, 10) } : l)),
@@ -1743,8 +2112,8 @@ export default function App() {
     // Batch 9: linkId ties the record to this link — the Payments tab
     // hides Verify once a record with this linkId exists, so a link can
     // never be verified (and counted) twice.
-    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', linkId: link.id });
-    void fireWebhookEvent('payment_paid', { paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: link.amountPkr, currency: link.currency ?? 'USD', method: link.method });
+    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: usdAmount, method: link.method, status: 'Paid', linkId: link.id });
+    void fireWebhookEvent('payment_paid', { paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: usdAmount, currency: link.currency ?? 'USD', method: link.method });
   }
 
   // Public pay page: the client tapped "I Have Paid". In demo mode this
@@ -1771,7 +2140,9 @@ export default function App() {
         l.token === token ? { ...l, status: 'claimed' as const, reference: reference || undefined } : l,
       ),
     }));
-    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Pending' });
+    // Pending claim record in USD; a Safepay link with no USD snapshot
+    // records 0 (unknown) — never its PKR charge as dollars.
+    addPayment({ clientId: link.clientId, label: `${link.label} (payment link)`, amount: linkUsdAmount(link) ?? 0, method: link.method, status: 'Pending' });
     return true;
   }
 
@@ -1841,8 +2212,10 @@ export default function App() {
           <h1>{PLATFORM_NAME}</h1>
           <p className="muted" style={{ textAlign: 'center', margin: 0 }}>Set a new password</p>
           <p className="muted">Choose a new password for your account (at least 6 characters). You will then sign in with it.</p>
-          <label>New password<input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} type="password" required minLength={6} autoComplete="new-password" /></label>
-          <label>Confirm new password<input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} type="password" required minLength={6} autoComplete="new-password" /></label>
+          <label>New password<input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} onKeyUp={(e) => setRecoveryCapsLock(e.getModifierState?.('CapsLock') ?? false)} onBlur={() => setRecoveryCapsLock(false)} type={showRecoveryPassword ? 'text' : 'password'} required minLength={6} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} /></label>
+          <label>Confirm new password<input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} onKeyUp={(e) => setRecoveryCapsLock(e.getModifierState?.('CapsLock') ?? false)} onBlur={() => setRecoveryCapsLock(false)} type={showRecoveryPassword ? 'text' : 'password'} required minLength={6} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} /></label>
+          <button className="btn ghost small" type="button" onClick={() => setShowRecoveryPassword((v) => !v)}>{showRecoveryPassword ? 'Hide password' : 'Show password'}</button>
+          {recoveryCapsLock && <p className="err">Caps Lock is on — passwords are case-sensitive.</p>}
           {authError && <p className="err">{authError}</p>}
           {authNotice && <p className="ok">{authNotice}</p>}
           <button className="btn primary" type="submit" disabled={authBusy}>{authBusy ? 'Please wait…' : 'Set new password'}</button>
@@ -1870,6 +2243,7 @@ export default function App() {
           onEmail={setEmail}
           onPassword={setPassword}
           onSubmit={handleSignUp}
+          passwordAutoComplete="new-password"
         >
           <button className="btn ghost" type="button" onClick={() => { setLoginMode('signin'); setPassword(''); setAuthError(''); }}>Already have an account? Sign in</button>
           <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
@@ -1891,7 +2265,8 @@ export default function App() {
         onPassword={setPassword}
         onSubmit={handleSignIn}
       >
-        <button className="btn ghost" type="button" disabled={authBusy} onClick={() => void handleForgotPassword()}>Forgot password?</button>
+        <button className="btn ghost" type="button" disabled={authBusy || authEmailCooldown > 0} onClick={() => void handleForgotPassword()}>{authEmailCooldown > 0 ? `Forgot password? (wait ${authEmailCooldown}s)` : 'Forgot password?'}</button>
+        <button className="btn ghost" type="button" disabled={authBusy || authEmailCooldown > 0} onClick={() => void handleResendConfirmation()}>{authEmailCooldown > 0 ? `Resend confirmation email (wait ${authEmailCooldown}s)` : 'Resend confirmation email'}</button>
         <button className="btn ghost" type="button" onClick={() => { setLoginMode('signup'); setPassword(''); setAuthError(''); setAuthNotice(''); }}>New here? Create an account</button>
         <button className="btn ghost" type="button" onClick={goHome}>← Back to home</button>
       </AuthForm>
@@ -1979,10 +2354,12 @@ export default function App() {
             New sellers can get started below.
           </p>
           <div className="cta-row">
-            <button className="btn primary" onClick={goCheckout}>Get Started</button>
+            <button className="btn primary" onClick={() => window.location.reload()}>I already paid — check again</button>
+            <button className="btn" onClick={goCheckout}>New seller — go to checkout</button>
             <button className="btn" onClick={handleSignOut}>Sign out</button>
             <button className="btn ghost" onClick={goHome}>Back to home</button>
           </div>
+          <p className="muted small">Already paid? Do not pay again — check again above, or sign out and sign in with the same email after verification.</p>
         </div>
       );
     }
@@ -2025,6 +2402,16 @@ export default function App() {
     );
   }
 
+  // Bundle sections + the separately loaded payment-links/chats
+  // sections, so one failed-sections notice covers every portal read.
+  function portalFailedSections(bundle: PortalBundle) {
+    return [
+      ...bundle.failedSections,
+      ...(portalChatsFailed[bundle.client.id] ? ['chats' as const] : []),
+      ...(portalLinksFailed[bundle.client.id] ? ['paymentLinks' as const] : []),
+    ];
+  }
+
   function renderPortalGate() {
     if (session === undefined) return <LoadingCard text="Loading…" />;
     // Signed-out portal link: the URL names the client, so the seller
@@ -2035,6 +2422,19 @@ export default function App() {
     // for every seller — the portal was unreachable in real mode.)
     if (role === 'seller' || role === 'admin') {
       if (previewGate === 'unknown') return <LoadingCard text="Loading client portal…" />;
+      if (previewGate === 'error') {
+        return (
+          <div className="card wide">
+            <h2>Client portal could not be loaded</h2>
+            <p className="muted">Something went wrong while loading this client's portal. Please check your connection and try again.</p>
+            <div className="cta-row">
+              <button className="btn primary" onClick={() => setPreviewRetry((n) => n + 1)}>Try again</button>
+              <button className="btn" onClick={goDashboardByRole}>Go to my dashboard</button>
+              <button className="btn" onClick={handleSignOut}>Sign out</button>
+            </div>
+          </div>
+        );
+      }
       if (previewGate === 'none' || !previewBundle) {
         return (
           <div className="card wide">
@@ -2089,10 +2489,25 @@ export default function App() {
           backLabel="← Seller dashboard"
           onSignOut={handleSignOut}
           sellerBrand={previewBundle.sellerBrand}
+          failedSections={portalFailedSections(previewBundle)}
+          onRetryLoad={() => setPreviewRetry((n) => n + 1)}
         />
       );
     }
     if (portalGate === 'unknown') return <LoadingCard text="Loading your portal…" />;
+    if (portalGate === 'error') {
+      return (
+        <div className="card wide">
+          <h2>Your portal could not be loaded</h2>
+          <p className="muted">Something went wrong while loading your portal. Please check your connection and try again. If it keeps happening, contact your provider.</p>
+          <div className="cta-row">
+            <button className="btn primary" onClick={() => setPortalRetry((n) => n + 1)}>Try again</button>
+            <button className="btn" onClick={handleSignOut}>Sign out</button>
+            <button className="btn ghost" onClick={goHome}>Back to home</button>
+          </div>
+        </div>
+      );
+    }
     if (portalGate === 'none' || !portalBundle) {
       return (
         <div className="card wide">
@@ -2150,6 +2565,8 @@ export default function App() {
         backLabel="← Home"
         onSignOut={handleSignOut}
         sellerBrand={portalBundle.sellerBrand}
+        failedSections={portalFailedSections(portalBundle)}
+        onRetryLoad={() => setPortalRetry((n) => n + 1)}
       />
     );
   }
@@ -2417,6 +2834,7 @@ export default function App() {
         state={state}
         accent={accent}
         onBack={goSellerDashboard}
+        canToggleAgent
         onToggleAgent={toggleAgent}
         onSupportSend={async (clientId, text) => {
           supportSend(clientId, text);
@@ -2461,11 +2879,12 @@ export default function App() {
     }
     return (
       <TestCall
-        key={agent.id}
+        key={`${agent.id}:${screen.dialledNumber ?? ''}`}
         client={client}
         agent={agent}
         sources={effState.knowledgeSources}
         accent={accent}
+        dialledNumber={screen.dialledNumber}
         onClose={goSellerDashboard}
         onCallDone={(data) => callDone(client.id, agent.id, data)}
       />
@@ -2478,6 +2897,8 @@ export default function App() {
       dataMode={dataMode}
       sellerName={sellerRow?.name ?? ''}
       sellerEmail={sellerRow?.email ?? ''}
+      sellerExpiresAt={sellerRow?.expires_at ?? null}
+      onRenew={goCheckout}
       onAddClient={addClient}
       onUpdateClient={updateClient}
       onDeleteClient={deleteClient}
@@ -2498,7 +2919,7 @@ export default function App() {
       onCreateProspectDemo={createProspectDemo}
       onAddSource={addSource}
       onUpdateSource={(src) => setState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === src.id ? src : x)) }))}
-      onAddAgentLead={(agentId, clientId, name, phone, note) => { void addLead(clientId, agentId, name, phone, note); }}
+      onAddAgentLead={(agentId, clientId, name, phone, note) => addLead(clientId, agentId, name, phone, note)}
       onUpdateLeadStatus={(leadId, status) => setState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadId ? { ...l, status } : l)) }))}
       onToggleSource={toggleSource}
       onDeleteSource={deleteSource}
@@ -2509,9 +2930,10 @@ export default function App() {
       onVerifyPaymentLink={verifyPaymentLink}
       onAddPhoneSetup={addPhoneSetup}
       onDeletePhoneSetup={deletePhoneSetup}
-      onOpenWidget={(clientId, agentId) => setScreen({ kind: 'widget', clientId, agentId })}
-      onOpenCall={(clientId, agentId) => setScreen({ kind: 'call', clientId, agentId })}
-      onOpenPortal={(clientId) => { window.location.hash = `#/portal/${clientId}`; setScreen({ kind: 'portal', clientId }); }}
+      onOpenWidget={(clientId, agentId) => openOverlay({ kind: 'widget', clientId, agentId })}
+      onOpenCall={(clientId, agentId, dialledNumber) => { if (dialledNumber) lastDialledRef.current[clientId] = dialledNumber; openOverlay({ kind: 'call', clientId, agentId, dialledNumber }); }}
+      lastDialledByClient={lastDialledRef.current}
+      onOpenPortal={(clientId) => { portalFromDashboardRef.current = true; window.location.hash = `#/portal/${clientId}`; window.scrollTo({ top: 0, behavior: 'auto' }); setScreen({ kind: 'portal', clientId }); }}
       onOpenLanding={goHome}
       onRealState={setSellerState}
       callSyncError={callSyncError || undefined}
