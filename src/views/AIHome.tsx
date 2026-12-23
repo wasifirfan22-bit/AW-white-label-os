@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentType, Prospect } from '../lib/types';
-import { INDUSTRIES, industryTemplate, suggestGoal } from '../lib/industries';
+import type { AgentType, CreatedRecord, Prospect } from '../lib/types';
+import { INDUSTRIES, industryChangeUpdate, suggestGoal } from '../lib/industries';
 import { buildDemoFromUrl, buildDemoKnowledge } from '../lib/websiteDemo';
 import {
   clearGuidedDraft,
-  loadGuidedDraft,
+  guidedChatDraftId,
+  guidedDraftIsEmpty,
+  loadGuidedDraftWithLegacy,
   saveGuidedDraft,
   type GuidedDraft,
 } from '../lib/drafts';
+import { detectAgentType, isBuildIntent } from '../lib/aiHomeIntent';
+import {
+  clearPendingGuidedRead,
+  getPendingGuidedRead,
+  guidedReadMetaMatches,
+  registerGuidedRead,
+  type GuidedReadMeta,
+  type GuidedReadOutcome,
+  type PendingGuidedRead,
+} from '../lib/guidedRead';
 import { buildOutreachDraft, outreachDraftText } from '../lib/outreach';
+import { normalizeWebsiteUrl } from '../lib/sellerFlowGuard';
+import { STUDIO_CAPS } from '../lib/agentStudioGuard';
 import { loadAiHomeActiveChat, saveAiHomeActiveChat } from '../lib/navState';
 import { TutorialVideo } from '../components/TutorialVideo';
 import {
@@ -47,13 +61,16 @@ export const BUILD_CHIPS: { type: AgentType; label: string }[] = [
 ];
 
 interface GuidedProps {
-  onCreate: (input: GuidedAgentInput) => string;
+  onCreate: (input: GuidedAgentInput) => CreatedRecord;
   onCreated: (agentId: string) => void;
   initialAgentType?: AgentType;
   // Draft autosave key (seller id, or 'demo'): the in-progress build is
   // saved to localStorage so a tab switch / preview reload / remount
   // restores it instead of restarting from step 1 (Fix Batch 8).
   draftId?: string;
+  // Pre-2026-12-21 shared draft key: claimed into this scope once, so an
+  // in-progress build survives the move to per-chat drafts.
+  legacyDraftId?: string;
 }
 
 // Guided build flow, in the chat column: industry picker, business name,
@@ -78,15 +95,43 @@ export function GuidedBuilder(p: GuidedProps) {
   const draftKey = p.draftId ?? 'demo';
   // Restore an in-progress build saved by the autosave below (tab switch,
   // preview reload, or the `key={chatKey}` remount all re-run this mount).
-  const [savedDraft] = useState<GuidedDraft | null>(() => loadGuidedDraft(draftKey));
+  const [savedDraft] = useState<GuidedDraft | null>(() => loadGuidedDraftWithLegacy(draftKey, p.legacyDraftId));
   const [step, setStep] = useState<'industry' | 'business' | 'form' | 'done'>(savedDraft?.step ?? 'industry');
+  // One question at a time inside the form step (reference build flow):
+  // agent name, then website, then what it should do. Field values and
+  // the saved draft are untouched by which question is showing.
+  const [formStep, setFormStep] = useState<'agent' | 'website' | 'goal'>('agent');
   const [industry, setIndustry] = useState(savedDraft?.industry ?? '');
   const [businessName, setBusinessName] = useState(savedDraft?.businessName ?? '');
   const [agentName, setAgentName] = useState(savedDraft?.agentName ?? '');
   const [website, setWebsite] = useState(savedDraft?.website ?? '');
   const [goal, setGoal] = useState(savedDraft?.goal ?? '');
   const [createdName, setCreatedName] = useState('');
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [err, setErr] = useState('');
+  // Which field the error belongs to: the message sits at the card
+  // bottom (offscreen on mobile), so the invalid field itself is
+  // marked and focused, and editing it clears the stale error.
+  const [errField, setErrField] = useState<'business' | 'agent' | 'goal' | null>(null);
+  const [goalNote, setGoalNote] = useState('');
+  const businessRef = useRef<HTMLInputElement | null>(null);
+  const agentRef = useRef<HTMLInputElement | null>(null);
+  const goalRef = useRef<HTMLTextAreaElement | null>(null);
+  const websiteRef = useRef<HTMLInputElement | null>(null);
+  function fieldError(field: 'business' | 'agent' | 'goal', message: string) {
+    setErr(message);
+    setErrField(field);
+    const el = field === 'business' ? businessRef.current : field === 'agent' ? agentRef.current : goalRef.current;
+    el?.focus();
+  }
+  function clearFieldError(field: 'business' | 'agent' | 'goal') {
+    if (errField === field) { setErr(''); setErrField(null); }
+  }
+  // Website-read errors render next to the Read button that caused
+  // them; the shared err sits at the card bottom, offscreen on mobile
+  // when the seller taps Read at the top.
+  const [webErr, setWebErr] = useState('');
   // URL → 30s demo: read the website and turn it into agent knowledge.
   const [webStatus, setWebStatus] = useState<'idle' | 'reading' | 'ready' | 'failed'>(
     savedDraft && savedDraft.webLines.length > 0 ? 'ready' : 'idle',
@@ -101,6 +146,16 @@ export function GuidedBuilder(p: GuidedProps) {
   const [pasteText, setPasteText] = useState(savedDraft?.pasteText ?? '');
   const [showPaste, setShowPaste] = useState(false);
   const agentType = p.initialAgentType ?? loadGuidedAgentType(draftKey) ?? 'both';
+  // While creating (and after done) the form is locked: edits typed
+  // during the save were never sent to the server, then the draft
+  // was cleared on success — the seller's edit vanished while the
+  // screen showed it as if the created agent had it.
+  const formLocked = creating || step === 'done';
+  // Latest field values for async read guards: the state variables in a
+  // click handler's closure are frozen at click time, so comparing them
+  // after an await can never detect an edit made while reading.
+  const latestRef = useRef({ website, businessName, pasteText, industry });
+  latestRef.current = { website, businessName, pasteText, industry };
   useEffect(() => { saveGuidedAgentType(draftKey, agentType); }, [draftKey, agentType]);
 
   // Draft autosave: every field/step change is written (debounced) so the
@@ -118,13 +173,38 @@ export function GuidedBuilder(p: GuidedProps) {
     const t = window.setTimeout(() => saveGuidedDraft(draftKey, draftRef.current), 300);
     return () => window.clearTimeout(t);
   }, [draftKey, step, industry, businessName, agentName, website, goal, webLines, webSource, pasteText]);
+  // Set when the draft was deliberately cleared (agent created /
+  // form reset): the unmount flush below must not resurrect it.
+  // Typing into the fresh form re-arms autosave (effect below).
+  const draftClearedRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => {
+    if (step !== 'done' && !guidedDraftIsEmpty(draftRef.current)) {
+      draftClearedRef.current = false;
+    }
+  }, [step, industry, businessName, agentName, website, goal, webLines, pasteText]);
   useEffect(() => {
     const flush = () => {
-      if (draftRef.current.step !== 'done') saveGuidedDraft(draftKey, draftRef.current);
+      if (!draftClearedRef.current && draftRef.current.step !== 'done') {
+        saveGuidedDraft(draftKey, draftRef.current);
+      }
     };
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);
   }, [draftKey]);
+  // Tab/chat switch unmounts the builder inside the 300ms autosave
+  // debounce: flush the latest fields on unmount so the last edit
+  // (often the business name) is not lost.
+  useEffect(() => () => {
+    if (!draftClearedRef.current && draftRef.current.step !== 'done') {
+      saveGuidedDraft(draftKey, draftRef.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function clearWebLines(note = '') {
     setWebLines([]);
@@ -133,110 +213,272 @@ export function GuidedBuilder(p: GuidedProps) {
   }
   function changeWebsite(v: string) {
     setWebsite(v);
+    setWebErr('');
+    // An in-flight read for the old site must not land on the new one.
+    clearPendingGuidedRead(draftKey);
     if (webLines.length > 0 && webSource === 'website') {
       clearWebLines('Website changed — read the new website to rebuild the agent knowledge.');
     }
   }
   function changeBusinessName(v: string) {
     setBusinessName(v);
+    clearFieldError('business');
+    clearPendingGuidedRead(draftKey);
     if (webLines.length > 0) {
       clearWebLines('Business changed — the previous facts were cleared. Read the website again.');
     }
   }
   function changePasteText(v: string) {
     setPasteText(v);
+    setWebErr('');
+    clearPendingGuidedRead(draftKey);
     if (webLines.length > 0 && webSource === 'pasted') {
       clearWebLines('Pasted text changed — tap “Use pasted text” to rebuild the agent knowledge.');
     }
   }
 
-  async function readWebsite() {
-    const site = website.trim();
-    if (!site) { setErr('Enter the website address first.'); return; }
-    setErr('');
+  // Apply a settled read to this mount. A read that settles while
+  // the builder is unmounted (tab/chat switch) is NOT consumed
+  // here: the registry merges its facts into the saved draft, and
+  // the next mount picks the outcome up below.
+  function applyReadOutcome(entry: PendingGuidedRead, outcome: GuidedReadOutcome) {
+    if (!mountedRef.current) return;
+    if (!guidedReadMetaMatches(entry.meta, latestRef.current)) {
+      clearPendingGuidedRead(draftKey, entry);
+      clearWebLines(
+        entry.meta.kind === 'website'
+          ? 'Website/business changed while reading — read it again for the current business.'
+          : 'Business/pasted text changed while building — use the pasted text again.',
+      );
+      return;
+    }
+    if (outcome.ok) {
+      setWebLines(outcome.lines);
+      setWebSource(outcome.source);
+      setWebStatus('ready');
+      if (outcome.source === 'website') setShowPaste(false);
+      setWebNote(outcome.note);
+      // The draft holds the facts now (registry merge + autosave).
+      clearPendingGuidedRead(draftKey, entry);
+    } else {
+      // A failed re-read must not keep the previous site's facts.
+      // The entry stays registered so leaving and returning still
+      // shows the failure + paste fallback instead of a blank idle.
+      setWebLines([]);
+      setWebStatus('failed');
+      setShowPaste(outcome.showPaste);
+      setWebNote(outcome.note);
+    }
+  }
+
+  function startRegisteredRead(meta: GuidedReadMeta, run: () => Promise<GuidedReadOutcome>) {
+    const entry = registerGuidedRead(draftKey, meta, run);
+    void entry.promise.then((outcome) => applyReadOutcome(entry, outcome));
+  }
+
+  // Remount pickup: a read started before a tab/chat switch is
+  // still registered — show its reading state and apply its result
+  // when it lands, instead of an idle builder with the facts lost.
+  useEffect(() => {
+    const entry = getPendingGuidedRead(draftKey);
+    if (!entry) return;
+    if (!guidedReadMetaMatches(entry.meta, latestRef.current)) {
+      clearPendingGuidedRead(draftKey, entry);
+      return;
+    }
+    if (entry.outcome) {
+      // Settled while away. Success already restored via the draft;
+      // re-applying also restores the note / failure paste box.
+      applyReadOutcome(entry, entry.outcome);
+    } else {
+      setWebStatus('reading');
+      setWebNote(
+        entry.meta.kind === 'website'
+          ? 'Reading your website… this usually takes a few seconds.'
+          : 'Turning the pasted text into agent knowledge…',
+      );
+      void entry.promise.then((outcome) => applyReadOutcome(entry, outcome));
+    }
+    // Mount-only: latestRef/applyReadOutcome read current state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function readWebsite() {
+    if (webStatus === 'reading') return;
+    const normalized = normalizeWebsiteUrl(website);
+    if (!normalized.ok) { setWebErr(normalized.error); websiteRef.current?.focus(); return; }
+    const site = normalized.value;
+    if (!site) { setWebErr('Enter the website address first.'); websiteRef.current?.focus(); return; }
+    setWebErr('');
     setWebStatus('reading');
     setWebNote('Reading your website… this usually takes a few seconds.');
     const forBusiness = businessName.trim();
-    const result = await buildDemoFromUrl(site, forBusiness || 'This business');
-    if (website.trim() !== site || businessName.trim() !== forBusiness) {
-      clearWebLines('Website/business changed while reading — read it again for the current business.');
-      return;
-    }
-    if (result.ok) {
-      setWebLines(result.lines);
-      setWebSource('website');
-      setWebStatus('ready');
-      setShowPaste(false);
-      setWebNote(
-        `${result.lines.length} facts read from ${result.url}${result.usedGemini ? ' — polished by AI' : ' (AI unavailable, used the site text as written)'}. Review them below; they become the agent's knowledge.`,
-      );
-    } else {
-      // A failed re-read must not keep the previous site's facts.
-      setWebLines([]);
-      setWebStatus('failed');
-      setShowPaste(true);
-      setWebNote(result.reason);
-    }
+    startRegisteredRead(
+      { kind: 'website', site, businessName: forBusiness, industry, pasteText },
+      async (): Promise<GuidedReadOutcome> => {
+        let result: Awaited<ReturnType<typeof buildDemoFromUrl>>;
+        try {
+          result = await buildDemoFromUrl(site, forBusiness || 'This business');
+        } catch {
+          // A throw used to strand webStatus='reading' — the Read
+          // button stayed disabled forever with no paste fallback.
+          return {
+            ok: false, lines: [], source: 'website', showPaste: true,
+            note: 'The website could not be read just now. Try again, or paste the website text below.',
+          };
+        }
+        if (result.ok) {
+          return {
+            ok: true, lines: result.lines, source: 'website', showPaste: false,
+            note: `${result.lines.length} facts read from ${result.url}${result.usedGemini ? ' — polished by AI' : ' (AI unavailable, used the site text as written)'}. Review them below; they become the agent's knowledge.`,
+          };
+        }
+        return { ok: false, lines: [], source: 'website', showPaste: true, note: result.reason };
+      },
+    );
   }
 
-  async function usePastedText() {
-    if (pasteText.trim().length < 40) { setErr('Paste a bit more text from the website (at least a few sentences).'); return; }
-    setErr('');
+  function usePastedText() {
+    if (webStatus === 'reading') return;
+    if (pasteText.trim().length < 40) { setWebErr('Paste a bit more text from the website (at least a few sentences).'); return; }
+    setWebErr('');
     setWebStatus('reading');
     setWebNote('Turning the pasted text into agent knowledge…');
     const forBusiness = businessName.trim();
-    const built = await buildDemoKnowledge(pasteText, forBusiness || 'This business');
-    if (businessName.trim() !== forBusiness) {
-      clearWebLines('Business changed while building — use the pasted text again.');
-      return;
-    }
-    setWebLines(built.lines);
-    setWebSource('pasted');
-    setWebStatus('ready');
-    setWebNote(`${built.lines.length} facts taken from the text you pasted${built.usedGemini ? ' — polished by AI' : ''}. Review them below; they become the agent's knowledge.`);
+    const forPaste = pasteText;
+    startRegisteredRead(
+      { kind: 'pasted', site: '', businessName: forBusiness, industry, pasteText: forPaste },
+      async (): Promise<GuidedReadOutcome> => {
+        let built: Awaited<ReturnType<typeof buildDemoKnowledge>>;
+        try {
+          built = await buildDemoKnowledge(forPaste, forBusiness || 'This business');
+        } catch {
+          return {
+            ok: false, lines: [], source: 'pasted', showPaste: true,
+            note: 'The pasted text could not be turned into knowledge just now — tap “Use pasted text” to try again.',
+          };
+        }
+        return {
+          ok: true, lines: built.lines, source: 'pasted', showPaste: true,
+          note: `${built.lines.length} facts taken from the text you pasted${built.usedGemini ? ' — polished by AI' : ''}. Review them below; they become the agent's knowledge.`,
+        };
+      },
+    );
   }
 
   function pickIndustry(v: string) {
-    if (v !== industry && webLines.length > 0) clearWebLines();
+    // After Create, the pills stayed live: tapping one jumped the
+    // finished build back to the business step with every field
+    // filled, one Next + Create away from a duplicate agent. And
+    // tapping the already-selected pill on the form step kicked the
+    // seller back a step for no reason.
+    if (step === 'done' || creatingRef.current) return;
+    if (v === industry && step !== 'industry') return;
+    if (v !== industry) clearPendingGuidedRead(draftKey);
+    // Captured facts were cleared silently: the seller created the
+    // agent believing the website knowledge was still attached.
+    if (v !== industry && webLines.length > 0) {
+      clearWebLines('Industry changed — the captured facts were cleared. Read the website or use the pasted text again.');
+    }
+    const upd = industryChangeUpdate({ from: industry, to: v, businessName, voiceGoal: goal, chatbotGoal: '' });
     setIndustry(v);
-    const t = industryTemplate(v);
-    setGoal(t.voiceGoal);
-    setStep('business');
+    setGoal(upd.voiceGoal);
+    if (v !== industry && step === 'form') {
+      setGoalNote(upd.kept.length
+        ? 'Industry changed. Your edited goal was kept — only the industry changed.'
+        : `Industry changed — the goal now uses the "${v}" template. You can edit it.`);
+    }
+    // Changing industry from the form keeps the seller on the form
+    // (business name is already answered); earlier steps still ask it.
+    setStep(step === 'form' ? 'form' : 'business');
   }
 
   function submitBusiness() {
-    if (!businessName.trim()) { setErr('Please enter the business name.'); return; }
-    setErr('');
-    setStep('form');
-  }
-
-  function submitForm() {
-    if (!agentName.trim()) { setErr('Agent name is required.'); return; }
-    if (!goal.trim()) { setErr('Please describe what this assistant should do.'); return; }
-    const site = website.trim();
-    if (site && !/^https?:\/\//i.test(site) && !site.includes('.')) {
-      setErr('Please enter a full website address, e.g. https://yourwebsite.com');
+    // Junk names ("!!!", "123") created a client and a greeting
+    // "Welcome to !!!" — same any-script letter rule as client
+    // signup / seller landing.
+    if (!businessName.trim() || !/\p{L}/u.test(businessName)) {
+      fieldError('business', 'Please enter the real business name.');
       return;
     }
     setErr('');
-    const id = p.onCreate({
-      businessName: businessName.trim(),
-      industry,
-      agentType,
-      agentName: agentName.trim(),
-      website: site,
-      goal: goal.trim(),
-      knowledge: webLines.length > 0 ? webLines : undefined,
-      knowledgeSource: webLines.length > 0 ? webSource : undefined,
-    });
+    setErrField(null);
+    if (!agentName.trim()) setAgentName('Sarah');
+    setFormStep('agent');
+    setStep('form');
+  }
+
+  async function submitForm() {
+    // Ref guard: the creating state is stale in a same-tick double
+    // click, which created two agents/clients.
+    if (creatingRef.current) return;
+    if (webStatus === 'reading') {
+      setErr('Still reading the website — wait for the facts to appear, then tap Create so they are saved with the agent.');
+      return;
+    }
+    if (!industry.trim()) { setErr('Choose your industry first.'); setErrField(null); setStep('industry'); return; }
+    if (!businessName.trim() || !/\p{L}/u.test(businessName)) {
+      setStep('business');
+      // The business input mounts with the step change; focus after it.
+      window.setTimeout(() => fieldError('business', 'Please enter the real business name.'), 0);
+      return;
+    }
+    if (!agentName.trim() || !/\p{L}/u.test(agentName)) {
+      setFormStep('agent');
+      window.setTimeout(() => fieldError('agent', 'Please enter a real agent name, like Sarah.'), 0);
+      return;
+    }
+    if (!goal.trim()) { setFormStep('goal'); window.setTimeout(() => fieldError('goal', 'Please describe what this assistant should do.'), 0); return; }
+    const normalizedSite = normalizeWebsiteUrl(website);
+    if (!normalizedSite.ok) { setFormStep('website'); setWebErr(normalizedSite.error); window.setTimeout(() => websiteRef.current?.focus(), 0); return; }
+    const site = normalizedSite.value;
+    setErr('');
+    setErrField(null);
+    creatingRef.current = true;
+    setCreating(true);
+    let created: CreatedRecord;
+    let ok: boolean;
+    try {
+      created = p.onCreate({
+        businessName: businessName.trim(),
+        industry,
+        agentType,
+        agentName: agentName.trim(),
+        website: site,
+        goal: goal.trim(),
+        knowledge: webLines.length > 0 ? webLines : undefined,
+        knowledgeSource: webLines.length > 0 ? webSource : undefined,
+      });
+      // The draft is cleared and success claimed only after the server
+      // confirms the client/agent/knowledge writes. On failure the form
+      // (and its autosaved draft) stays exactly as typed for a retry.
+      ok = created.saveDone ? await created.saveDone : true;
+    } catch {
+      // A throw/rejection used to strand creating=true: Create stayed
+      // disabled forever with no error.
+      creatingRef.current = false;
+      setCreating(false);
+      setErr('Your agent could not be saved — your answers are still here; check the error above and tap Create again.');
+      return;
+    }
+    creatingRef.current = false;
+    setCreating(false);
+    if (!ok) {
+      setErr('Your agent could not be saved — nothing was created. Your answers are still here; check the error above and tap Create again.');
+      return;
+    }
+    draftClearedRef.current = true;
+    clearPendingGuidedRead(draftKey);
     clearGuidedDraft(draftKey);
     saveGuidedAgentType(draftKey, null);
     setCreatedName(agentName.trim());
     setStep('done');
-    p.onCreated(id);
+    p.onCreated(created.id);
   }
 
   function reset() {
+    draftClearedRef.current = true;
+    clearPendingGuidedRead(draftKey);
     clearGuidedDraft(draftKey);
     saveGuidedAgentType(draftKey, null);
     setStep('industry');
@@ -247,6 +489,9 @@ export function GuidedBuilder(p: GuidedProps) {
     setGoal('');
     setCreatedName('');
     setErr('');
+    setErrField(null);
+    setGoalNote('');
+    setWebErr('');
     setWebStatus('idle');
     setWebNote('');
     setWebLines([]);
@@ -264,7 +509,7 @@ export function GuidedBuilder(p: GuidedProps) {
         {webStatus === 'ready' && webLines.length > 0 && (
           <div className="card wide">
             <strong className="small">KNOWLEDGE FROM {webSource === 'website' ? 'YOUR WEBSITE' : 'PASTED TEXT'} ({webLines.length} facts)</strong>
-            <ul className="small">
+            <ul className="small" style={{ overflowWrap: 'anywhere' }}>
               {webLines.slice(0, 5).map((l) => (
                 <li key={l}>{l}</li>
               ))}
@@ -276,6 +521,8 @@ export function GuidedBuilder(p: GuidedProps) {
           <label className="block">PASTE YOUR WEBSITE TEXT
             <textarea
               rows={5}
+              disabled={formLocked}
+              maxLength={STUDIO_CAPS.kbContent}
               value={pasteText}
               onChange={(e) => changePasteText(e.target.value)}
               placeholder="Paste homepage text — services, prices, hours, address, phone."
@@ -285,7 +532,7 @@ export function GuidedBuilder(p: GuidedProps) {
         )}
         {showPaste && (
           <div className="cta-row">
-            <button className="btn small" type="button" onClick={usePastedText} disabled={webStatus === 'reading'}>
+            <button className="btn small" type="button" onClick={usePastedText} disabled={formLocked || webStatus === 'reading'}>
               Use pasted text
             </button>
           </div>
@@ -306,6 +553,8 @@ export function GuidedBuilder(p: GuidedProps) {
             key={i.name}
             type="button"
             className={`industry-pill ${industry === i.name ? 'selected' : ''}`}
+            aria-pressed={industry === i.name}
+            disabled={formLocked}
             onClick={() => pickIndustry(i.name)}
           >
             {i.name}
@@ -320,34 +569,21 @@ export function GuidedBuilder(p: GuidedProps) {
           {step === 'business' && (
             <div className="ai-inline-row">
               <input
+                ref={businessRef}
+                disabled={formLocked}
+                maxLength={STUDIO_CAPS.businessName}
                 value={businessName}
                 onChange={(e) => changeBusinessName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && submitBusiness()}
                 placeholder="e.g. Bright Services"
                 aria-label="Business name"
+                aria-invalid={errField === 'business' || undefined}
+                aria-describedby={errField === 'business' ? 'guided-business-err' : undefined}
               />
-              <button className="btn primary" onClick={submitBusiness}>Next</button>
+              <button className="btn primary" disabled={formLocked} onClick={submitBusiness}>Next</button>
             </div>
           )}
-          {step === 'business' && (
-            <div className="card wide ai-agent-form" style={{ marginTop: 10 }}>
-              <label className="block">WEBSITE (optional)
-                <input
-                  value={website}
-                  onChange={(e) => changeWebsite(e.target.value)}
-                  placeholder="https://yourwebsite.com"
-                  aria-label="Website (optional)"
-                />
-              </label>
-              <div className="cta-row">
-                <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
-                  {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
-                </button>
-              </div>
-              {webNote && <p className="muted small">{webNote}</p>}
-              {renderWebResult()}
-            </div>
-          )}
+          {step === 'business' && err && <p className="err small" role="alert" id="guided-business-err">{err}</p>}
         </>
       )}
 
@@ -355,65 +591,75 @@ export function GuidedBuilder(p: GuidedProps) {
         <>
           <div className="bubble user">{businessName}</div>
           <div className="bubble agent">
-            Details for your {industry} business — fill these in and I&apos;ll create your agent.
+            {step === 'done' ? 'All set.' : formStep === 'agent' ? 'What should we call your agent?' : formStep === 'website' ? 'What is the business website? (optional)' : 'What should this assistant do?'}
           </div>
-          <div className="bubble agent muted small">Agent type: {typeLabel(agentType)} (you can change it in Studio).</div>
 
           <div className="card wide ai-agent-form">
+            {step === 'form' && formStep === 'agent' && (<>
             <label className="block">AGENT NAME *
-              <input
-                value={agentName}
-                onChange={(e) => setAgentName(e.target.value)}
-                placeholder="e.g. Sarah"
-                aria-label="Agent name"
-              />
-            </label>
-            <label className="block">WEBSITE (optional)
-              <input
-                value={website}
-                onChange={(e) => changeWebsite(e.target.value)}
-                placeholder="https://yourwebsite.com"
-                aria-label="Website (optional)"
-              />
+              <input ref={agentRef} disabled={formLocked} maxLength={STUDIO_CAPS.name} value={agentName}
+                onChange={(e) => { setAgentName(e.target.value); clearFieldError('agent'); }}
+                onKeyDown={(e) => e.key === 'Enter' && setFormStep('website')}
+                placeholder="e.g. Sarah" aria-label="Agent name"
+                aria-invalid={errField === 'agent' || undefined}
+                aria-describedby={errField === 'agent' ? 'guided-form-err' : undefined} />
             </label>
             <div className="cta-row">
-              <button className="btn small" type="button" onClick={readWebsite} disabled={webStatus === 'reading'}>
+              <button className="btn ghost" disabled={creating} onClick={() => setStep('business')}>← Back</button>
+              <button className="btn primary" disabled={formLocked} onClick={() => { if (!agentName.trim() || !/\p{L}/u.test(agentName)) { fieldError('agent', 'Please enter a real agent name, like Sarah.'); return; } setErr(''); setFormStep('website'); }}>Next</button>
+            </div>
+            </>)}
+            {step === 'form' && formStep === 'website' && (<>
+            <label className="block">WEBSITE (optional)
+              <input ref={websiteRef} disabled={formLocked} maxLength={STUDIO_CAPS.website} value={website}
+                onChange={(e) => changeWebsite(e.target.value)} placeholder="https://yourwebsite.com"
+                aria-label="Website (optional)" aria-invalid={webErr ? true : undefined}
+                aria-describedby={webErr ? 'guided-web-err' : undefined} />
+            </label>
+            <div className="cta-row">
+              <button className="btn small" type="button" onClick={readWebsite} disabled={formLocked || webStatus === 'reading'}>
                 {webStatus === 'reading' ? 'Reading website…' : 'Read website — build knowledge in 30 seconds'}
               </button>
             </div>
-            {webNote && <p className="muted small">{webNote}</p>}
+            {webNote && <p className="muted small" role="status" style={{ overflowWrap: 'anywhere' }}>{webNote}</p>}
+            {webErr && <p className="err small" role="alert" id="guided-web-err">{webErr}</p>}
             {renderWebResult()}
+            <div className="cta-row">
+              <button className="btn ghost" disabled={creating} onClick={() => setFormStep('agent')}>← Back</button>
+              <button className="btn primary" disabled={formLocked || webStatus === 'reading'} onClick={() => setFormStep('goal')}>{website.trim() ? 'Next' : 'Skip'}</button>
+            </div>
+            </>)}
+            {step === 'form' && formStep === 'goal' && (<>
             <label className="block">WHAT SHOULD THIS ASSISTANT DO?
-              <textarea
-                rows={4}
-                value={goal}
-                onChange={(e) => setGoal(e.target.value)}
+              <textarea ref={goalRef} rows={4} disabled={formLocked} maxLength={STUDIO_CAPS.voiceGoal} value={goal}
+                onChange={(e) => { setGoal(e.target.value); clearFieldError('goal'); }}
                 placeholder="e.g. Answer calls, take orders, notify the team."
                 aria-label="What should this assistant do?"
-              />
+                aria-invalid={errField === 'goal' || undefined}
+                aria-describedby={errField === 'goal' ? 'guided-form-err' : undefined} />
             </label>
+            {goalNote && <p className="muted small" role="status">{goalNote}</p>}
             <div className="cta-row">
-              <button className="btn small" onClick={() => setGoal(suggestGoal(industry, businessName.trim(), 'voice'))}>
-                Let AI Suggest
-              </button>
+              <button className="btn small" disabled={formLocked} onClick={() => { const suggestion = suggestGoal(industry, businessName.trim(), 'voice'); if (goal.trim() && goal.trim() !== suggestion && !window.confirm('Replace your edited goal text with the suggestion?')) return; setGoal(suggestion); clearFieldError('goal'); setGoalNote('Suggestion applied (local template — no AI call was made).'); }}>Let AI Suggest</button>
             </div>
-            {step === 'form' && (
-              <button className="btn primary big" onClick={submitForm}>Create Agent &amp; Chatbot</button>
-            )}
+            <div className="cta-row">
+              <button className="btn ghost" disabled={creating} onClick={() => setFormStep('website')}>← Back</button>
+              <button className="btn primary big" disabled={creating || webStatus === 'reading'} onClick={submitForm}>{creating ? 'Creating…' : agentType === 'voice' ? 'Create Call Agent' : agentType === 'chat' ? 'Create Chatbot' : 'Create Agent & Chatbot'}</button>
+            </div>
+            </>)}
             {step === 'done' && (
               <>
                 <div className="bubble agent">
-                  Your AI Call Agent &amp; Chatbot &ldquo;{createdName}&rdquo; is ready. I&apos;m opening Agent
-                  Builder now&hellip;
+                  Your {agentType === 'voice' ? 'AI Call Agent' : agentType === 'chat' ? 'Chatbot' : 'AI Call Agent & Chatbot'} &ldquo;{createdName}&rdquo; is ready. I&apos;m opening Agent Builder now&hellip;
                 </div>
                 <button className="btn" onClick={reset}>Create Another Agent</button>
               </>
             )}
-            {err && <p className="err">{err}</p>}
+            {err && <p className="err" role="alert" id="guided-form-err">{err}</p>}
           </div>
         </>
       )}
-      {err && step !== 'form' && <p className="err">{err}</p>}
+      {err && step === 'industry' && <p className="err" role="alert">{err}</p>}
     </div>
   );
 }
@@ -451,22 +697,50 @@ export function findProspects(
   count: number,
   city = '',
 ): FinderResult[] {
-  const terms = niche.toLowerCase().split(/\s+/).filter(Boolean).map(stem);
+  const terms = [...new Set(niche.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem))];
   const cityNorm = city.trim().toLowerCase();
-  const scored = prospects
+  // Whole-word matching only: substring hits sent outreach drafts to
+  // the wrong businesses ("art" matched Smart Cuts, "spa" matched
+  // Spalding Dental, city "London" matched Londonderry Salon).
+  const wordsOf = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const scored = (prospects ?? [])
+    .filter((pr) => pr && typeof pr.businessName === 'string' && typeof pr.industry === 'string')
     .filter((pr) => {
       if (!cityNorm) return true;
-      const prospectCity = (pr.city ?? '').trim().toLowerCase();
-      return prospectCity === cityNorm || pr.businessName.toLowerCase().includes(cityNorm);
+      const prospectCity = (typeof pr.city === 'string' ? pr.city : '').trim().toLowerCase();
+      if (prospectCity === cityNorm) return true;
+      // Multiword city ("New York") as a whole phrase in the name,
+      // never as a substring of a longer word.
+      const nameWords = wordsOf(pr.businessName);
+      const cityWords = wordsOf(cityNorm);
+      return cityWords.length > 0
+        && nameWords.some((_, i) => cityWords.every((w, j) => nameWords[i + j] === w));
     })
     .map((pr) => {
-      const hay = `${pr.businessName} ${pr.industry}`.toLowerCase();
-      const hits = terms.filter((t) => hay.includes(t) || hay.split(/[^a-z]+/).some((w) => stem(w) === t)).length;
+      const words = wordsOf(`${pr.businessName} ${pr.industry}`);
+      const hits = terms.filter((t) => words.some((w) => w === t || stem(w) === t)).length;
       return { pr, hits };
     })
     .filter((x) => x.hits > 0)
     .sort((a, b) => b.hits - a.hits);
-  return scored.slice(0, count).map((x) => ({ businessName: x.pr.businessName, email: x.pr.email, industry: x.pr.industry }));
+  // The query asks for emails: a prospect with no usable email (or a
+  // duplicate of one already listed) is a dead result row. Dedupe
+  // AFTER niche/city filtering — deduping first let a non-matching
+  // prospect with the same email (same owner, second business) hide
+  // the matching one, and the finder reported zero results.
+  const seenEmails = new Set<string>();
+  const results: FinderResult[] = [];
+  for (const { pr } of scored) {
+    const email = (typeof pr.email === 'string' ? pr.email : '').trim();
+    const emailKey = email.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailKey) || seenEmails.has(emailKey)) continue;
+    seenEmails.add(emailKey);
+    // Trimmed email: the stored value could carry spaces, which broke
+    // the mailto link and the copied list.
+    results.push({ businessName: pr.businessName, email, industry: pr.industry });
+    if (results.length >= count) break;
+  }
+  return results;
 }
 
 interface FinderBlockProps {
@@ -493,6 +767,7 @@ export function csvCell(value: string): string {
 
 export function FinderResults(p: FinderBlockProps) {
   const [copied, setCopied] = useState('');
+  const [copiedIsError, setCopiedIsError] = useState(false);
   const [sourceFor, setSourceFor] = useState<string | null>(null);
   const [draftFor, setDraftFor] = useState<string | null>(null);
 
@@ -511,8 +786,10 @@ export function FinderResults(p: FinderBlockProps) {
     try {
       await navigator.clipboard.writeText(outreachDraftText(draftForResult(r)));
       setCopied(`Email draft for ${r.businessName} copied — paste it into Gmail.`);
+      setCopiedIsError(false);
     } catch {
       setCopied('Copy failed — please select the draft text and copy it manually.');
+      setCopiedIsError(true);
     }
   }
 
@@ -521,8 +798,10 @@ export function FinderResults(p: FinderBlockProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied('Copied all emails.');
+      setCopiedIsError(false);
     } catch {
       setCopied('Copy failed — please select the list and copy it manually.');
+      setCopiedIsError(true);
     }
   }
 
@@ -536,8 +815,12 @@ export function FinderResults(p: FinderBlockProps) {
     aEl.href = url;
     aEl.download = 'leads.csv';
     aEl.click();
-    URL.revokeObjectURL(url);
-    setCopied('List exported as leads.csv.');
+    // Revoking synchronously can cancel the download in some browsers.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    // The download itself cannot be confirmed from here — say so
+    // instead of claiming the file definitely landed.
+    setCopied('Export started — check your downloads for leads.csv.');
+    setCopiedIsError(false);
   }
 
   return (
@@ -546,14 +829,19 @@ export function FinderResults(p: FinderBlockProps) {
         <strong>
           {p.results.length} result{p.results.length === 1 ? '' : 's'} for &ldquo;{p.query}&rdquo;
         </strong>
-        <div className="row-actions">
-          <button className="btn small" onClick={copyAll}>Copy all</button>
-          <button className="btn small" onClick={exportList}>Export list</button>
-        </div>
+        {/* No results: Copy/Export claimed success ("Copied all
+            emails.") for an empty list — hide them until there is
+            something to copy. */}
+        {p.results.length > 0 && (
+          <div className="row-actions">
+            <button className="btn small" onClick={copyAll}>Copy all</button>
+            <button className="btn small" onClick={exportList}>Export list</button>
+          </div>
+        )}
       </div>
       {p.results.length === 0 ? (
         <p className="muted">
-          No matches in your prospects. Add prospects, or wait for live web search (Setup pending).
+          No matches in your prospects. Add prospects to search them here.
         </p>
       ) : (
         <ul className="list">
@@ -570,8 +858,8 @@ export function FinderResults(p: FinderBlockProps) {
                 {draftFor === r.email && (
                   <div className="outreach-draft">
                     <div className="muted small">Subject</div>
-                    <strong>{draft.subject}</strong>
-                    <pre className="outreach-draft-body">{draft.body}</pre>
+                    <strong style={{ overflowWrap: 'anywhere' }}>{draft.subject}</strong>
+                    <pre className="outreach-draft-body" style={{ overflowWrap: 'anywhere' }}>{draft.body}</pre>
                     <div className="row-actions">
                       <button className="btn small" onClick={() => copyDraft(r)}>Copy email</button>
                       <a
@@ -600,7 +888,7 @@ export function FinderResults(p: FinderBlockProps) {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Website
+                  Search web
                 </a>
                 <button className="btn small" onClick={() => setSourceFor(sourceFor === r.email ? null : r.email)}>Source</button>
               </div>
@@ -610,7 +898,7 @@ export function FinderResults(p: FinderBlockProps) {
         </ul>
       )}
       {p.note && <p className="muted small">{p.note}</p>}
-      {copied && <p className="ok">{copied}</p>}
+      {copied && <p className={copiedIsError ? 'err' : 'ok'} role={copiedIsError ? 'alert' : 'status'}>{copied}</p>}
     </div>
   );
 }
@@ -653,20 +941,10 @@ interface AIHomeProps {
   /** Public demo sandbox: AI answers via the anon rate-limited proxy,
    *  never via whatever seller session is signed in in this browser. */
   demoMode?: boolean;
-  onCreate: (input: GuidedAgentInput) => string;
+  onCreate: (input: GuidedAgentInput) => CreatedRecord;
   onCreated: (agentId: string) => void;
   onOpenAdvanced: () => void;
   onLogout?: () => void;
-}
-
-function detectType(text: string): AgentType {
-  const t = text.toLowerCase();
-  const wantsCall = /\b(call|calls|phone|voice|calling)\b/.test(t);
-  const wantsChat = /\b(chat|chatbot|website|whatsapp|message|messages)\b/.test(t);
-  if (/\bboth\b/.test(t) || (wantsCall && wantsChat)) return 'both';
-  if (wantsCall) return 'voice';
-  if (wantsChat) return 'chat';
-  return 'both';
 }
 
 function plural(n: number, word: string): string {
@@ -684,18 +962,52 @@ function uid(): string {
 function chatHistoryKey(sellerId?: string): string {
   return `aw-ai-home-chats:${sellerId ?? 'demo'}`;
 }
-function loadChatHistory(sellerId?: string): ChatRecord[] {
+export function loadChatHistory(sellerId?: string): ChatRecord[] {
   try {
     const raw = window.localStorage.getItem(chatHistoryKey(sellerId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (c): c is ChatRecord =>
-        Boolean(c) && typeof c === 'object'
-        && typeof (c as ChatRecord).id === 'string'
-        && typeof (c as ChatRecord).title === 'string'
-        && ['build', 'finder', 'ask'].includes((c as ChatRecord).kind),
-    ).slice(0, 30);
+    // Deep-validate: a corrupt record (messages/results not arrays of
+    // the right shape) used to crash AI Home on every mount — the
+    // seller could never get past it without clearing storage.
+    const clean: ChatRecord[] = [];
+    const seenIds = new Set<string>();
+    for (const c of parsed) {
+      if (!c || typeof c !== 'object') continue;
+      const r = c as ChatRecord;
+      if (typeof r.id !== 'string' || !r.id || typeof r.title !== 'string') continue;
+      // Duplicate ids (corrupt storage) broke React keys and made
+      // open/update hit two chats at once; first copy wins.
+      if (seenIds.has(r.id)) continue;
+      seenIds.add(r.id);
+      if (!['build', 'finder', 'ask'].includes(r.kind)) continue;
+      clean.push({
+        id: r.id,
+        title: r.title,
+        kind: r.kind,
+        agentType: r.agentType === 'voice' || r.agentType === 'chat' || r.agentType === 'both' ? r.agentType : undefined,
+        prompt: typeof r.prompt === 'string' ? r.prompt : '',
+        // Capped like the chat count: an unbounded restored transcript
+        // re-saved on every mount eventually blew the storage quota,
+        // after which ALL history silently stopped persisting.
+        messages: Array.isArray(r.messages)
+          ? r.messages
+              .filter((m) => m && (m.role === 'user' || m.role === 'agent') && typeof m.text === 'string')
+              .slice(-100)
+              .map((m) => ({ ...m, text: m.text.slice(0, 8000) }))
+          : undefined,
+        results: Array.isArray(r.results)
+          ? r.results
+              .filter((x) => x && typeof x.businessName === 'string' && typeof x.email === 'string' && typeof x.industry === 'string')
+              .slice(0, 50)
+          : undefined,
+        requested: typeof r.requested === 'number' && Number.isFinite(r.requested) ? r.requested : undefined,
+        note: typeof r.note === 'string' ? r.note : undefined,
+        city: typeof r.city === 'string' ? r.city : undefined,
+      });
+      if (clean.length >= 30) break;
+    }
+    return clean;
   } catch {
     return [];
   }
@@ -727,7 +1039,29 @@ export default function AIHome(p: AIHomeProps) {
   useEffect(() => {
     saveAiHomeActiveChat(p.sellerId ?? 'demo', activeId);
   }, [activeId, p.sellerId]);
-  const [prompt, setPrompt] = useState('');
+  // Which pre-existing build chat may claim the legacy shared draft.
+  // A brand-new build must open blank, never steal the previous build.
+  const [legacyClaimFor, setLegacyClaimFor] = useState<string | null>(() => {
+    const saved = loadAiHomeActiveChat(p.sellerId ?? 'demo');
+    return saved && chats.some((c) => c.id === saved && c.kind === 'build') ? saved : null;
+  });
+  // Unsent prompt survives leaving AI Home (Advanced Dashboard unmounts
+  // this view) — same standing draft rule as the guided build.
+  const [prompt, setPrompt] = useState(() => {
+    try { return window.localStorage.getItem(`aw-ai-home-prompt:${p.sellerId ?? 'demo'}`) ?? ''; } catch { return ''; }
+  });
+  const promptOwnerRef = useRef(p.sellerId);
+  useEffect(() => {
+    if (promptOwnerRef.current !== p.sellerId) {
+      promptOwnerRef.current = p.sellerId;
+      try { setPrompt(window.localStorage.getItem(`aw-ai-home-prompt:${p.sellerId ?? 'demo'}`) ?? ''); } catch { setPrompt(''); }
+      return;
+    }
+    try {
+      if (prompt) window.localStorage.setItem(`aw-ai-home-prompt:${p.sellerId ?? 'demo'}`, prompt);
+      else window.localStorage.removeItem(`aw-ai-home-prompt:${p.sellerId ?? 'demo'}`);
+    } catch { /* storage blocked — draft stays in memory */ }
+  }, [prompt, p.sellerId]);
   const [navOpen, setNavOpen] = useState(false);
   const [initialType, setInitialType] = useState<AgentType>(() => loadGuidedAgentType(p.sellerId ?? 'demo') ?? 'both');
   const [seedPrompt, setSeedPrompt] = useState('');
@@ -735,6 +1069,7 @@ export default function AIHome(p: AIHomeProps) {
   const [listening, setListening] = useState(false);
   const [micHint, setMicHint] = useState('');
   const [asking, setAsking] = useState(false);
+  const askingRef = useRef(false);
   const [aiStatus, setAiStatus] = useState<GeminiConnectionStatus>(() => getGeminiStatus());
   useEffect(() => {
     let alive = true;
@@ -742,6 +1077,16 @@ export default function AIHome(p: AIHomeProps) {
     return () => { alive = false; };
   }, []);
   const recogRef = useRef<{ stop: () => void } | null>(null);
+  // Leaving AI Home must not leave the mic running.
+  useEffect(() => () => { try { recogRef.current?.stop(); } catch { /* already stopped */ } }, []);
+
+  const askEndRef = useRef<HTMLDivElement | null>(null);
+  const askMsgCount = chats.find((c) => c.id === activeId && c.kind === 'ask')?.messages?.length ?? 0;
+  // Long ask chats grow past the fold (transcript has no inner scroll):
+  // bring the newest message / typing bubble into view.
+  useEffect(() => {
+    if (askMsgCount > 0) askEndRef.current?.scrollIntoView({ block: 'end' });
+  }, [askMsgCount, asking]);
 
   const active = chats.find((c) => c.id === activeId) ?? null;
   const firstName = (p.sellerName.trim().split(/\s+/)[0] || 'Seller');
@@ -750,6 +1095,7 @@ export default function AIHome(p: AIHomeProps) {
     const id = uid();
     setChats((cs) => [{ id, title: `Build ${typeLabel(type)}`, kind: 'build', prompt: text, agentType: type }, ...cs]);
     setActiveId(id);
+    setLegacyClaimFor(null);
     setInitialType(type);
     setSeedPrompt(text);
     setChatKey((k) => k + 1);
@@ -762,7 +1108,7 @@ export default function AIHome(p: AIHomeProps) {
     const results = findProspects(p.prospects, parsed.niche, parsed.count, parsed.city);
     const note =
       results.length < parsed.count
-        ? `Showing ${results.length} matching prospect${results.length === 1 ? '' : 's'} from your list${parsed.city ? ` in ${parsed.city} (city filter uses the city saved on each prospect)` : ''}. Live web search will find more once a search backend is connected (Setup pending).`
+        ? `Showing ${results.length} matching prospect${results.length === 1 ? '' : 's'} from your list${parsed.city ? ` in ${parsed.city} (city filter uses the city saved on each prospect)` : ''}.`
         : 'Matched from your Prospects list.';
     const id = uid();
     setChats((cs) => [{
@@ -779,12 +1125,9 @@ export default function AIHome(p: AIHomeProps) {
     setPrompt('');
   }
 
-  function isBuildIntent(text: string): boolean {
-    return /\b(build|create|make|setup|set up|new agent)\b/i.test(text)
-      && /\b(agent|chatbot|call|bot|assistant)\b/i.test(text);
-  }
-
   async function startAsk(text: string) {
+    if (askingRef.current) return;
+    askingRef.current = true;
     const existing = active?.kind === 'ask' ? active : null;
     const id = existing?.id ?? uid();
     const history: ChatTurn[] = (existing?.messages ?? []).map((m) => ({ role: m.role, text: m.text }));
@@ -803,7 +1146,9 @@ export default function AIHome(p: AIHomeProps) {
     }
     setPrompt('');
     setAsking(true);
-    const ai = await askSellerAssistant(text, {
+    let ai: Awaited<ReturnType<typeof askSellerAssistant>> = null;
+    try {
+      ai = await askSellerAssistant(text, {
       sellerName: p.sellerName,
       brandName: p.brandName,
       agentCount: p.agentCount,
@@ -811,6 +1156,7 @@ export default function AIHome(p: AIHomeProps) {
       leadCount: p.leadCount,
       forceAnon: p.demoMode,
     }, history);
+    } catch { ai = null; } // a throw must not strand asking=true (send disabled forever)
     // A first successful proxy answer flips the honest status to ready.
     setAiStatus(getGeminiStatus());
     const failure = ai ? null : getLastGeminiFailure();
@@ -829,23 +1175,29 @@ export default function AIHome(p: AIHomeProps) {
       ? { role: 'agent', text: ai.text, source: 'ai' }
       : { role: 'agent', source: 'offline', text: offlineText };
     setChats((cs) => cs.map((c) => (c.id === id ? { ...c, messages: [...(c.messages ?? withUser), reply] } : c)));
+    askingRef.current = false;
     setAsking(false);
   }
 
   function submitPrompt(e: React.FormEvent) {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text || asking) return;
-    if (parseFinderQuery(text)) startFinder(text);
-    else if (isBuildIntent(text)) startBuild(detectType(text), text);
-    else void startAsk(text);
+    if (!text) return;
+    // An in-flight ask must not dead-end the whole home screen: build
+    // and finder prompts still work; only another ask waits.
+    if (parseFinderQuery(text)) { setMicHint(''); startFinder(text); }
+    else if (isBuildIntent(text)) { setMicHint(''); startBuild(detectAgentType(text), text); }
+    else if (!asking) { setMicHint(''); void startAsk(text); }
+    // Enter during an in-flight answer used to swallow the question
+    // silently (send button disabled, no reason shown).
+    else setMicHint('Ava is still answering — wait for the reply, then send your question.');
   }
 
   function newChat() {
-    // A deliberate fresh start clears any saved in-progress build, so the
-    // next GuidedBuilder opens blank instead of restoring the old draft.
-    clearGuidedDraft(p.sellerId ?? 'demo');
-    saveGuidedAgentType(p.sellerId ?? 'demo', null);
+    // New Chat only goes home — it must not delete an in-progress build.
+    // That build keeps its own per-chat draft and resumes from the chat
+    // list; a fresh build chat opens blank on its own draft scope.
+    setLegacyClaimFor(null);
     setActiveId(null);
     setPrompt('');
     setSeedPrompt('');
@@ -856,7 +1208,8 @@ export default function AIHome(p: AIHomeProps) {
   function openChat(c: ChatRecord) {
     setActiveId(c.id);
     if (c.kind === 'build') {
-      setInitialType(c.agentType ?? loadGuidedAgentType(p.sellerId ?? 'demo') ?? 'both');
+      setLegacyClaimFor(c.id);
+      setInitialType(c.agentType ?? 'both');
       setSeedPrompt(c.prompt);
       setChatKey((k) => k + 1);
     }
@@ -882,15 +1235,22 @@ export default function AIHome(p: AIHomeProps) {
         start: () => void;
         stop: () => void;
       };
-      rec.lang = 'en-US';
+      // Same listening language the seller picked for Ava on the landing
+      // page (en-US garbles Urdu/Roman Urdu speech).
+      let savedLang = '';
+      try { savedLang = window.localStorage.getItem('ava-rec-lang') ?? ''; } catch { /* ignore */ }
+      rec.lang = savedLang === 'ur-PK' || savedLang === 'en-US'
+        ? savedLang
+        : /^ur/i.test(navigator.language || '') ? 'ur-PK' : 'en-US';
       rec.onresult = (e) => {
         const t = e.results[0]?.[0]?.transcript ?? '';
-        if (t) setPrompt((prev) => (prev ? `${prev} ${t}` : t));
+        if (t) setPrompt((prev) => (prev ? `${prev} ${t}` : t).slice(0, 4000));
       };
       rec.onend = () => { setListening(false); recogRef.current = null; };
       rec.onerror = (e) => {
         setListening(false);
         recogRef.current = null;
+        if (e?.error === 'aborted') return; // user tapped stop — not a failure
         // Never silent: a blocked mic must say so on screen.
         setMicHint(
           e?.error === 'not-allowed' || e?.error === 'service-not-allowed'
@@ -920,79 +1280,47 @@ export default function AIHome(p: AIHomeProps) {
           </button>
         </div>
         <button className="ai-new-chat" onClick={() => { setNavOpen(false); newChat(); }}>+ New Chat</button>
-        <div className="ai-home-today">TODAY</div>
         <ul className="ai-history">
           {chats.map((c) => (
             <li key={c.id}>
               <button
                 className={`ai-history-item ${activeId === c.id ? 'active' : ''}`}
                 onClick={() => { setNavOpen(false); openChat(c); }}
+                aria-current={activeId === c.id ? 'true' : undefined}
                 title={c.title}
               >
                 {c.title}
               </button>
             </li>
           ))}
-          {chats.length === 0 && <li className="muted small">No chats yet — start one below.</li>}
         </ul>
-        <div className="ai-seller-pill">
-          <span className="ai-seller-avatar" aria-hidden="true">{firstName.charAt(0).toUpperCase()}</span>
-          <span className="ai-seller-meta">
-            <strong>{p.sellerName}</strong>
-            <span>{p.brandName}</span>
-          </span>
-        </div>
-        {p.onLogout && (
-          <button type="button" className="ai-logout" onClick={p.onLogout}>Logout</button>
-        )}
+        <details className="ai-account-menu">
+          <summary aria-label="Account menu">
+            <span className="ai-seller-avatar" aria-hidden="true">{firstName.charAt(0).toUpperCase()}</span>
+            <span className="ai-seller-meta"><strong>{p.sellerName}</strong></span>
+          </summary>
+          <div className="ai-account-pop">
+            <span className="muted small">{p.brandName}</span>
+            {p.onLogout && <button type="button" className="ai-logout" onClick={p.onLogout}>Logout</button>}
+          </div>
+        </details>
       </aside>
 
       <div className="ai-home-main">
         <div className="ai-home-top">
-          <span
-            className={`ai-status ${aiStatus === 'ready' ? 'on' : 'off'}`}
-            title={
-              aiStatus === 'ready'
-                ? 'Gemini AI answered this session'
-                : aiStatus === 'unverified'
-                  ? 'AI key is present — the first answer verifies the connection'
-                  : aiStatus === 'failed'
-                    ? 'The last AI call failed — ask again to retry'
-                    : 'AI key is not connected in this build'
-            }
-          >
-            <span className="ai-status-dot" aria-hidden="true" />
-            {aiStatus === 'ready'
-              ? 'AI connected'
-              : aiStatus === 'unverified'
-                ? 'AI checking…'
-                : 'AI not connected'}
-          </span>
           <button className="btn small ghost ai-advanced-btn" onClick={p.onOpenAdvanced}>Advanced Dashboard</button>
         </div>
 
         {!active ? (
           <>
             <div className="ai-hero">
-              <button
-                type="button"
-                className={`ai-orb ${listening ? 'listening' : ''}`}
-                onClick={toggleMic}
-                aria-label={listening ? 'Stop listening' : 'Talk to Ava'}
-                aria-pressed={listening}
-                title={listening ? 'Listening… tap to stop' : 'Tap to talk to Ava'}
-              >
-                <span className="ai-orb-ring r1" aria-hidden="true" />
-                <span className="ai-orb-ring r2" aria-hidden="true" />
-                <span className="ai-orb-core" aria-hidden="true" />
-              </button>
-              {listening && <p className="ai-mic-hint" role="status">Listening… speak now, tap Ava again to stop.</p>}
-              <h1 className="ai-greet">Hey, {firstName}</h1>
+              <h1 className="ai-greet" style={{ overflowWrap: 'anywhere' }}>Hey, {firstName}</h1>
               <p className="ai-sub">I&apos;m Ava, your AI assistant. Build an agent, find clients, or ask me anything.</p>
             </div>
             <form className="ai-input-bar" onSubmit={submitPrompt}>
               <input
                 value={prompt}
+                maxLength={4000}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ask anything… or type: Find me 10 emails of salons in London"
                 aria-label="Ask Ava, describe the agent you want to build, or ask for leads"
@@ -1033,12 +1361,6 @@ export default function AIHome(p: AIHomeProps) {
                 </button>
               ))}
             </div>
-            <TutorialVideo id="first-agent" compact />
-            {p.usageSummary && (
-              <p className="ai-usage">
-                Usage — {p.usageSummary}
-              </p>
-            )}
           </>
         ) : active.kind === 'ask' ? (
           <>
@@ -1048,7 +1370,7 @@ export default function AIHome(p: AIHomeProps) {
                   {m.text}
                   {m.role === 'agent' && m.source && (
                     <span className={`ai-source ${m.source}`}>
-                      {m.source === 'ai' ? 'AI answer · Gemini' : 'Offline answer — AI not connected'}
+                      {m.source === 'ai' ? 'AI answer · Gemini' : 'Offline answer'}
                     </span>
                   )}
                 </div>
@@ -1058,10 +1380,12 @@ export default function AIHome(p: AIHomeProps) {
                   <span /><span /><span />
                 </div>
               )}
+              <div ref={askEndRef} aria-hidden="true" />
             </div>
             <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
               <input
                 value={prompt}
+                maxLength={4000}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ask a follow-up…"
                 aria-label="Ask a follow-up"
@@ -1107,38 +1431,49 @@ export default function AIHome(p: AIHomeProps) {
             <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
               <input
                 value={prompt}
+                maxLength={4000}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="What would you like to do next?"
                 aria-label="What would you like to do next?"
               />
-              <button type="submit" className="ai-send" aria-label="Send">
+              <button type="submit" className="ai-send" aria-label="Send" disabled={asking}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5 12h14M13 6l6 6-6 6" />
                 </svg>
               </button>
             </form>
+            {micHint && <p className="ai-mic-hint" role="alert">{micHint}</p>}
           </>
         ) : (
           <>
-            {seedPrompt && (
+            {(seedPrompt || active.prompt) && (
               <div className="transcript">
-                <div className="bubble user">{seedPrompt}</div>
+                <div className="bubble user">{seedPrompt || active.prompt}</div>
               </div>
             )}
-            <GuidedBuilder key={chatKey} initialAgentType={initialType} draftId={p.sellerId ?? 'demo'} onCreate={p.onCreate} onCreated={p.onCreated} />
+            <GuidedBuilder
+              key={chatKey}
+              initialAgentType={active.agentType ?? initialType}
+              draftId={guidedChatDraftId(p.sellerId ?? 'demo', active.id)}
+              legacyDraftId={legacyClaimFor === active.id ? (p.sellerId ?? 'demo') : undefined}
+              onCreate={p.onCreate}
+              onCreated={p.onCreated}
+            />
             <form className="ai-input-bar" onSubmit={submitPrompt} style={{ marginTop: 18 }}>
               <input
                 value={prompt}
+                maxLength={4000}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="What would you like to do next?"
                 aria-label="What would you like to do next?"
               />
-              <button type="submit" className="ai-send" aria-label="Send">
+              <button type="submit" className="ai-send" aria-label="Send" disabled={asking}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5 12h14M13 6l6 6-6 6" />
                 </svg>
               </button>
             </form>
+            {micHint && <p className="ai-mic-hint" role="alert">{micHint}</p>}
           </>
         )}
       </div>

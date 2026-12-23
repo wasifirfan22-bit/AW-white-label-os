@@ -39,26 +39,45 @@ interface AllocationRow {
 const TX_SELECT = 'id,seller_id,client_id,payment_link_id,provider_reference,usd_gross_minor,fx_rate_pkr_per_usd,pkr_gross_minor,pkr_fee_minor,pkr_net_minor,usd_net_minor,status,received_at,available_at,clients(business_name),payment_links(label)';
 const WD_SELECT = 'id,seller_id,amount_usd_minor,amount_pkr_minor,payout_method,payout_title,payout_account,status,owner_reference,owner_note,requested_at,decided_at';
 
+function minorOr0(v: number | string | null | undefined): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function minorOrNull(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function txToUi(r: TxRow): WalletTransaction {
   return {
     id: r.id, sellerId: r.seller_id, clientId: r.client_id, clientName: r.clients?.business_name,
     paymentLinkId: r.payment_link_id, paymentLinkLabel: r.payment_links?.label,
     provider: 'safepay', providerReference: r.provider_reference,
-    usdGrossMinor: Number(r.usd_gross_minor), fxRatePkrPerUsd: Number(r.fx_rate_pkr_per_usd),
-    pkrGrossMinor: Number(r.pkr_gross_minor),
-    pkrFeeMinor: r.pkr_fee_minor === null ? null : Number(r.pkr_fee_minor),
-    pkrNetMinor: r.pkr_net_minor === null ? null : Number(r.pkr_net_minor),
-    usdNetMinor: r.usd_net_minor === null ? null : Number(r.usd_net_minor),
-    status: r.status, receivedAt: r.received_at, availableAt: r.available_at,
+    usdGrossMinor: minorOr0(r.usd_gross_minor), fxRatePkrPerUsd: minorOr0(r.fx_rate_pkr_per_usd),
+    pkrGrossMinor: minorOr0(r.pkr_gross_minor),
+    pkrFeeMinor: minorOrNull(r.pkr_fee_minor),
+    pkrNetMinor: minorOrNull(r.pkr_net_minor),
+    usdNetMinor: minorOrNull(r.usd_net_minor),
+    // An unknown status is never counted as available money; it
+    // surfaces for owner review instead of rendering "Reversed".
+    status: (['pending_settlement', 'available', 'duplicate_review', 'reversed'] as const)
+      .includes(r.status) ? r.status : 'duplicate_review',
+    receivedAt: r.received_at, availableAt: r.available_at,
   };
 }
 
 function withdrawalToUi(r: WithdrawalRow, allocations: WithdrawalAllocation[]): WithdrawalRequest {
   return {
     id: r.id, sellerId: r.seller_id, sellerName: r.sellers?.name, sellerEmail: r.sellers?.email,
-    amountUsdMinor: Number(r.amount_usd_minor), amountPkrMinor: Number(r.amount_pkr_minor),
+    amountUsdMinor: minorOr0(r.amount_usd_minor), amountPkrMinor: minorOr0(r.amount_pkr_minor),
     allocations, payoutMethod: r.payout_method,
-    payoutTitle: r.payout_title, payoutAccount: r.payout_account, status: r.status,
+    payoutTitle: r.payout_title, payoutAccount: r.payout_account,
+    // Unknown status must never render Paid/Rejected; Processing
+    // keeps it visible and actionable in the owner queue.
+    status: (['processing', 'paid', 'rejected'] as const).includes(r.status)
+      ? r.status : 'processing',
     ownerReference: r.owner_reference, ownerNote: r.owner_note,
     requestedAt: r.requested_at, decidedAt: r.decided_at,
   };
@@ -86,8 +105,10 @@ async function loadWallet(owner: boolean): Promise<{ transactions: WalletTransac
     byWithdrawal.set(a.withdrawal_id, list);
   }
   return {
-    transactions: (txRes.data as unknown as TxRow[]).map(txToUi),
-    withdrawals: (wdRes.data as unknown as WithdrawalRow[])
+    // Null data with no error must read as empty, not crash the
+    // wallet with a raw TypeError shown to the seller.
+    transactions: ((txRes.data ?? []) as unknown as TxRow[]).map(txToUi),
+    withdrawals: ((wdRes.data ?? []) as unknown as WithdrawalRow[])
       .map((r) => withdrawalToUi(r, byWithdrawal.get(r.id) ?? [])),
   };
 }
@@ -139,6 +160,8 @@ export async function startSafepayCheckout(token: string): Promise<string> {
   const { data, error } = await sb.functions.invoke('safepay-create-checkout', { body: { token } });
   if (error) throw new Error(cleanWalletError(error.message, 'Safepay checkout is Setup pending.'));
   const url = (data as { checkoutUrl?: string } | null)?.checkoutUrl;
-  if (!url) throw new Error('Safepay checkout is Setup pending.');
+  // Same https-only rule as the card top-up checkout: a junk or
+  // downgraded redirect target is Setup pending, never navigated to.
+  if (!url || !/^https:\/\//i.test(url)) throw new Error('Safepay checkout is Setup pending.');
   return url;
 }

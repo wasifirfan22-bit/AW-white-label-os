@@ -7,12 +7,48 @@
 // extractor (pickKnowledgeLines) is used. Nothing is ever invented — a
 // demo built from a URL only knows what the site actually said.
 
-import { extractVisibleText, pickKnowledgeLines } from './websiteText.ts';
+import { condenseWebsiteText, extractVisibleText, imageAltFact, pickKnowledgeLines } from './websiteText.ts';
 import { askGemini } from './gemini.ts';
 
 export type WebsiteFetchResult =
   | { ok: true; url: string; text: string; lines: string[] }
-  | { ok: false; url: string; reason: string };
+  | { ok: false; url: string; reason: string; loginWall?: boolean };
+
+export const LOGIN_WALL_REASON =
+  'That page is a login/sign-in page, so no business content could be read from it. Paste the public website text instead — the agent learns the same facts from it.';
+
+/**
+ * True when the fetched page is a login wall, not business content.
+ * Saving its text taught the agent "Forgot your password?" as a fact.
+ * Strong signals only, so a real homepage with a login button/modal
+ * (and real prices/hours) is never rejected: a redirect onto a
+ * login path, or a password field / sign-in heading together with
+ * login copy and no price/timing facts of its own. Pure — tested.
+ */
+export function isLoginWallPage(input: {
+  text: string;
+  html?: string;
+  finalUrl?: string;
+}): boolean {
+  const text = input.text || '';
+  if (input.finalUrl) {
+    try {
+      if (/\/(log-?in|sign-?in|auth\/log-?in|auth\/sign-?in)\/?$/i.test(new URL(input.finalUrl).pathname)) return true;
+    } catch { /* unparseable final URL: fall through to content checks */ }
+  }
+  const hasPasswordField = /<input[^>]+type\s*=\s*["']?password/i.test(input.html || '');
+  const loginPhrases = [
+    /\bsign in to\b/i, /\blog in to\b/i, /\bforgot (your )?password\b/i,
+    /\benter your password\b/i, /^\s*(sign in|log in|login)\b/i,
+  ].filter((re) => re.test(text)).length;
+  if (!hasPasswordField && loginPhrases === 0) return false;
+  // A page that also carries its own prices/hours is a business page
+  // with a login form on it, not a wall.
+  const hasBusinessFacts = /[$£€₹]\s?\d|\bRs\.?\s?\d|\d{1,2}(:\d{2})?\s*(am|pm)\b/i.test(text);
+  if (hasBusinessFacts) return false;
+  if (hasPasswordField) return loginPhrases > 0;
+  return loginPhrases >= 2 || text.length < 2000;
+}
 
 const FETCH_TIMEOUT_MS = 15000;
 // Response bodies are read with a hard cap: a hostile/huge page must
@@ -25,12 +61,18 @@ function isPrivateIpv4(host: string): boolean {
   if (parts.length !== 4 || parts.some((x) => !/^\d{1,3}$/.test(x))) return false;
   const [a, b] = parts.map(Number);
   if (parts.some((x) => Number(x) > 255)) return true; // malformed = blocked
+  const c = parts.map(Number)[2];
   return a === 0 || a === 10 || a === 127
     || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
     || (a === 192 && b === 168)
     || (a === 100 && b >= 64 && b <= 127)
     || (a === 198 && (b === 18 || b === 19))
+    // Documentation / special ranges the webhook guard already
+    // refuses (gap-hunt 2026-12-23at: this copy let them through).
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113)
     || a >= 224;
 }
 
@@ -49,6 +91,17 @@ export function isBlockedWebsiteHost(hostname: string): boolean {
     // multicast, and IPv4-mapped private addresses are blocked.
     if (host === '::1' || host === '::') return true;
     if (/^fe[89ab]/.test(host) || /^f[cd]/.test(host) || /^ff/.test(host)) return true;
+    // Documentation, Teredo (embeds an IPv4) — webhook guard parity.
+    if (/^2001:db8(?::|$)/.test(host) || /^2001:0(?::|$)/.test(host)) return true;
+    // 6to4 2002:<ipv4>:: and NAT64 64:ff9b::<ipv4> embed the real
+    // target in hex groups; a private embedded address is blocked.
+    const embedded = host.match(/^(?:2002|64:ff9b(?::1)?(?::0{1,4}){0,3}):([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/)
+      || host.match(/^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (embedded) {
+      const hi = parseInt(embedded[1], 16);
+      const lo = parseInt(embedded[2], 16);
+      if (isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)) return true;
+    }
     const mapped = host.match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
     if (mapped) return isPrivateIpv4(mapped[1]);
     const mappedHex = host.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
@@ -138,6 +191,10 @@ export async function fetchWebsiteText(rawUrl: string): Promise<WebsiteFetchResu
   // sites). Retry through the public reader before giving up.
   const viaReader = await fetchViaReader(url);
   if (viaReader.ok) return viaReader;
+  // A login wall is the honest reason — do not bury it under the
+  // generic "could not be read" message.
+  if (!direct.ok && direct.loginWall) return direct;
+  if (!viaReader.ok && viaReader.loginWall) return viaReader;
   return {
     ok: false,
     url,
@@ -154,6 +211,15 @@ async function fetchDirect(url: string): Promise<WebsiteFetchResult> {
     if (!res.ok) {
       return { ok: false, url, reason: `The site answered ${res.status} — it could not be read. Paste the site text instead.` };
     }
+    // A PDF/image/video URL returns binary that "extracts" to garbage
+    // text long enough to pass the length check and be saved as
+    // knowledge. Fail honestly so the reader fallback gets its turn.
+    const contentType = (res.headers?.get?.('content-type') || '').toLowerCase();
+    if (/^(image|video|audio|font)\//.test(contentType)
+      || contentType.includes('application/pdf')
+      || contentType.includes('application/zip')) {
+      return { ok: false, url, reason: 'That link is a file (PDF/image), not a readable web page. Paste the site text instead.' };
+    }
     // A redirect must not bounce the fetch onto a private/local host.
     if (res.url) {
       try {
@@ -166,6 +232,9 @@ async function fetchDirect(url: string): Promise<WebsiteFetchResult> {
     }
     const html = await readBodyCapped(res, MAX_WEBSITE_BODY_BYTES);
     const text = extractVisibleText(html);
+    if (isLoginWallPage({ text, html, finalUrl: res.url || url })) {
+      return { ok: false, url, reason: LOGIN_WALL_REASON, loginWall: true };
+    }
     if (text.length < 80) {
       return { ok: false, url, reason: 'The site loaded but almost no readable text was found (it may be image-only or JavaScript-only). Paste the site text instead.' };
     }
@@ -180,6 +249,63 @@ async function fetchDirect(url: string): Promise<WebsiteFetchResult> {
   }
 }
 
+/**
+ * The reader returns markdown with its own header block ("Title:",
+ * "URL Source:", "Markdown Content:") and markdown link/image syntax.
+ * Used as written, those lines were saved into the Knowledge Base as
+ * facts ("URL Source: https://…", "![photo](…)"). Strip the header
+ * and the markup, keep the words. Pure — unit-tested.
+ */
+export function cleanReaderText(raw: string): string {
+  const lines = (raw || '').split('\n');
+  let start = 0;
+  while (start < lines.length) {
+    const line = lines[start].trim();
+    if (!line || /^(title|url source|published time|markdown content):/i.test(line)) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  // Markdown images: the alt text can hold the only copy of a price
+  // ("![Bridal package Rs 25,000](…)"), exactly like an HTML alt
+  // attribute — keep it as its own line under the same junk rules,
+  // strip junk alts (logo/banner/filename) with the markup.
+  const seenAlts = new Set<string>();
+  let altCount = 0;
+  return lines.slice(start).join('\n')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_whole, rawAlt: string) => {
+      const fact = altCount < 20 ? imageAltFact(rawAlt) : null;
+      if (!fact || seenAlts.has(fact.toLowerCase())) return ' ';
+      seenAlts.add(fact.toLowerCase());
+      altCount += 1;
+      return `\n${fact}\n`;
+    })
+    // Struck-through markdown is a superseded price, not a fact.
+    .replace(/~~[^~\n]+~~/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Reference-style links: keep the words, drop the definition lines
+    // (they were saved as knowledge: "[1]: https://…").
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gm, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^\*\n]+)\*/g, '$1')
+    .replace(/(?<![\w])_([^_\n]+)_(?![\w])/g, '$1')
+    .split('\n')
+    .map((line) => {
+      // Markdown table rows are menu/price facts: "| Haircut | Rs 800 |"
+      // becomes "Haircut — Rs 800"; the |---| separator row is dropped.
+      const t = line.trim();
+      if (!t.startsWith('|')) return line;
+      const cells = t.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()).filter(Boolean);
+      if (cells.length === 0 || cells.every((c) => /^:?-{2,}:?$/.test(c))) return '';
+      return cells.join(' — ');
+    })
+    .join('\n')
+    .trim();
+}
+
 /** Plain-text reader fallback: returns the page as readable text, not HTML,
  *  so no HTML extraction is needed — the text is used as written. */
 async function fetchViaReader(url: string): Promise<WebsiteFetchResult> {
@@ -188,7 +314,13 @@ async function fetchViaReader(url: string): Promise<WebsiteFetchResult> {
   try {
     const res = await fetch(`https://r.jina.ai/${url}`, { signal: controller.signal, credentials: 'omit' });
     if (!res.ok) return { ok: false, url, reason: `Reader answered ${res.status}.` };
-    const text = (await readBodyCapped(res, MAX_READER_BODY_BYTES)).trim().slice(0, 12000);
+    const raw = await readBodyCapped(res, MAX_READER_BODY_BYTES);
+    // Same giant-page rule as the direct path: keep the head plus
+    // price/timing lines from deeper in the page, not a blind slice.
+    const text = condenseWebsiteText(cleanReaderText(raw));
+    if (isLoginWallPage({ text })) {
+      return { ok: false, url, reason: LOGIN_WALL_REASON, loginWall: true };
+    }
     if (text.length < 80) {
       return { ok: false, url, reason: 'The reader returned almost no text.' };
     }
@@ -198,6 +330,20 @@ async function fetchViaReader(url: string): Promise<WebsiteFetchResult> {
   } finally {
     globalThis.clearTimeout(timer);
   }
+}
+
+/**
+ * Gemini's fact lines, cleaned. Strip a list marker only ("- ",
+ * "1. ", "2) ") — the old character-class strip ate the leading
+ * digits of facts themselves: "9am-9pm open daily" became
+ * "am-9pm open daily" and "24/7 support" became "/7 support".
+ * Pure — unit-tested.
+ */
+export function cleanGeminiLines(answer: string): string[] {
+  return (answer || '')
+    .split('\n')
+    .map((l) => l.replace(/^\s*(?:[-•*]\s+|\d{1,2}[.)]\s+)/, '').trim())
+    .filter((l) => l.length > 8 && l.length < 200 && !/^(business|note|i |as an ai)/i.test(l));
 }
 
 /**
@@ -214,23 +360,28 @@ export async function buildDemoKnowledge(
   try {
     const answer = await askGemini(
       'List the key facts about this business as short lines, one fact per line: services offered, prices, opening hours, location, contact number or email. Use only facts written in the business knowledge. If a fact is not written, do not write it.',
-      text.slice(0, 8000),
+      // Condense, not a blind slice: on a giant page/paste the prices
+      // sit below the first 8k and Gemini never saw them.
+      condenseWebsiteText(text, 8000),
       businessName,
     );
-    const geminiLines = (answer || '')
-      .split('\n')
-      .map((l) => l.replace(/^[-•\d.)\s]+/, '').trim())
-      .filter((l) => l.length > 8 && l.length < 200 && !/^(business|note|i |as an ai)/i.test(l));
+    const geminiLines = cleanGeminiLines(answer || '');
     if (geminiLines.length >= 2) {
       const merged = [`Business: ${businessName}`, ...geminiLines];
       const seen = new Set<string>();
       const deduped = merged.filter((l) => {
-        const key = l.toLowerCase();
+        const key = l.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
-      return { lines: deduped.slice(0, 14), usedGemini: true };
+      const capped = deduped.slice(0, 14);
+      // Gemini may silently keep one of two conflicting site prices;
+      // every local conflict flag must survive alongside its lines.
+      for (const conflict of local.filter((l) => l.startsWith('Price conflict on the website:'))) {
+        if (!capped.includes(conflict)) capped.push(conflict);
+      }
+      return { lines: capped, usedGemini: true };
     }
   } catch {
     // Gemini unavailable — local extraction below is the honest fallback.

@@ -1,9 +1,9 @@
 import type { Agent, AppState } from './types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from './types';
-import { resolveGeminiModel } from './gemini';
 import { PLATFORM_NAME, defaultTimezone } from './config';
 import { generateSystemPrompt, industryTemplate } from './industries';
 import { isRealMode } from './supabase';
+import { normalizeDemoAgent, normalizeDemoState } from './demoStoreGuard';
 
 const KEY = 'awsp_state_v1';
 
@@ -48,44 +48,51 @@ function seedAgent(partial: Partial<Agent> & Pick<Agent, 'id' | 'clientId' | 'na
   };
 }
 
-// Fill Phase 1.1 fields on agents saved by older Phase 1 builds.
+// Fill Phase 1.1 fields on agents saved by older Phase 1 builds, and
+// repair corrupt field types from the stored demo JSON (2026-12-23z:
+// widget/dataFields/counters/booleans used to pass through unchecked,
+// and a numeric llmModel threw here and reset the whole demo).
+// The field-by-field normaliser lives in demoStoreGuard.ts so it can
+// be behaviour-tested in node; a stored entry with no usable id is
+// dropped by loadState instead of resetting every saved demo edit.
 export function normalizeAgent(a: Agent, businessName: string): Agent {
-  const industry = a.industry ?? 'Other';
-  const t = industryTemplate(industry);
-  const voiceGoal = a.voiceGoal ?? t.voiceGoal;
-  const chatbotGoal = a.chatbotGoal ?? t.chatbotGoal;
-  const status = a.status ?? (a.active ? 'active' : 'paused');
-  return {
-    ...a,
-    // SECURITY (Batch 9): scrub any API key saved by an older build out of
-    // this browser's stored state — keys are never stored in the browser.
-    llmKey: '',
-    voiceKey: '',
-    industry,
-    agentType: a.agentType ?? 'both',
-    status,
-    active: status === 'active',
-    voiceGoal,
-    chatbotGoal,
-    firstMessage: a.firstMessage ?? a.greeting,
-    systemPrompt:
-      a.systemPrompt ??
-      generateSystemPrompt({ businessName, agentName: a.name, industry, voiceGoal, chatbotGoal, knowledge: a.knowledge }),
-    personalityDefault: a.personalityDefault ?? true,
-    timezone: a.timezone ?? defaultTimezone(),
-    language: a.language === 'English+Urdu mix' ? 'English' : a.language ?? 'English',
-    llmModel: resolveGeminiModel(a.llmModel),
-    responsiveness: a.responsiveness ?? 50,
-    voiceProvider: a.voiceProvider ?? 'OpenAI',
-    voiceName: a.voiceName ?? 'Alloy',
-    dataFields: a.dataFields?.length ? a.dataFields : structuredClone(DEFAULT_DATA_FIELDS),
-    widget: { ...structuredClone(DEFAULT_WIDGET), ...(a.widget ?? {}) },
-    callsCount: a.callsCount ?? 0,
-    chatsCount: a.chatsCount ?? 0,
-  };
+  return normalizeDemoAgent(a, businessName) ?? a;
 }
 
-const seed: AppState = {
+
+// Sample/demo dates are relative to the day the demo is opened, so the
+// sample story never looks frozen/stale (gap-hunt 2026-12-23a). Offsets
+// preserve the original story spacing (latest sample activity = today,
+// earliest = 5 days ago); formats match the frozen strings they replace
+// ('YYYY-MM-DD', 'YYYY-MM-DD HH:mm', 'Dec 5', weekday/month names).
+function sampleDay(daysAgo: number, now: Date = new Date()): Date {
+  const base = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const offset = Number.isFinite(daysAgo) ? Math.trunc(daysAgo) : 0;
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() - offset);
+}
+export function sampleDateStr(daysAgo: number, now: Date = new Date()): string {
+  const d = sampleDay(daysAgo, now);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+export function sampleAtStr(daysAgo: number, time: string, now: Date = new Date()): string {
+  return `${sampleDateStr(daysAgo, now)} ${time}`;
+}
+export function sampleDayLabel(daysAgo: number, now: Date = new Date()): string {
+  return sampleDay(daysAgo, now).toLocaleDateString('en-GB', { month: 'short', day: 'numeric' });
+}
+export function sampleMonthName(daysAgo: number, now: Date = new Date()): string {
+  return sampleDay(daysAgo, now).toLocaleDateString('en-GB', { month: 'long' });
+}
+/** Weekday name `daysAhead` days from today — sample appointments stay
+ *  in the future and match their lead/booking story on any open date. */
+export function sampleWeekdayAhead(daysAhead: number, now: Date = new Date()): string {
+  return sampleDay(-daysAhead, now).toLocaleDateString('en-GB', { weekday: 'long' });
+}
+
+// Built fresh on each call so sample dates are relative to today.
+function buildSeed(): AppState {
+  return {
   brand: { name: PLATFORM_NAME, accent: '#111111', logoUrl: '' },
   settings: {
     yearlyFeePkr: 69900,
@@ -109,7 +116,7 @@ const seed: AppState = {
       code: 'WELCOME10',
       percentOff: 10,
       active: true,
-      createdAt: '2026-12-06',
+      createdAt: sampleDateStr(0),
       demo: true,
     },
   ],
@@ -127,7 +134,7 @@ const seed: AppState = {
       status: 'pending',
       note: null,
       whatsappNotifiedAt: null,
-      at: '2026-12-06 12:30',
+      at: sampleAtStr(0, '12:30'),
       demo: true,
     },
   ],
@@ -137,7 +144,7 @@ const seed: AppState = {
       name: 'Demo Visitor',
       phone: '+44 20 7946 5556667',
       interest: 'Lead from the landing demo agent: interested in becoming a seller (Demo)',
-      at: '2026-12-06 12:00',
+      at: sampleAtStr(0, '12:00'),
       demo: true,
     },
   ],
@@ -149,9 +156,9 @@ const seed: AppState = {
       phone: '+44 20 7946 1112223 (Demo)',
       status: 'active',
       clientCountDemo: 4,
-      joinedAt: '2026-12-01',
-      paidAt: '2026-12-01',
-      expiresAt: '2027-12-01',
+      joinedAt: sampleDateStr(5),
+      paidAt: sampleDateStr(5),
+      expiresAt: sampleDateStr(-360),
       demo: true,
     },
     {
@@ -161,9 +168,9 @@ const seed: AppState = {
       phone: '0321-4445556 (Demo)',
       status: 'active',
       clientCountDemo: 2,
-      joinedAt: '2026-12-03',
-      paidAt: '2026-12-03',
-      expiresAt: '2027-12-03',
+      joinedAt: sampleDateStr(3),
+      paidAt: sampleDateStr(3),
+      expiresAt: sampleDateStr(-362),
       demo: true,
     },
   ],
@@ -179,7 +186,7 @@ const seed: AppState = {
       city: 'London',
       monthlyPrice: 499,
       demo: true,
-      createdAt: '2026-12-01',
+      createdAt: sampleDateStr(5),
     },
     {
       id: 'demo-clinic',
@@ -192,7 +199,7 @@ const seed: AppState = {
       city: 'Lahore',
       monthlyPrice: 499,
       demo: true,
-      createdAt: '2026-12-02',
+      createdAt: sampleDateStr(4),
     },
     {
       id: 'demo-restaurant',
@@ -205,7 +212,7 @@ const seed: AppState = {
       city: 'London',
       monthlyPrice: 399,
       demo: true,
-      createdAt: '2026-12-03',
+      createdAt: sampleDateStr(3),
     },
   ],
   agents: [
@@ -223,7 +230,7 @@ const seed: AppState = {
           'Q: Where are you located? A: We are in Mayfair, London, on the main road with easy parking.',
           'Q: Facial price? A: HydraFacial is $120 and a cleanup is $45.',
         ].join('\n'),
-        createdAt: '2026-12-06',
+        createdAt: sampleDateStr(0),
       },
       'Glow Studio Salon (Demo)',
     ),
@@ -241,7 +248,7 @@ const seed: AppState = {
           'Q: Location? A: We are located in DHA Phase 5, Lahore.',
         ].join('\n'),
         voiceName: 'Echo',
-        createdAt: '2026-12-02',
+        createdAt: sampleDateStr(4),
       },
       'Care Dental Clinic (Demo)',
     ),
@@ -267,18 +274,18 @@ const seed: AppState = {
       testAgentId: '',
       status: 'New',
       demo: true,
-      createdAt: '2026-12-06',
+      createdAt: sampleDateStr(0),
     },
   ],
   payments: [
     {
       id: 'demo-payment-1',
       clientId: 'demo-salon',
-      label: 'December monthly (Demo)',
+      label: `${sampleMonthName(3)} monthly (Demo)`,
       amount: 499,
       method: 'Bank',
       status: 'Paid',
-      at: '2026-12-03',
+      at: sampleDateStr(3),
       demo: true,
     },
   ],
@@ -296,8 +303,8 @@ const seed: AppState = {
       name: 'Ayesha (Demo)',
       phone: '+44 20 7946 9998887',
       note: 'Lead from the widget demo: asked about a bridal booking.',
-      collectedData: { name: 'Ayesha (Demo)', phone: '+44 20 7946 9998887', service: 'Bridal package', appointment: 'Tomorrow at 4 PM' },
-      at: '2026-12-05 18:25',
+      collectedData: { name: 'Ayesha (Demo)', phone: '+44 20 7946 9998887', service: 'Bridal package', appointment: `${sampleWeekdayAhead(1)} at 4 PM` },
+      at: sampleAtStr(1, '18:25'),
       demo: true,
     },
   ],
@@ -307,7 +314,7 @@ const seed: AppState = {
       clientId: 'demo-salon',
       from: 'client',
       text: 'Demo support message: can the agent also share Sunday opening hours?',
-      at: '2026-12-05 19:10',
+      at: sampleAtStr(1, '19:10'),
     },
   ],
   calls: [
@@ -317,7 +324,7 @@ const seed: AppState = {
       caller: '+44 20 7946 1112223 (Demo)',
       summary: 'Demo call: the caller asked about the bridal package; the agent shared the price and trial details.',
       durationSec: 84,
-      at: '2026-12-05 18:20',
+      at: sampleAtStr(1, '18:20'),
       demo: true,
     },
     {
@@ -326,15 +333,17 @@ const seed: AppState = {
       caller: '0321-4445556 (Demo)',
       summary: 'Demo call: the caller asked about the consultation fee; the agent shared the fee and opening hours.',
       durationSec: 61,
-      at: '2026-12-05 19:05',
+      at: sampleAtStr(1, '19:05'),
       demo: true,
     },
   ],
-};
+  };
+}
 
-// Fresh clone of the labelled demo seed (public demo dashboard sandbox).
+// Fresh labelled demo seed (public demo dashboard sandbox), with sample
+// dates relative to today.
 export function demoSeedState(): AppState {
-  return structuredClone(seed);
+  return buildSeed();
 }
 
 // Real mode starts empty: no demo sellers, leads, clients, or agents.
@@ -382,38 +391,15 @@ export function loadState(): AppState {
   if (isRealMode) return emptyState();
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return structuredClone(seed);
-    const parsed = JSON.parse(raw) as AppState;
-    if (!parsed.clients || !parsed.agents) return structuredClone(seed);
-    const clients = parsed.clients;
-    // Fill fields added after first save so older demo data keeps working.
-    return {
-      ...structuredClone(seed),
-      ...parsed,
-      brand: { ...structuredClone(seed.brand), ...(parsed.brand ?? {}), accent: '#111111' },
-      settings: { ...structuredClone(seed.settings), ...(parsed.settings ?? {}) },
-      promoCodes: parsed.promoCodes ?? structuredClone(seed.promoCodes),
-      paymentRequests: parsed.paymentRequests ?? structuredClone(seed.paymentRequests),
-      sellers: parsed.sellers ?? structuredClone(seed.sellers),
-      platformLeads: parsed.platformLeads ?? structuredClone(seed.platformLeads),
-      agents: parsed.agents.map((a) =>
-        normalizeAgent(a, clients.find((c) => c.id === a.clientId)?.businessName ?? 'Business'),
-      ),
-      knowledgeSources: parsed.knowledgeSources ?? structuredClone(seed.knowledgeSources),
-      prospects: parsed.prospects ?? structuredClone(seed.prospects),
-      payments: parsed.payments ?? structuredClone(seed.payments),
-      paymentLinks: parsed.paymentLinks ?? structuredClone(seed.paymentLinks),
-      bookings: parsed.bookings ?? [],
-      phoneSetups: parsed.phoneSetups ?? [],
-      webhooks: parsed.webhooks ?? [],
-      referrals: parsed.referrals ?? [],
-      leads: parsed.leads ?? structuredClone(seed.leads),
-      support: parsed.support ?? structuredClone(seed.support),
-      chats: parsed.chats ?? {},
-      calls: parsed.calls ?? structuredClone(seed.calls),
-    };
+    if (!raw) return buildSeed();
+    const parsed: unknown = JSON.parse(raw);
+    // Field-by-field normalisation (demoStoreGuard): older demo data
+    // keeps working, corrupt types are repaired in place, and one
+    // corrupt entry no longer resets the whole demo to the seed.
+    // Null = not a demo state at all, so the seed is used as before.
+    return normalizeDemoState(parsed, buildSeed()) ?? buildSeed();
   } catch {
-    return structuredClone(seed);
+    return buildSeed();
   }
 }
 
@@ -427,6 +413,9 @@ export function saveState(state: AppState): void {
   }
 }
 
+let uidCounter = 0;
 export function uid(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  uidCounter = (uidCounter + 1) % 46656; // 36^3
+  const seq = uidCounter.toString(36).padStart(3, '0');
+  return `${Date.now().toString(36)}-${seq}${Math.random().toString(36).slice(2, 8)}`;
 }

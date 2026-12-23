@@ -80,21 +80,87 @@ export interface WebhookFireResult {
 // ---------- pure helpers (mirrored server-side in the Edge Function) ----
 
 // Keys stripped from `data` before sending, however the caller built it.
-// Matched case-insensitively after removing _ and -.
+// Matched case-insensitively after removing _ and -. Mirrors the
+// webhook-deliver Edge Function guard (exact names + substrings +
+// *token suffix): the client copy used to be exact-name only, so
+// x-api-key / clientSecret / authToken slipped past it and only the
+// server stood between them and the endpoint. 'accesskey' is
+// stripped client-side too (stricter here is safe — it never leaves).
 const SECRET_KEY_NAMES = new Set([
   'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
   'authorization', 'servicerolekey', 'signingsecret', 'token', 'privatekey',
+  // Exact names only (substring would kill author/authority): auth
+  // headers, session ids and payment secrets never leave in a payload.
+  'auth', 'bearer', 'session', 'sessionid', 'otp', 'pin', 'cvv', 'cvc',
+  'cardnumber', 'creditcard', 'cardno',
 ]);
+const SECRET_KEY_SUBSTRINGS = [
+  'password', 'passwd', 'secret', 'apikey', 'accesstoken', 'refreshtoken',
+  'authorization', 'servicerole', 'signingsecret', 'privatekey',
+  'credential', 'cookie', 'sessiontoken', 'bearertoken', 'accesskey',
+];
 
-/** Deep-copy `value` with secret-looking keys removed at every level. */
-export function scrubWebhookData<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v) => scrubWebhookData(v)) as T;
+function isSecretKey(key: string): boolean {
+  const normalised = key.toLowerCase().replace(/[_-]/g, '');
+  return SECRET_KEY_NAMES.has(normalised)
+    || SECRET_KEY_SUBSTRINGS.some((part) => normalised.includes(part))
+    || normalised.endsWith('token');
+}
+
+// Secret-looking string VALUES are redacted wherever they hide (a
+// note field quoting a key must not leave either) — same patterns
+// as the Edge Function.
+function scrubSecretValue(value: string): string {
+  return value
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/AQ\.[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/sk_(live|test)_[0-9A-Za-z]{8,}/g, '[redacted]')
+    .replace(/(rk|whsec)_(live|test)?_?[0-9A-Za-z]{8,}/g, '[redacted]')
+    .replace(/eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{5,}/g, '[redacted]')
+    .replace(/Bearer\s+[0-9A-Za-z._-]{10,}/gi, 'Bearer [redacted]')
+    // Other providers' key shapes quoted in a note field, and secret
+    // query params in a URL value (gap-hunt 2026-12-23at).
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, '[redacted]')
+    .replace(/\bgh[pousr]_[0-9A-Za-z]{16,}/g, '[redacted]')
+    .replace(/\bgithub_pat_[0-9A-Za-z_]{16,}/g, '[redacted]')
+    .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}/g, '[redacted]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
+    .replace(/\bBasic\s+[0-9A-Za-z+/]{8,}={0,2}(?![0-9A-Za-z+/=])/g, 'Basic [redacted]')
+    .replace(/([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password)=)[^&\s]+/gi, '$1[redacted]');
+}
+
+/**
+ * Deep-copy `value` with secret-looking keys removed at every level.
+ * Depth-capped and cycle-safe: a circular or absurdly nested `data`
+ * object must degrade to null at the cap, never stack-overflow the
+ * caller's real flow (lead save, booking, payment).
+ */
+export function scrubWebhookData<T>(value: T, depth = 0, seen = new WeakSet<object>()): T {
+  if (depth > 20) return null as T;
+  // Values JSON cannot carry honestly: a Date used to become {} and
+  // a BigInt made JSON.stringify throw in the caller. Send the ISO
+  // string / decimal string the endpoint can actually read.
+  if (value instanceof Date) {
+    return (Number.isNaN(value.getTime()) ? null : value.toISOString()) as T;
+  }
+  if (typeof value === 'bigint') return value.toString() as T;
+  if (typeof value === 'string') return scrubSecretValue(value) as T;
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return null as T;
+    seen.add(value);
+    const mapped = value.map((v) => scrubWebhookData(v, depth + 1, seen));
+    seen.delete(value);
+    return mapped as T;
+  }
   if (value && typeof value === 'object') {
+    if (seen.has(value)) return null as T;
+    seen.add(value);
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SECRET_KEY_NAMES.has(key.toLowerCase().replace(/[_-]/g, ''))) continue;
-      out[key] = scrubWebhookData(v);
+      if (isSecretKey(key)) continue;
+      out[key] = scrubWebhookData(v, depth + 1, seen);
     }
+    seen.delete(value);
     return out as T;
   }
   return value;
@@ -106,7 +172,8 @@ export function buildWebhookPayload(
   data: Record<string, unknown>,
   now: Date = new Date(),
 ): { event: WebhookDeliveryEvent; created_at: string; data: Record<string, unknown> } {
-  return { event, created_at: now.toISOString(), data: scrubWebhookData(data) };
+  const at = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  return { event, created_at: at.toISOString(), data: scrubWebhookData(data) };
 }
 
 /** True when a saved webhook should receive this event. */
@@ -114,7 +181,10 @@ export function webhookMatchesEvent(
   webhook: Pick<Webhook, 'active' | 'events'>,
   event: WebhookDeliveryEvent,
 ): boolean {
-  return webhook.active === true && webhook.events.includes(event as WebhookEvent);
+  // A corrupt events value (null, or a bare string whose .includes
+  // substring-matches) must not match or crash.
+  return webhook.active === true && Array.isArray(webhook.events)
+    && webhook.events.includes(event as WebhookEvent);
 }
 
 function isPrivateIpv4(octets: number[]): boolean {
@@ -187,10 +257,23 @@ function isPrivateIpv6(groups: number[]): boolean {
   if ((g0 & 0xfe00) === 0xfc00) return true; // unique-local
   if ((g0 & 0xff00) === 0xff00) return true; // multicast
   if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentation
+  if (g0 === 0x2001 && g1 === 0x0000) return true; // Teredo 2001::/32 (embeds IPv4)
   if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // discard
   const mapped = head.slice(0, 5).every((g) => g === 0) && g5 === 0xffff;
+  // Deprecated IPv4-compatible ::a.b.c.d — never a legitimate public
+  // webhook target, whatever the embedded address claims. (Kept in
+  // step with the webhook-deliver Edge Function guard: a URL this
+  // check allows but the server refuses would save as "Active" and
+  // silently never deliver.)
+  if (head.every((g) => g === 0)) return true;
   const nat64 = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
   if (mapped || nat64) return isPrivateIpv4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
+  // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 in the next groups.
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+    return isPrivateIpv4([g3 >> 8, g3 & 0xff, g4 >> 8, g4 & 0xff]);
+  }
+  // 6to4 2002:<ipv4>:: embeds the IPv4 in groups 1-2.
+  if (g0 === 0x2002) return isPrivateIpv4([g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff]);
   return false;
 }
 
@@ -216,8 +299,13 @@ export function isSafeWebhookUrl(raw: unknown): boolean {
   }
   if (url.protocol !== 'https:') return false;
   if (url.username || url.password) return false;
+  // Port 0 is never connectable — saving it would silently never deliver.
+  if (url.port === '0') return false;
+  // A fragment is never sent to the endpoint — saving one would
+  // silently deliver to a different URL than the seller pasted.
+  if (url.hash) return false;
   let host = url.hostname.toLowerCase();
-  if (host.endsWith('.')) host = host.slice(0, -1);
+  host = host.replace(/\.+$/, '');
   if (!host || host === 'localhost') return false;
   if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
   if (host.startsWith('[') && host.endsWith(']')) {
@@ -227,6 +315,17 @@ export function isSafeWebhookUrl(raw: unknown): boolean {
   const ipv4 = parseIpv4(host);
   if (ipv4) return !isPrivateIpv4(ipv4);
   if (!host.includes('.')) return false; // single-label = intranet name
+  // Dead hostname shapes the URL parser tolerates (example..com,
+  // -bad.example.com, example.c) can never resolve — refuse them
+  // here instead of saving an endpoint that never delivers.
+  if (host.length > 253) return false;
+  const labels = host.split('.');
+  for (const label of labels) {
+    if (!label || label.length > 63) return false;
+    if (label.startsWith('-') || label.endsWith('-')) return false;
+  }
+  const tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,}$/.test(tld) && !tld.startsWith('xn--')) return false;
   return true;
 }
 
@@ -346,19 +445,33 @@ export async function fireWebhookEvent(
       delivered?: unknown;
       results?: unknown;
     };
-    const attempted = typeof summary.attempted === 'number' ? summary.attempted : 0;
-    const delivered = typeof summary.delivered === 'number' ? summary.delivered : 0;
     const rows: WebhookDeliveryResultRow[] = Array.isArray(summary.results)
       ? summary.results.map((row) => {
           const r = (row ?? {}) as Record<string, unknown>;
           return {
             webhookId: typeof r.webhook_id === 'string' ? r.webhook_id : '',
             delivered: r.delivered === true,
-            status: typeof r.status === 'number' ? r.status : null,
+            status: typeof r.status === 'number' && Number.isFinite(r.status)
+              ? Math.floor(r.status) : null,
             ...(typeof r.error === 'string' ? { error: r.error } : {}),
           };
         })
       : [];
+    // Per-endpoint rows are the evidence: when they are present the
+    // counts come from them, so a summary that disagrees with its
+    // own rows can never claim a delivery the rows say failed (or
+    // "nothing sent" beside a delivered row). Without rows, clamp
+    // the summary to sane counts.
+    const attempted = rows.length > 0
+      ? rows.length
+      : typeof summary.attempted === 'number' && Number.isFinite(summary.attempted)
+        ? Math.max(0, Math.floor(summary.attempted))
+        : 0;
+    const delivered = rows.length > 0
+      ? rows.filter((r) => r.delivered).length
+      : typeof summary.delivered === 'number' && Number.isFinite(summary.delivered)
+        ? Math.min(attempted, Math.max(0, Math.floor(summary.delivered)))
+        : 0;
 
     if (attempted === 0) {
       return result(event, {

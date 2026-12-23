@@ -1,6 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppState, PaymentRequest, PlatformSettings, PromoCode } from '../lib/types';
-import { MAX_YEARLY_FEE_PKR, MIN_YEARLY_FEE_PKR, PLATFORM_NAME, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
+import { MAX_YEARLY_FEE_PKR, MIN_YEARLY_FEE_PKR, PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
+import { ownerExtrasIssue } from '../lib/sellerFlowGuard';
+import { announcementExpiryIssue, foundingFeeIssue, ownerCheckoutDetailsIssue, promoIssue, sellerInviteIssue } from '../lib/ownerMoneyGuard';
+import {
+  FOUNDING_LABEL_MAX,
+  LANDING_FAQ_MAX,
+  LANDING_FEATURES_MAX,
+  LANDING_HEADLINE_MAX,
+  announcementToggleMessage,
+  auditActorLabel,
+  createActionLatch,
+  escapeCsvCell,
+  isLegacyAmountPkr,
+  legacyVerifyIssue,
+  localStamp,
+  ownerSettingsExtrasIssue,
+  renewSuspendedWarning,
+  sellerInviteExtraIssue,
+} from '../lib/ownerGuard';
 import type { PlatformLeadRow } from '../lib/supabase';
 import {
   addPromoCode,
@@ -32,8 +50,9 @@ import { appendDemoAudit, auditActionLabel, loadDemoAudit, type AuditEntry } fro
 import { OwnerWithdrawQueue } from '../components/SellerEarningsWallet';
 import { MAX_USD_PKR_RATE, MIN_USD_PKR_RATE, saneUsdPkrRate } from '../lib/sellerWallet';
 import { OwnerPhoneRatesEditor } from '../components/PhoneBilling';
-import { clearSettingsDraft, loadSettingsDraft, saveSettingsDraft } from '../lib/drafts';
-import { addYear, expiryLabel, expiryStatus, isSubscriptionLive, sellerDisplayStatus, subscriptionStatusLabel } from '../lib/expiry';
+import { clearAnnouncementDraft, clearSettingsDraft, loadAnnouncementDraft, loadSettingsDraft, matchesListSearch, saveAnnouncementDraft, saveSettingsDraft } from '../lib/drafts';
+import { loadOwnerNav, saveOwnerNav, type OwnerTab } from '../lib/navState';
+import { addYear, expiryLabel, expiryStatus, isSubscriptionLive, parseExpiry, sellerDisplayStatus, subscriptionStatusLabel } from '../lib/expiry';
 import { waDigits } from '../lib/clientShare';
 import {
   ANNOUNCEMENT_BODY_MAX,
@@ -85,18 +104,14 @@ function downloadCsv(filename: string, rows: Array<Array<string | number>>): voi
   // Neutralise spreadsheet formula injection: a cell starting with
   // = + - @ (or tab/CR, which some sheets strip first) is prefixed with
   // a single quote so Excel/Sheets show it as text, never run it.
-  const esc = (v: string | number) => {
-    const raw = String(v);
-    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-    return `"${safe.replace(/"/g, '""')}"`;
-  };
-  const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
+  const csv = rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  // Revoking synchronously can cancel the download in some browsers.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function OwnerDashboard({
@@ -112,32 +127,53 @@ export default function OwnerDashboard({
   onBack,
   onSignOut,
 }: Props) {
-  const [fee, setFee] = useState(String(sanePkrFee(state.settings.yearlyFeePkr) ?? effectiveYearlyFee(state.settings)));
-  const [foundingFee, setFoundingFee] = useState(
-    sanePkrFee(state.settings.foundingFeePkr) === null ? '' : String(state.settings.foundingFeePkr),
+  // Unsaved settings draft wins from the first render, in demo mode
+  // too — otherwise the autosave below overwrote the stored draft
+  // with pristine values on mount and owner edits were lost.
+  const [initialDraft] = useState<Record<string, string> | null>(
+    () => loadSettingsDraft<Record<string, string>>('owner'),
   );
-  const [foundingLabel, setFoundingLabel] = useState(state.settings.foundingLabel);
-  const [phonePrice, setPhonePrice] = useState(String(state.settings.phonePriceUsd));
-  const [domainPrice, setDomainPrice] = useState(String(state.settings.domainPriceUsd));
-  const [usdPkrRate, setUsdPkrRate] = useState(state.settings.usdPkrRate === null ? '' : String(state.settings.usdPkrRate));
-  const [bankName, setBankName] = useState(state.settings.bankName ?? '');
-  const [accountTitle, setAccountTitle] = useState(state.settings.accountTitle ?? '');
-  const [iban, setIban] = useState(state.settings.iban ?? '');
-  const [jazzcashNum, setJazzcashNum] = useState(state.settings.jazzcash ?? '');
-  const [easypaisaNum, setEasypaisaNum] = useState(state.settings.easypaisa ?? '');
-  const [supportEmail, setSupportEmail] = useState(state.settings.supportEmail ?? '');
-  const [affiliatePercent, setAffiliatePercent] = useState(String(state.settings.affiliateCommissionPercent ?? 0));
-  const [landingHeadline, setLandingHeadline] = useState(state.settings.landingHeadline ?? '');
-  const [landingFeatures, setLandingFeatures] = useState(state.settings.landingFeatures ?? '');
-  const [landingFaq, setLandingFaq] = useState(state.settings.landingFaq ?? '');
+  const draftOr = (key: string, fallback: string) =>
+    (initialDraft && typeof initialDraft[key] === 'string' ? initialDraft[key] : fallback);
+  const [fee, setFee] = useState(draftOr('fee', String(sanePkrFee(state.settings.yearlyFeePkr) ?? effectiveYearlyFee(state.settings))));
+  const [foundingFee, setFoundingFee] = useState(draftOr('foundingFee', sanePkrFee(state.settings.foundingFeePkr) === null ? '' : String(state.settings.foundingFeePkr)));
+  const [foundingLabel, setFoundingLabel] = useState(draftOr('foundingLabel', state.settings.foundingLabel));
+  const [phonePrice, setPhonePrice] = useState(draftOr('phonePrice', String(state.settings.phonePriceUsd)));
+  const [domainPrice, setDomainPrice] = useState(draftOr('domainPrice', String(state.settings.domainPriceUsd)));
+  const [usdPkrRate, setUsdPkrRate] = useState(draftOr('usdPkrRate', state.settings.usdPkrRate === null ? '' : String(state.settings.usdPkrRate)));
+  const [bankName, setBankName] = useState(draftOr('bankName', state.settings.bankName ?? ''));
+  const [accountTitle, setAccountTitle] = useState(draftOr('accountTitle', state.settings.accountTitle ?? ''));
+  const [iban, setIban] = useState(draftOr('iban', state.settings.iban ?? ''));
+  const [jazzcashNum, setJazzcashNum] = useState(draftOr('jazzcashNum', state.settings.jazzcash ?? ''));
+  const [easypaisaNum, setEasypaisaNum] = useState(draftOr('easypaisaNum', state.settings.easypaisa ?? ''));
+  const [supportEmail, setSupportEmail] = useState(draftOr('supportEmail', state.settings.supportEmail ?? ''));
+  const [affiliatePercent, setAffiliatePercent] = useState(draftOr('affiliatePercent', String(state.settings.affiliateCommissionPercent ?? 0)));
+  const [landingHeadline, setLandingHeadline] = useState(draftOr('landingHeadline', state.settings.landingHeadline ?? ''));
+  const [landingFeatures, setLandingFeatures] = useState(draftOr('landingFeatures', state.settings.landingFeatures ?? ''));
+  const [landingFaq, setLandingFaq] = useState(draftOr('landingFaq', state.settings.landingFaq ?? ''));
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Single-flight latch: demo-mode actions never set busy, so a
+  // double-click could verify twice / publish duplicates. Every
+  // owner action button runs through runGuarded.
+  const actionLatch = useRef(createActionLatch());
+  async function runGuarded(fn: () => Promise<void> | void): Promise<void> {
+    if (!actionLatch.current.tryAcquire()) return;
+    try {
+      await fn();
+    } finally {
+      actionLatch.current.release();
+    }
+  }
 
   // Real-mode data (loaded from Supabase; demo mode uses App state instead).
   const [oversight, setOversight] = useState<OwnerOversight | null>(null);
-  const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
-  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  // Reload/return lands back on the same tab + open seller/client
+  // (seller dashboard already did this; owner always restarted).
+  const [initialNav] = useState(loadOwnerNav);
+  const [selectedSellerId, setSelectedSellerId] = useState<string | null>(initialNav.selectedSellerId);
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(initialNav.selectedClientId);
   const [realLeads, setRealLeads] = useState<PlatformLeadRow[]>([]);
   const [realPromos, setRealPromos] = useState<PromoCode[]>([]);
   const [promoUsage, setPromoUsage] = useState<Record<string, number>>({});
@@ -146,6 +182,7 @@ export default function OwnerDashboard({
   const [newSellerName, setNewSellerName] = useState('');
   const [newSellerEmail, setNewSellerEmail] = useState('');
   const [sellerMsg, setSellerMsg] = useState('');
+  const [sellerError, setSellerError] = useState('');
 
   // Batch 9: owner audit log. Real mode loads rows from owner_audit_log;
   // demo mode keeps the same entries in this browser (audit.ts).
@@ -164,9 +201,15 @@ export default function OwnerDashboard({
   const [promoExpiryInput, setPromoExpiryInput] = useState('');
   const [promoMaxUsesInput, setPromoMaxUsesInput] = useState('');
   const [promoMsg, setPromoMsg] = useState('');
+  const [promoError, setPromoError] = useState('');
   const [percentEdits, setPercentEdits] = useState<Record<string, string>>({});
   const [requestMsg, setRequestMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'requests' | 'withdrawals' | 'sellers' | 'leads' | 'promos' | 'announcements' | 'settings' | 'audit'>('requests');
+  const [sellerSearch, setSellerSearch] = useState('');
+  const [requestSearch, setRequestSearch] = useState('');
+  const [activeTab, setActiveTab] = useState<OwnerTab>(initialNav.tab);
+  useEffect(() => {
+    saveOwnerNav({ tab: activeTab, selectedSellerId, selectedClientId });
+  }, [activeTab, selectedSellerId, selectedClientId]);
 
   // Wave 7 (Owner A-Z item 9): one announcement to all sellers, shown as
   // a banner in every seller dashboard. In-app only — no email/WhatsApp
@@ -174,9 +217,21 @@ export default function OwnerDashboard({
   // same-browser local store in announcements.ts.
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [annLoaded, setAnnLoaded] = useState(false);
-  const [annTitle, setAnnTitle] = useState('');
-  const [annBody, setAnnBody] = useState('');
-  const [annExpiry, setAnnExpiry] = useState('');
+  // Unsaved announcement draft restores on return/reload (tab switch
+  // unmounts nothing here, but reload / leaving the owner dashboard
+  // wiped a half-written announcement). Cleared only after a
+  // successful publish below — a failed publish keeps the text.
+  const [initialAnnDraft] = useState(loadAnnouncementDraft);
+  const [annTitle, setAnnTitle] = useState(initialAnnDraft?.title ?? '');
+  const [annBody, setAnnBody] = useState(initialAnnDraft?.body ?? '');
+  const [annExpiry, setAnnExpiry] = useState(initialAnnDraft?.expiry ?? '');
+  useEffect(() => {
+    const t = window.setTimeout(
+      () => saveAnnouncementDraft({ title: annTitle, body: annBody, expiry: annExpiry }),
+      400,
+    );
+    return () => window.clearTimeout(t);
+  }, [annTitle, annBody, annExpiry]);
   const [annMsg, setAnnMsg] = useState('');
   const [annError, setAnnError] = useState('');
 
@@ -198,6 +253,14 @@ export default function OwnerDashboard({
   async function submitAnnouncement() {
     setAnnMsg('');
     setAnnError('');
+    const expiryIssue = announcementExpiryIssue(annExpiry, new Date().toISOString().slice(0, 10));
+    if (expiryIssue) {
+      setAnnError(expiryIssue);
+      return;
+    }
+    // Publishing reaches every seller at once and had no confirm —
+    // a misclick sent a half-written banner to all dashboards.
+    if (annTitle.trim() && annBody.trim() && !window.confirm(`Publish this announcement to ALL sellers?\n\n"${annTitle.trim()}"\n\nIt appears as a banner on every seller dashboard${annExpiry ? ` until ${annExpiry}` : ' until you deactivate it'}.`)) return;
     setBusy(true);
     const { data, error: createError } = await createAnnouncement({
       title: annTitle,
@@ -211,6 +274,7 @@ export default function OwnerDashboard({
     }
     // Success is claimed only after the write above returned the row.
     setAnnouncements((prev) => [data, ...prev]);
+    clearAnnouncementDraft();
     setAnnTitle('');
     setAnnBody('');
     setAnnExpiry('');
@@ -232,9 +296,8 @@ export default function OwnerDashboard({
       return;
     }
     setAnnouncements((prev) => prev.map((x) => (x.id === a.id ? data : x)));
-    setAnnMsg(data.active
-      ? 'Announcement reactivated — sellers see the banner again.'
-      : 'Announcement deactivated — the banner no longer shows in seller dashboards.');
+    // Reactivating an expired announcement does not show it again.
+    setAnnMsg(announcementToggleMessage(announcementState(data)));
     if (realMode) loadReal();
     else setDemoAudit(loadDemoAudit());
   }
@@ -306,7 +369,7 @@ export default function OwnerDashboard({
     setPromoUsage(usageRes.counts);
     setRealRequests(requestsRes.requests);
     setRealAudit(auditRes.entries);
-    const firstError = oversightRes.error || leadsRes.error || promosRes.error || requestsRes.error || auditRes.error;
+    const firstError = oversightRes.error || leadsRes.error || promosRes.error || usageRes.error || requestsRes.error || auditRes.error;
     if (firstError) setError(`Could not load owner data: ${firstError}`);
     setLoading(false);
   }
@@ -343,12 +406,21 @@ export default function OwnerDashboard({
       setError(`USD/PKR rate must be between Rs ${MIN_USD_PKR_RATE} and Rs ${MAX_USD_PKR_RATE} per $1, or blank to keep Safepay USD links Setup pending. Nothing was saved.`);
       return;
     }
+    const extrasIssue = ownerExtrasIssue(phonePrice, domainPrice, affiliatePercent)
+      ?? ownerSettingsExtrasIssue({ phonePrice, domainPrice, affiliatePercent, foundingLabel, landingHeadline, landingFeatures, landingFaq, supportEmail })
+      ?? foundingFeeIssue(feeNum, foundingNum)
+      ?? ownerCheckoutDetailsIssue({ bankName, accountTitle, iban, jazzcash: jazzcashNum, easypaisa: easypaisaNum, supportEmail });
+    if (extrasIssue) {
+      setMsg('');
+      setError(extrasIssue);
+      return;
+    }
     const settings: PlatformSettings = {
       yearlyFeePkr: feeNum,
       foundingFeePkr: foundingNum,
       foundingLabel: foundingLabel.trim() || 'Founding seller offer',
-      phonePriceUsd: Math.max(0, Number(phonePrice) || 0),
-      domainPriceUsd: Math.max(0, Number(domainPrice) || 0),
+      phonePriceUsd: Number(phonePrice),
+      domainPriceUsd: Number(domainPrice),
       usdPkrRate: rateNum,
       bankName: blankToNull(bankName),
       accountTitle: blankToNull(accountTitle),
@@ -356,7 +428,7 @@ export default function OwnerDashboard({
       jazzcash: blankToNull(jazzcashNum),
       easypaisa: blankToNull(easypaisaNum),
       supportEmail: blankToNull(supportEmail),
-      affiliateCommissionPercent: Math.max(0, Math.min(100, Number(affiliatePercent) || 0)),
+      affiliateCommissionPercent: Number(affiliatePercent),
       landingHeadline: blankToNull(landingHeadline),
       landingFeatures: blankToNull(landingFeatures),
       landingFaq: blankToNull(landingFaq),
@@ -396,12 +468,24 @@ export default function OwnerDashboard({
         appendAudit(demoAuditEntry('settings_change', 'settings', '1', detail));
       }
     }
-    setMsg('Settings saved. The pricing and checkout pages now show these values — open them to verify.');
+    // Honest result copy: a no-change save changed nothing, and a
+    // landing-copy-only save does not alter pricing/checkout (the
+    // public landing page does not display those fields yet).
+    const landingOnly = changedFields.length > 0
+      && changedFields.every((f) => f.startsWith('landing'));
+    setMsg(changedFields.length === 0
+      ? 'No changes to save — the live settings already match what is on this form.'
+      : landingOnly
+        ? 'Landing copy saved. Note: the public landing page does not display these fields yet, so visitors see no change today.'
+        : 'Settings saved. The pricing and checkout pages now show these values — open them to verify.');
   }
 
   async function toggleRealSeller(s: OversightSeller) {
+    setError('');
     const next: 'active' | 'suspended' = s.status === 'active' ? 'suspended' : 'active';
+    setBusy(true);
     const { error: toggleError } = await setSellerStatus(s.id, next);
+    setBusy(false);
     if (toggleError) {
       setError(`Seller status could not be updated: ${toggleError}`);
       return;
@@ -414,6 +498,8 @@ export default function OwnerDashboard({
   }
 
   function toggleSellerById(s: OversightSeller) {
+    if (busy) return;
+    if (s.status === 'active' && !window.confirm(`Suspend ${s.name} (${s.email})? Their dashboard sign-in, public test links and client portals pause until you activate them again.`)) return;
     if (realMode) {
       toggleRealSeller(s);
     } else {
@@ -432,7 +518,7 @@ export default function OwnerDashboard({
     setError('');
     setSellerMsg('');
     const amount = effectiveYearlyFee(state.settings);
-    if (!window.confirm(`Renew ${s.name} (${s.email}) for 1 year? Amount recorded: ${formatPkr(amount)}. Only confirm if payment is received.`)) return;
+    if (!window.confirm(`Renew ${s.name} (${s.email}) for 1 year? Amount recorded: ${formatPkr(amount)}. Only confirm if payment is received.${renewSuspendedWarning(s.status)}`)) return;
     if (realMode) {
       setBusy(true);
       const { expiresAt, error: renewError } = await renewSellerPayment(s.id, amount);
@@ -446,16 +532,23 @@ export default function OwnerDashboard({
       return;
     }
     onRenewSeller(s.id);
-    const next = addYear(s.expiresAt && new Date(s.expiresAt) > new Date() ? new Date(s.expiresAt) : new Date()).toISOString().slice(0, 10);
+    // parseExpiry, not new Date: a date-only expiry is live to the
+    // END of that day, so renewing on the expiry day itself must
+    // extend from that day, not restart from today and lose it.
+    const currentEnd = parseExpiry(s.expiresAt ?? null);
+    const next = addYear(currentEnd && currentEnd > new Date() ? currentEnd : new Date()).toISOString().slice(0, 10);
     appendAudit(demoAuditEntry('renew_seller', 'seller', s.id, `${s.name} (${s.email}) — renewed 1 year, amount ${formatPkr(amount)}, expires ${next}`));
     setSellerMsg(`Renewed (demo) — ${s.name}'s access now runs to ${next}.`);
   }
 
   async function submitSeller() {
     setSellerMsg('');
+    setSellerError('');
     setError('');
-    if (!newSellerName.trim() || !newSellerEmail.trim()) {
-      setSellerMsg('Please enter the seller name and email.');
+    const inviteIssue = sellerInviteIssue(newSellerName, newSellerEmail)
+      ?? sellerInviteExtraIssue(newSellerName, newSellerEmail);
+    if (inviteIssue) {
+      setSellerError(inviteIssue);
       return;
     }
     const amount = effectiveYearlyFee(state.settings);
@@ -477,24 +570,31 @@ export default function OwnerDashboard({
 
   async function submitPromo() {
     setPromoMsg('');
+    setPromoError('');
     setError('');
     const code = promoCodeInput.trim().toUpperCase();
     const percent = Number(promoPercentInput);
     if (!code) {
-      setPromoMsg('Please enter a promo code, or use Generate code.');
+      setPromoError('Please enter a promo code, or use Generate code.');
       return;
     }
     if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
-      setPromoMsg('Discount percent must be a whole number between 1 and 100.');
+      setPromoError('Discount percent must be a whole number between 1 and 100.');
+      return;
+    }
+    const codeIssue = promoIssue(code, promoExpiryInput, new Date().toISOString().slice(0, 10));
+    if (codeIssue) {
+      setPromoError(codeIssue);
       return;
     }
     if (promos.some((p) => p.code.trim().toUpperCase() === code)) {
-      setPromoMsg('A promo code with this code already exists.');
+      setPromoError('A promo code with this code already exists.');
       return;
     }
+    if (percent === 100 && !window.confirm(`Create promo code ${code} at 100% off? Anyone with this code gets a seller account for Rs 0.`)) return;
     const maxUses = promoMaxUsesInput.trim() === '' ? null : Number(promoMaxUsesInput);
     if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
-      setPromoMsg('Max uses must be a whole number of 1 or more, or left blank for unlimited.');
+      setPromoError('Max uses must be a whole number of 1 or more, or left blank for unlimited.');
       return;
     }
     if (realMode) {
@@ -509,6 +609,11 @@ export default function OwnerDashboard({
         return;
       }
       setPromoCodeInput('');
+      // Clear the whole form: leftover expiry/max-uses/percent from
+      // this code silently attached to the next code created.
+      setPromoPercentInput('10');
+      setPromoExpiryInput('');
+      setPromoMaxUsesInput('');
       setPromoMsg(`Promo code ${code} added (${percent}% off). It works on checkout immediately.`);
       loadReal();
       return;
@@ -529,33 +634,65 @@ export default function OwnerDashboard({
     ]);
     appendAudit(demoAuditEntry('promo_create', 'promo', code, `${code} — ${percent}% off`));
     setPromoCodeInput('');
+    setPromoPercentInput('10');
+    setPromoExpiryInput('');
+    setPromoMaxUsesInput('');
     setPromoMsg(`Promo code ${code} added (${percent}% off, demo). It works on checkout immediately.`);
   }
 
+  // Why checkout would still reject this code even when active —
+  // reactivating an expired/used-up code used to claim "checkout
+  // accepts it now" while checkout kept rejecting it.
+  function promoBlockReason(p: PromoCode): string | null {
+    if (p.expiresAt && new Date(p.expiresAt).getTime() < Date.now()) return 'its expiry date has passed';
+    if (p.maxUses != null && (p.usedCount ?? usageFor(p.code)) >= p.maxUses) return 'it has reached its max uses';
+    return null;
+  }
+
+  function promoToggleMsg(p: PromoCode, demoSuffix: string): string {
+    if (p.active) return `${p.code} deactivated${demoSuffix} — checkout no longer accepts it.`;
+    const blocked = promoBlockReason(p);
+    return blocked
+      ? `${p.code} activated${demoSuffix}, but checkout still rejects it because ${blocked}. Create a new code instead.`
+      : `${p.code} activated${demoSuffix} — checkout accepts it now.`;
+  }
+
   async function togglePromo(p: PromoCode) {
+    if (busy) return;
     setPromoMsg('');
+    setPromoError('');
+    setError('');
     if (realMode) {
+      setBusy(true);
       const { error: toggleError } = await setPromoActive(p.id, !p.active);
+      setBusy(false);
       if (toggleError) {
         setError(`Promo code could not be updated: ${toggleError}`);
         return;
       }
       setRealPromos((prev) => prev.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)));
+      setPromoMsg(promoToggleMsg(p, ''));
       return;
     }
     onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)));
     appendAudit(demoAuditEntry('promo_change', 'promo', p.id, `${p.code} — ${!p.active ? 'activated' : 'deactivated'}`));
+    setPromoMsg(promoToggleMsg(p, ' (demo)'));
   }
 
   async function savePromoPercent(p: PromoCode) {
     const percent = Number(percentEdits[p.id] ?? p.percentOff);
     setPromoMsg('');
+    setPromoError('');
     if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
-      setPromoMsg('Discount percent must be a whole number between 1 and 100.');
+      setPromoError('Discount percent must be a whole number between 1 and 100.');
       return;
     }
+    if (percent === 100 && p.percentOff !== 100 && !window.confirm(`Set promo code ${p.code} to 100% off? Anyone with this code gets a seller account for Rs 0.`)) return;
+    if (busy) return;
     if (realMode) {
+      setBusy(true);
       const { error: updateError } = await updatePromoPercent(p.id, percent);
+      setBusy(false);
       if (updateError) {
         setError(`Promo percent could not be updated: ${updateError}`);
         return;
@@ -565,33 +702,46 @@ export default function OwnerDashboard({
       onSavePromoCodes(state.promoCodes.map((x) => (x.id === p.id ? { ...x, percentOff: percent } : x)));
       appendAudit(demoAuditEntry('promo_change', 'promo', p.id, `${p.code} — discount -> ${percent}%`));
     }
+    setError('');
     setPercentEdits((prev) => {
       const next = { ...prev };
       delete next[p.id];
       return next;
     });
-    setPromoMsg(`${p.code} is now ${percent}% off. Checkout uses the new percent immediately.`);
+    const blocked = !p.active ? 'the code is inactive' : promoBlockReason(p);
+    setPromoMsg(blocked
+      ? `${p.code} is now ${percent}% off, but checkout does not accept it yet because ${blocked}.`
+      : `${p.code} is now ${percent}% off. Checkout uses the new percent immediately.`);
   }
 
   async function removePromo(p: PromoCode) {
     setPromoMsg('');
+    setPromoError('');
+    setError('');
+    if (busy) return;
+    if (!window.confirm(`Delete promo code ${p.code} (${p.percentOff}% off)? Checkout stops accepting it immediately and this cannot be undone — deactivate instead if you may reuse it.`)) return;
     if (realMode) {
+      setBusy(true);
       const { error: deleteError } = await deletePromoCode(p.id);
+      setBusy(false);
       if (deleteError) {
         setError(`Promo code could not be deleted: ${deleteError}`);
         return;
       }
       setRealPromos((prev) => prev.filter((x) => x.id !== p.id));
+      setPromoMsg(`${p.code} deleted.`);
       return;
     }
     onSavePromoCodes(state.promoCodes.filter((x) => x.id !== p.id));
     appendAudit(demoAuditEntry('promo_delete', 'promo', p.id, `${p.code} — deleted`));
+    setPromoMsg(`${p.code} deleted (demo).`);
   }
 
   // ---- Payment requests ----
 
   async function viewReceipt(r: PaymentRequest) {
     setRequestMsg('');
+    setError('');
     if (!realMode) {
       setRequestMsg(`Demo receipt file: ${r.receiptPath ?? '—'} (demo mode stores the file name only).`);
       return;
@@ -605,7 +755,9 @@ export default function OwnerDashboard({
       setError(`Receipt could not be opened: ${urlError ?? 'unknown error'}`);
       return;
     }
-    window.open(url, '_blank', 'noopener,noreferrer');
+    if (!window.open(url, '_blank', 'noopener,noreferrer')) {
+      setError('The receipt tab was blocked by the browser popup blocker. Allow popups for this site, then tap View receipt again.');
+    }
   }
 
   async function verifyRequest(r: PaymentRequest) {
@@ -615,6 +767,15 @@ export default function OwnerDashboard({
       setError('This payment request is no longer pending (already verified or rejected), so it was not verified again.');
       return;
     }
+    const legacyIssue = legacyVerifyIssue(r.amountPkr);
+    if (legacyIssue) {
+      setError(legacyIssue);
+      return;
+    }
+    // Verify is the one money action that had no confirm — a misclick
+    // on the wrong row activated that seller for a year. Name the
+    // seller, email and amount, like Renew/Add seller already do.
+    if (!window.confirm(`Verify payment from ${r.name} (${r.email}) — ${formatPkr(r.amountPkr)} by ${METHOD_LABELS[r.method]}? Their seller account becomes active for 1 year. Only confirm if the money is received.`)) return;
     if (realMode) {
       setBusy(true);
       const { error: verifyError, subscriptionWarning } = await verifyPaymentRequest(r);
@@ -641,13 +802,13 @@ export default function OwnerDashboard({
       setError('This payment request is no longer pending (already verified or rejected), so it was not changed.');
       return;
     }
-    const note = window.prompt('Reason for rejection (optional):', '');
+    const note = window.prompt(`Reject payment request from ${r.name} (${r.email}) — ${formatPkr(r.amountPkr)}? Reason for rejection (optional):`, '');
     if (note === null) return;
     setRequestMsg('');
     setError('');
     if (realMode) {
       setBusy(true);
-      const { error: rejectError } = await rejectPaymentRequest(r.id, note);
+      const { error: rejectError } = await rejectPaymentRequest(r.id, note.trim().slice(0, 500));
       setBusy(false);
       if (rejectError) {
         setError(`Payment request could not be rejected: ${rejectError}`);
@@ -657,17 +818,18 @@ export default function OwnerDashboard({
       loadReal();
       return;
     }
-    onRejectPaymentRequest(r.id, note);
+    onRejectPaymentRequest(r.id, note.trim().slice(0, 500));
     appendAudit(demoAuditEntry('reject_payment', 'payment_request', r.id, `${r.name} (${r.email}) — ${note.trim() || 'rejected'}`));
     setRequestMsg(`Request from ${r.email} rejected (demo).`);
   }
 
   // ---- Seller oversight bundle (real: Supabase; demo: demo store) ----
   function waLink(phone: string, text?: string): string {
-    // Same normalisation as the seller side: keep the full international
-    // number as entered (+1/+44/+971/+92 …), never prepend a country code
-    // to a number that already has one.
+    // Same normalisation as the seller side (lib/clientShare waDigits):
+    // international kept, PK local 03xx -> 92…, junk/local-only -> ''
+    // so callers hide the button instead of opening a dead wa.me link.
     const intl = waDigits(phone);
+    if (!intl) return '';
     return text ? `https://wa.me/${intl}?text=${encodeURIComponent(text)}` : `https://wa.me/${intl}`;
   }
 
@@ -676,15 +838,22 @@ export default function OwnerDashboard({
   // Fully automatic sending needs the WhatsApp Business (Meta Cloud) API with
   // an approved template — Phase 2.
   async function notifyWhatsApp(r: PaymentRequest) {
+    if (!waDigits(r.phone)) {
+      setError(`WhatsApp number for ${r.name} is not in international format — add the country code (e.g. +92…) first. Nothing was sent.`);
+      return;
+    }
     const text = r.status === 'verified'
       ? `Assalam-o-Alaikum ${r.name}, your AW White Label Hub seller account is verified for ${formatPkr(r.amountPkr)}. Your account is now active. Sign in with ${r.email} to open your dashboard: ${window.location.origin}. Welcome to AW Tech Solutions.`
       : `Assalam-o-Alaikum ${r.name}, we could not verify your payment for AW White Label Hub. Please check your receipt and contact us on WhatsApp so we can help. — AW Tech Solutions`;
-    window.open(waLink(r.phone, text), '_blank', 'noopener,noreferrer');
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (!window.open(waLink(r.phone, text), '_blank', 'noopener,noreferrer')) {
+      setError('The WhatsApp tab was blocked by the browser popup blocker, so nothing was opened or marked as notified. Allow popups for this site, then tap Send WhatsApp again.');
+      return;
+    }
+    const stamp = localStamp();
     if (realMode) {
-      setRealRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, whatsappNotifiedAt: stamp } : x)));
       const { error: markError } = await markWhatsAppNotified(r.id);
       if (markError) setError(`WhatsApp opened, but tracking could not be saved: ${markError}`);
+      else setRealRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, whatsappNotifiedAt: stamp } : x)));
     } else {
       onMarkWhatsAppNotified(r.id);
     }
@@ -791,6 +960,12 @@ export default function OwnerDashboard({
   const derivedActiveSellers = oversightData.sellers.filter(
     (s) => s.status === 'active' && s.expiryStatus !== 'expired',
   ).length;
+  // Owner list search: filter a copy for display only — the stored
+  // order (and CSV export) is never mutated by searching.
+  const visibleSellers = oversightData.sellers.filter((s) =>
+    matchesListSearch(sellerSearch, [s.name, s.email, s.phone]));
+  const visibleRequests = requests.filter((r) =>
+    matchesListSearch(requestSearch, [r.name, r.email, r.phone]));
   const effectiveFee = effectiveYearlyFee(state.settings);
   const methodsSet = [
     state.settings.iban ? 'Bank' : null,
@@ -814,8 +989,6 @@ export default function OwnerDashboard({
         </div>
       </header>
 
-      {error && <p className="err">{error}</p>}
-
       <nav className="owner-tabs" role="tablist" aria-label="Owner dashboard sections">
         <button type="button" role="tab" aria-selected={activeTab === 'requests'} className={activeTab === 'requests' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('requests')}>
           Payment Requests{pendingCount > 0 && <span className="owner-tab-badge">{pendingCount}</span>}
@@ -828,6 +1001,8 @@ export default function OwnerDashboard({
         <button type="button" role="tab" aria-selected={activeTab === 'settings'} className={activeTab === 'settings' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('settings')}>Settings</button>
         <button type="button" role="tab" aria-selected={activeTab === 'audit'} className={activeTab === 'audit' ? 'owner-tab active' : 'owner-tab'} onClick={() => setActiveTab('audit')}>Audit Log</button>
       </nav>
+
+      {error && <p className="err feedback-banner" role="alert">{error}</p>}
 
       {activeTab === 'withdrawals' && <OwnerWithdrawQueue sampleMode={!realMode} />}
 
@@ -847,10 +1022,10 @@ export default function OwnerDashboard({
           <textarea value={annBody} onChange={(e) => setAnnBody(e.target.value)} maxLength={ANNOUNCEMENT_BODY_MAX} rows={4} placeholder="Write the announcement exactly as sellers should read it." />
         </label>
         <div className="cta-row">
-          <button className="btn primary" onClick={submitAnnouncement} disabled={busy}>{busy ? 'Please wait…' : 'Publish announcement'}</button>
+          <button className="btn primary" onClick={() => void runGuarded(submitAnnouncement)} disabled={busy}>{busy ? 'Please wait…' : 'Publish announcement'}</button>
         </div>
-        {annError && <p className="err">{annError}</p>}
-        {annMsg && <p className="ok">{annMsg}</p>}
+        {annError && <p className="err feedback-banner" role="alert">{annError}</p>}
+        {annMsg && <p className="ok feedback-banner" role="status">{annMsg}</p>}
 
         <h3>Sent announcements</h3>
         {!annLoaded ? (
@@ -873,7 +1048,7 @@ export default function OwnerDashboard({
                     </div>
                   </div>
                   <div className="row-actions">
-                    <button className="btn small" onClick={() => toggleAnnouncement(a)} disabled={busy}>
+                    <button className="btn small" onClick={() => void runGuarded(() => toggleAnnouncement(a))} disabled={busy}>
                       {a.active ? 'Deactivate' : 'Reactivate'}
                     </button>
                   </div>
@@ -902,7 +1077,7 @@ export default function OwnerDashboard({
             <input type="number" min={MIN_YEARLY_FEE_PKR} max={MAX_YEARLY_FEE_PKR} step="1" value={foundingFee} onChange={(e) => setFoundingFee(e.target.value)} placeholder="e.g. 49900" />
           </label>
           <label>Founding offer label
-            <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} />
+            <input value={foundingLabel} onChange={(e) => setFoundingLabel(e.target.value)} maxLength={FOUNDING_LABEL_MAX} />
           </label>
           <label>Phone number price ($/month)
             <input type="number" min="0" step="0.5" value={phonePrice} onChange={(e) => setPhonePrice(e.target.value)} />
@@ -921,36 +1096,36 @@ export default function OwnerDashboard({
         <p className="muted small">When a referred seller payment is verified, the referrer&apos;s commission is recorded as paid at this rate. Changing the rate affects future verifications only.</p>
 
         <h3>Landing page copy</h3>
-        <p className="muted">Optional. Shown on the public landing page below the main cards. Leave blank to hide a section.</p>
+        <p className="muted">Optional, saved with your settings. Note: the public landing page does not display these fields yet, so editing them changes nothing visitors see today.</p>
         <div className="form-grid">
           <label>Landing headline
-            <input value={landingHeadline} onChange={(e) => setLandingHeadline(e.target.value)} placeholder="e.g. Sell AI agents under your own brand" />
+            <input value={landingHeadline} onChange={(e) => setLandingHeadline(e.target.value)} maxLength={LANDING_HEADLINE_MAX} placeholder="e.g. Sell AI agents under your own brand" />
           </label>
         </div>
         <label>Landing features (one per line)
-          <textarea value={landingFeatures} onChange={(e) => setLandingFeatures(e.target.value)} rows={4} placeholder={'White-label dashboard\nAI calling agents\nWebsite chatbots'} />
+          <textarea value={landingFeatures} onChange={(e) => setLandingFeatures(e.target.value)} maxLength={LANDING_FEATURES_MAX} rows={4} placeholder={'White-label dashboard\nAI calling agents\nWebsite chatbots'} />
         </label>
         <label>Landing FAQ (one question/answer per line)
-          <textarea value={landingFaq} onChange={(e) => setLandingFaq(e.target.value)} rows={4} placeholder="Q: How do I start? A: Take a yearly account and add your first client." />
+          <textarea value={landingFaq} onChange={(e) => setLandingFaq(e.target.value)} maxLength={LANDING_FAQ_MAX} rows={4} placeholder="Q: How do I start? A: Take a yearly account and add your first client." />
         </label>
 
         <h3>Checkout payment details</h3>
         <p className="muted">Shown to sellers on checkout Step 2, bank transfer (PKR) first with copy buttons for bank name, account title and IBAN. The seller transfers the PKR fee, uploads the payment screenshot below, and the account activates only after you verify it here. JazzCash/Easypaisa can stay as extra PKR options. A method with empty details is hidden on checkout — enter your real IBAN/account title before selling.</p>
         <div className="form-grid">
           <label>Bank name
-            <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" />
+            <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Meezan Bank / HBL" />
           </label>
           <label>Account title
             <input value={accountTitle} onChange={(e) => setAccountTitle(e.target.value)} placeholder="e.g. AW Tech Solutions" />
           </label>
           <label>IBAN
-            <input value={iban} onChange={(e) => setIban(e.target.value)} placeholder="GB00 XXXX 0000 0000 0000 00 / account number" />
+            <input value={iban} onChange={(e) => setIban(e.target.value)} placeholder="PK00 XXXX 0000 0000 0000 0000" />
           </label>
           <label>JazzCash number (Pakistan, optional)
-            <input value={jazzcashNum} onChange={(e) => setJazzcashNum(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" />
+            <input value={jazzcashNum} onChange={(e) => setJazzcashNum(e.target.value)} placeholder="0300 1234567" />
           </label>
           <label>Easypaisa number (Pakistan, optional)
-            <input value={easypaisaNum} onChange={(e) => setEasypaisaNum(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" />
+            <input value={easypaisaNum} onChange={(e) => setEasypaisaNum(e.target.value)} placeholder="0300 1234567" />
           </label>
           <label>Support email (optional)
             <input value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} type="email" placeholder="Leave blank to hide" />
@@ -961,12 +1136,12 @@ export default function OwnerDashboard({
         <p className="muted">
           Currently live: <strong>{formatPkr(effectiveFee)}/year</strong>
           {sanePkrFee(state.settings.foundingFeePkr) !== null && <> ({state.settings.foundingLabel}, standard fee {formatPkr(sanePkrFee(state.settings.yearlyFeePkr) ?? effectiveFee)})</>}
-          {' '}· Phone ${state.settings.phonePriceUsd}/month · Domain ${state.settings.domainPriceUsd}/month
+          {' '}· Phone ${effectivePhonePriceUsd(state.settings)}/month · Domain ${effectiveDomainPriceUsd(state.settings)}/month
           {' '}· Checkout methods: {methodsSet.length ? methodsSet.join(', ') : 'none set yet'}
         </p>
         <OwnerPhoneRatesEditor realMode={Boolean(realMode)} />
-        <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
-        {msg && <p className="ok">{msg}</p>}
+        <button className="btn primary" onClick={() => void runGuarded(save)} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
+        {msg && <p className="ok feedback-banner" role="status">{msg}</p>}
         <p className="muted small">
           {realMode
             ? 'Settings are saved to the platform_settings table. Pricing and checkout read the same row.'
@@ -980,6 +1155,9 @@ export default function OwnerDashboard({
       <div className="card wide">
         <h2>Audit Log</h2>
         <p className="muted">Every owner money/status action, with who did it and when. {realMode ? 'Written server-side (owner_audit_log) — a seller token cannot write here.' : 'Demo mode: kept in this browser.'} The log never contains API keys, passwords or receipt contents.</p>
+        {auditEntries.length > 100 && (
+          <p className="muted small">Showing the latest 100 of {auditEntries.length} loaded actions{realMode ? ' (the server log keeps the full history)' : ''}.</p>
+        )}
         {auditEntries.length === 0 ? (
           <p className="muted">No owner actions recorded yet.</p>
         ) : (
@@ -990,7 +1168,7 @@ export default function OwnerDashboard({
                   <strong>{auditActionLabel(e.action)}</strong>{' '}
                   <span className="tag">{e.targetType}</span>
                   <div className="muted small">{e.detail || e.targetId}</div>
-                  <div className="muted small">{e.at.slice(0, 16).replace('T', ' ')} · {e.actor}</div>
+                  <div className="muted small">{e.at.slice(0, 16).replace('T', ' ')} · {auditActorLabel(e.actor)}</div>
                 </div>
               </li>
             ))}
@@ -1025,9 +1203,10 @@ export default function OwnerDashboard({
         </div>
         <div className="cta-row">
           <button className="btn" onClick={() => setPromoCodeInput(generatePromoCode())}>Generate code</button>
-          <button className="btn primary" onClick={submitPromo} disabled={busy}>{busy ? 'Please wait…' : 'Add promo code'}</button>
+          <button className="btn primary" onClick={() => void runGuarded(submitPromo)} disabled={busy}>{busy ? 'Please wait…' : 'Add promo code'}</button>
         </div>
-        {promoMsg && <p className="ok">{promoMsg}</p>}
+        {promoError && <p className="err feedback-banner" role="alert">{promoError}</p>}
+        {promoMsg && <p className="ok feedback-banner" role="status">{promoMsg}</p>}
         {realMode && loading ? (
           <p className="muted">Loading promo codes…</p>
         ) : promos.length === 0 ? (
@@ -1042,7 +1221,7 @@ export default function OwnerDashboard({
                   <div className="client-main">
                     <strong>{p.code}</strong> {p.demo && <span className="tag">Demo</span>}{' '}
                     <span className="tag">{p.active ? 'Active' : 'Inactive'}</span>
-                    <div className="muted small">Times used: {usageFor(p.code)}{p.maxUses != null ? ` / ${p.maxUses}` : ''} · Created {p.createdAt}{p.expiresAt ? ` · Expires ${p.expiresAt.slice(0, 10)}` : ''}</div>
+                    <div className="muted small">Times used: {p.usedCount ?? usageFor(p.code)}{p.maxUses != null ? ` / ${p.maxUses}` : ''} · Created {p.createdAt}{p.expiresAt ? ` · Expires ${p.expiresAt.slice(0, 10)}` : ''}</div>
                     <div className="promo-edit-row">
                       <label className="promo-percent-label">Discount %
                         <input
@@ -1055,12 +1234,12 @@ export default function OwnerDashboard({
                           aria-label={`Discount percent for ${p.code}`}
                         />
                       </label>
-                      <button className="btn small primary" onClick={() => savePromoPercent(p)} disabled={!percentChanged}>Save %</button>
+                      <button className="btn small primary" onClick={() => void runGuarded(() => savePromoPercent(p))} disabled={!percentChanged || busy}>Save %</button>
                     </div>
                   </div>
                   <div className="row-actions">
-                    <button className="btn small" onClick={() => togglePromo(p)}>{p.active ? 'Deactivate' : 'Activate'}</button>
-                    <button className="btn small" onClick={() => removePromo(p)}>Delete</button>
+                    <button className="btn small" onClick={() => void runGuarded(() => togglePromo(p))} disabled={busy}>{p.active ? 'Deactivate' : 'Activate'}</button>
+                    <button className="btn small" onClick={() => void runGuarded(() => removePromo(p))} disabled={busy}>Delete</button>
                   </div>
                 </li>
               );
@@ -1090,7 +1269,7 @@ export default function OwnerDashboard({
                     {l.note && <div className="small">{l.note}</div>}
                   </div>
                   <div className="row-actions">
-                    <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                    {waDigits(l.phone) && <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>}
                     {l.note?.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) && <a className="btn small" href={`mailto:${l.note.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}`}>Email</a>}
                   </div>
                 </li>
@@ -1109,7 +1288,7 @@ export default function OwnerDashboard({
                   <div className="small">{l.interest}</div>
                 </div>
                 <div className="row-actions">
-                  <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                  {waDigits(l.phone) && <a className="btn small primary" href={waLink(l.phone)} target="_blank" rel="noreferrer">Message on WhatsApp</a>}
                   {l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/) && <a className="btn small" href={`mailto:${l.interest.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0]}`}>Email</a>}
                 </div>
               </li>
@@ -1126,9 +1305,10 @@ export default function OwnerDashboard({
         <p className="owner-summary-line">
           {oversightData.totals.sellers} sellers · {derivedActiveSellers} active · {oversightData.totals.clients} clients · {oversightData.totals.pendingPayments} pending payments · {oversightData.totals.expiringSoon} expiring soon / expired · {formatPkr(oversightData.totals.revenueCollectedPkr)} collected (PKR seller fees)
         </p>
+        {!realMode && sellerMsg && <p className="ok feedback-banner" role="status">{sellerMsg}</p>}
         <div className="cta-row">
-          <button type="button" className="btn small" onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', sellerDisplayStatus(s.status, s.expiresAt ?? null), s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
-          <button type="button" className="btn small" onClick={() => downloadCsv('aw-clients.csv', [['Business', 'Industry', 'Status', 'Joined', 'Contact name', 'Contact email', 'Contact phone'], ...oversightData.clients.map((c) => [c.businessName, c.industry, c.status, c.createdAt, c.contactName ?? '', c.contactEmail ?? '', c.contactPhone ?? ''])])}>Export clients CSV</button>
+          <button type="button" className="btn small" disabled={(realMode && loading) || oversightData.sellers.length === 0} title={realMode && loading ? 'Wait for sellers to load before exporting' : oversightData.sellers.length === 0 ? 'No sellers to export yet' : undefined} onClick={() => downloadCsv('aw-sellers.csv', [['Name', 'Email', 'Phone', 'Status', 'Joined', 'Expires', 'Clients', 'Agents', 'Calls', 'Chats'], ...oversightData.sellers.map((s) => [s.name, s.email, s.phone ?? '', sellerDisplayStatus(s.status, s.expiresAt ?? null), s.joinedAt, s.expiresAt ?? '', s.clientsCount, s.agentsCount, s.calls, s.chats])])}>Export sellers CSV</button>
+          <button type="button" className="btn small" disabled={(realMode && loading) || oversightData.clients.length === 0} title={realMode && loading ? 'Wait for clients to load before exporting' : oversightData.clients.length === 0 ? 'No clients to export yet' : undefined} onClick={() => downloadCsv('aw-clients.csv', [['Business', 'Industry', 'Status', 'Joined', 'Contact name', 'Contact email', 'Contact phone'], ...oversightData.clients.map((c) => [c.businessName, c.industry, c.status, c.createdAt, c.contactName ?? '', c.contactEmail ?? '', c.contactPhone ?? ''])])}>Export clients CSV</button>
         </div>
 
         {selectedClient && selectedSeller ? (
@@ -1147,7 +1327,7 @@ export default function OwnerDashboard({
                 {selectedClient.contactPhone && <p className="muted">{selectedClient.contactPhone}</p>}
                 {selectedClient.contactEmail && <p className="muted">{selectedClient.contactEmail}</p>}
                 <div className="cta-row">
-                  {selectedClient.contactPhone && <a className="btn small primary" href={waLink(selectedClient.contactPhone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+                  {selectedClient.contactPhone && waDigits(selectedClient.contactPhone) && <a className="btn small primary" href={waLink(selectedClient.contactPhone)} target="_blank" rel="noreferrer">WhatsApp</a>}
                   {selectedClient.contactEmail && <a className="btn small" href={`mailto:${selectedClient.contactEmail}`}>Email</a>}
                 </div>
               </div>
@@ -1197,7 +1377,7 @@ export default function OwnerDashboard({
                       <div className="muted small">{l.phone}{l.email ? ` · ${l.email}` : ''} · {l.createdAt}</div>
                     </div>
                     <div className="row-actions">
-                      <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                      {waDigits(l.phone) && <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
                       {l.email && <a className="btn small" href={`mailto:${l.email}`}>Email</a>}
                     </div>
                   </li>
@@ -1222,16 +1402,16 @@ export default function OwnerDashboard({
               {selectedSeller.expiryStatus === 'expired' && (selectedSeller.status === 'active' ? ' — sign-in is blocked until renewed.' : ' — suspended and expired; renewing alone does not restore access.')}
             </p>
             <div className="cta-row">
-              {selectedSeller.phone && <a className="btn small primary" href={waLink(selectedSeller.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+              {selectedSeller.phone && waDigits(selectedSeller.phone) && <a className="btn small primary" href={waLink(selectedSeller.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
               <a className="btn small" href={`mailto:${selectedSeller.email}`}>Email</a>
-              <button className="btn small" onClick={() => renewSeller(selectedSeller)} disabled={busy}>
+              <button className="btn small" onClick={() => void runGuarded(() => renewSeller(selectedSeller))} disabled={busy}>
                 {busy ? 'Please wait…' : 'Renew 1 year'}
               </button>
-              <button className="btn small" onClick={() => toggleSellerById(selectedSeller)}>
+              <button className="btn small" onClick={() => void runGuarded(() => toggleSellerById(selectedSeller))} disabled={busy}>
                 {selectedSeller.status === 'active' ? 'Suspend seller' : 'Activate seller'}
               </button>
             </div>
-            {sellerMsg && <p className="ok">{sellerMsg}</p>}
+            {sellerMsg && <p className="ok feedback-banner" role="status">{sellerMsg}</p>}
             {(() => {
               const platformSubs = oversightData.subscriptions
                 .filter((sub) => sub.sellerId === selectedSeller.id && sub.kind === 'seller_platform')
@@ -1308,7 +1488,7 @@ export default function OwnerDashboard({
                       <div className="muted small">{l.phone}{l.email ? ` · ${l.email}` : ''} · {l.createdAt}</div>
                     </div>
                     <div className="row-actions">
-                      <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                      {waDigits(l.phone) && <a className="btn small" href={waLink(l.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
                       {l.email && <a className="btn small" href={`mailto:${l.email}`}>Email</a>}
                     </div>
                   </li>
@@ -1328,10 +1508,11 @@ export default function OwnerDashboard({
                       <div className="client-main">
                         <button type="button" className="owner-name-link" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>{s.name}</button>{' '}
                         <span className="tag">{s.expiryStatus === 'expired' ? 'Expired' : 'Expiring soon'}</span>
+                        {s.status !== 'active' && <span className="tag">Suspended</span>}
                         <div className="muted small">{s.email} · {expiryLabel(s.expiresAt ?? null)}</div>
                       </div>
                       <div className="row-actions">
-                        <button className="btn small" onClick={() => renewSeller(s)} disabled={busy}>Renew 1 year</button>
+                        <button className="btn small" onClick={() => void runGuarded(() => renewSeller(s))} disabled={busy}>Renew 1 year</button>
                       </div>
                     </li>
                   ))}
@@ -1349,17 +1530,37 @@ export default function OwnerDashboard({
                     <input value={newSellerEmail} onChange={(e) => setNewSellerEmail(e.target.value)} type="email" placeholder="seller@example.com" />
                   </label>
                 </div>
-                <button className="btn primary" onClick={submitSeller} disabled={busy}>{busy ? 'Please wait…' : 'Add seller'}</button>
-                {sellerMsg && <p className="ok">{sellerMsg}</p>}
+                <button className="btn primary" onClick={() => void runGuarded(submitSeller)} disabled={busy}>{busy ? 'Please wait…' : 'Add seller'}</button>
+                {sellerError && <p className="err feedback-banner" role="alert">{sellerError}</p>}
+                {sellerMsg && <p className="ok feedback-banner" role="status">{sellerMsg}</p>}
+              </>
+            )}
+            {oversightData.sellers.length > 0 && (
+              <>
+                <input
+                  value={sellerSearch}
+                  onChange={(e) => setSellerSearch(e.target.value)}
+                  placeholder="Search sellers by name, email or phone..."
+                  aria-label="Search sellers"
+                  style={{ marginTop: 12 }}
+                />
+                {sellerSearch.trim() && (
+                  <p className="muted small">Showing {visibleSellers.length} of {oversightData.sellers.length} sellers</p>
+                )}
               </>
             )}
             {realMode && loading ? (
               <p className="muted">Loading sellers…</p>
             ) : oversightData.sellers.length === 0 ? (
               <p className="muted">No sellers yet.{realMode ? ' Add the first seller above, or verify a payment request.' : ''}</p>
+            ) : visibleSellers.length === 0 ? (
+              <p className="muted">
+                No sellers match this search.{' '}
+                <button className="btn small" type="button" onClick={() => setSellerSearch('')}>Clear search</button>
+              </p>
             ) : (
               <ul className="list">
-                {oversightData.sellers.map((s) => (
+                {visibleSellers.map((s) => (
                   <li key={s.id} className="client-row">
                     <div className="client-main">
                       <button type="button" className="owner-name-link" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>{s.name}</button>{' '}
@@ -1372,7 +1573,7 @@ export default function OwnerDashboard({
                     </div>
                     <div className="row-actions">
                       <button className="btn small" onClick={() => { setSelectedSellerId(s.id); setSelectedClientId(null); }}>View</button>
-                      <button className="btn small" onClick={() => toggleSellerById(s)}>
+                      <button className="btn small" onClick={() => void runGuarded(() => toggleSellerById(s))} disabled={busy}>
                         {s.status === 'active' ? 'Suspend' : 'Activate'}
                       </button>
                     </div>
@@ -1395,16 +1596,35 @@ export default function OwnerDashboard({
         <h2>Payment Requests ({pendingCount} pending)</h2>
         <p className="muted">Checkout payments waiting for verification. Verify creates the seller account; the seller then signs up or signs in with the same email to claim it.</p>
         <div className="cta-row">
-          <button type="button" className="btn small" onClick={() => downloadCsv('aw-payment-requests.csv', [['Name', 'Email', 'Phone', 'Amount PKR', 'Method', 'Status', 'Promo', 'At'], ...requests.map((r) => [r.name, r.email, r.phone, r.amountPkr, METHOD_LABELS[r.method], r.status, r.promoCode ?? '', r.at])])}>Export payment requests CSV</button>
+          <button type="button" className="btn small" disabled={(realMode && loading) || requests.length === 0} title={realMode && loading ? 'Wait for payment requests to load before exporting' : requests.length === 0 ? 'No payment requests to export yet' : undefined} onClick={() => downloadCsv('aw-payment-requests.csv', [['Name', 'Email', 'Phone', 'Amount PKR', 'Method', 'Status', 'Promo', 'At'], ...requests.map((r) => [r.name, r.email, r.phone, r.amountPkr, METHOD_LABELS[r.method], r.status, r.promoCode ?? '', r.at])])}>Export payment requests CSV</button>
         </div>
-        {requestMsg && <p className="ok">{requestMsg}</p>}
+        {requestMsg && <p className="ok feedback-banner" role="status">{requestMsg}</p>}
+        {requests.length > 0 && (
+          <>
+            <input
+              value={requestSearch}
+              onChange={(e) => setRequestSearch(e.target.value)}
+              placeholder="Search payment requests by name, email or phone..."
+              aria-label="Search payment requests"
+              style={{ marginTop: 12 }}
+            />
+            {requestSearch.trim() && (
+              <p className="muted small">Showing {visibleRequests.length} of {requests.length} payment requests</p>
+            )}
+          </>
+        )}
         {realMode && loading ? (
           <p className="muted">Loading payment requests…</p>
         ) : requests.length === 0 ? (
           <p className="muted">No payment requests yet. When a seller completes checkout, their request will appear here for verification.</p>
+        ) : visibleRequests.length === 0 ? (
+          <p className="muted">
+            No payment requests match this search.{' '}
+            <button className="btn small" type="button" onClick={() => setRequestSearch('')}>Clear search</button>
+          </p>
         ) : (
           <ul className="list">
-            {requests.map((r) => (
+            {visibleRequests.map((r) => (
               <li key={r.id} className="client-row">
                 <div className="client-main">
                   <strong>{r.name}</strong> {r.demo && <span className="tag">Demo</span>}{' '}
@@ -1413,7 +1633,7 @@ export default function OwnerDashboard({
                     {r.email} · {r.phone} · {r.at}
                   </div>
                   <div className="small">
-                    {r.amountPkr === 0 || r.amountPkr > 5000 ? formatPkr(r.amountPkr) : 'Legacy USD-era amount — do not verify as PKR; ask seller to re-submit at the PKR fee'} · {METHOD_LABELS[r.method]}
+                    {!isLegacyAmountPkr(r.amountPkr) ? formatPkr(r.amountPkr) : 'Legacy USD-era amount — do not verify as PKR; ask seller to re-submit at the PKR fee'} · {METHOD_LABELS[r.method]}
                     {r.promoCode ? ` · Promo ${r.promoCode}${r.discountPercent !== null ? ` (−${r.discountPercent}%)` : ''}` : ''}
                     {r.referrerSellerId ? ` · Referred by seller ${r.referrerSellerId.slice(0, 8)}…` : ''}
                   </div>
@@ -1421,17 +1641,17 @@ export default function OwnerDashboard({
                   {r.whatsappNotifiedAt && <div className="small">WhatsApp opened {r.whatsappNotifiedAt}</div>}
                 </div>
                 <div className="row-actions">
-                  <button className="btn small" onClick={() => viewReceipt(r)}>View receipt</button>
+                  <button className="btn small" onClick={() => void runGuarded(() => viewReceipt(r))}>View receipt</button>
                   {r.status === 'pending' && (
                     <>
-                      <button className="btn small primary" onClick={() => verifyRequest(r)} disabled={busy}>Verify</button>
-                      <button className="btn small" onClick={() => rejectRequest(r)} disabled={busy}>Reject</button>
+                      <button className="btn small primary" onClick={() => void runGuarded(() => verifyRequest(r))} disabled={busy}>Verify</button>
+                      <button className="btn small" onClick={() => void runGuarded(() => rejectRequest(r))} disabled={busy}>Reject</button>
                     </>
                   )}
                   {r.status === 'pending' ? (
-                    <a className="btn small" href={waLink(r.phone)} target="_blank" rel="noreferrer">WhatsApp</a>
+                    waDigits(r.phone) ? <a className="btn small" href={waLink(r.phone, `Assalam-o-Alaikum ${r.name}, we received your AW White Label Hub payment request${isLegacyAmountPkr(r.amountPkr) ? '' : ` (${formatPkr(r.amountPkr)})`}. It is pending owner verification — your account activates only after the payment is verified. We will message you here once it is done. — AW Tech Solutions`)} target="_blank" rel="noreferrer">WhatsApp</a> : <span className="muted small">No WhatsApp number in international format</span>
                   ) : (
-                    <button className={r.whatsappNotifiedAt ? 'btn small' : 'btn small primary'} onClick={() => notifyWhatsApp(r)}>
+                    <button className={r.whatsappNotifiedAt ? 'btn small' : 'btn small primary'} onClick={() => void runGuarded(() => notifyWhatsApp(r))}>
                       {r.whatsappNotifiedAt ? 'Open WhatsApp again' : 'Send WhatsApp'}
                     </button>
                   )}

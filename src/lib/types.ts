@@ -2,6 +2,16 @@ export type BusinessType = 'salon' | 'clinic' | 'restaurant' | 'gym' | 'other';
 
 export type AgentType = 'voice' | 'chat' | 'both';
 export type AgentStatus = 'draft' | 'active' | 'paused';
+
+// A freshly created record: the id is known immediately (guided flows
+// chain client -> agent -> knowledge source on it), while saveDone
+// resolves false when the real-mode server write failed. Callers must
+// await saveDone before claiming success or clearing the form that
+// created it. Absent in demo/local mode, where the write cannot fail.
+export interface CreatedRecord {
+  id: string;
+  saveDone?: Promise<boolean>;
+}
 export type VoiceProvider = 'OpenAI' | 'ElevenLabs';
 export type WidgetSize = 'compact' | 'normal' | 'large' | 'custom';
 export type WidgetIcon = 'dots' | 'stack' | 'bubbles' | 'phone' | 'doodle' | 'upload';
@@ -94,8 +104,8 @@ export interface Client {
   // Linked client login (real mode): the Auth user id claimed by the client
   // when they sign in with the contact email. Null = no client login yet.
   userId?: string | null;
-  website?: string; // business website (demo mode; no clients.website column in Phase 1)
-  reviewUrl?: string; // Google review link — used by "Ask for review" (demo mode; no column in Phase 1)
+  website?: string; // business website (clients.website, DELTA #13; demo keeps it in local state)
+  reviewUrl?: string; // Google review link — used by "Ask for review" (clients.review_url, DELTA #6)
   city: string;
   monthlyPrice: number; // in seller currency (USD default), seller sets this
   demo: boolean;
@@ -161,10 +171,10 @@ export interface Agent {
   smsEnabled?: boolean;
   transferActions?: TransferAction[];
   smsActions?: SmsAction[];
-  // Bot Builder (Chatbot Builder tab) — stored with the agent in demo mode.
-  // These fields are not columns in the Phase 1 agents table, so in real
-  // mode they live in memory for the session; the persisted fields above
-  // (goals, first message, widget) are the ones saved to the database.
+  // Bot Builder (Chatbot Builder tab). These fields are not columns in
+  // the agents table, so in real mode they persist inside the
+  // widget_settings jsonb under `bot` (agentEditableFields writes them,
+  // agentFromRow/mapAgentRow read them back) and survive reload.
   botLlmModel?: string;
   botPersonality?: string;
   botGoal?: string; // Bot Builder → Bot Goals tab (chatbot goal text)

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CheckoutMethod, PlatformSettings, PromoCode } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatPkr } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatPkr, yearlyFeeIsFallback } from '../lib/config';
 import { isRealMode } from '../lib/supabase';
 import { loadCheckoutPaymentDetails, submitPaymentRequest, validatePromo } from '../lib/realData';
 import { clearCheckoutDraft, loadCheckoutDraft, saveCheckoutDraft } from '../lib/drafts';
 import { referralFromHash } from '../lib/clientShare';
 import { applyPageSeo } from '../lib/marketing';
+import { checkoutPayInstruction, checkoutPhoneValid, checkoutSendInstruction } from '../lib/sellerFlowGuard';
+import { checkoutMethodsNote, checkoutNameIssue, checkoutSuccessCopy, copyTextWithFallback, isValidPublicEmail, receiptFileIssue, sanePromoPercent } from '../lib/publicFlowGuard';
 
 interface DemoSubmitInput {
   name: string;
@@ -33,7 +35,6 @@ interface AppliedPromo {
 }
 
 const WA = `https://wa.me/${SUPPORT_WHATSAPP}?text=` + encodeURIComponent(`Hello, I need help with my ${PLATFORM_NAME} checkout.`);
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const METHOD_LABELS: Record<CheckoutMethod, string> = {
   bank: 'Bank transfer (PKR)',
   jazzcash: 'JazzCash',
@@ -46,19 +47,17 @@ function discountedFee(fee: number, percentOff: number): number {
 
 function CopyField({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current); }, []);
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = value;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    // Shared helper: the local copy let an execCommand throw escape
+    // as an unhandled rejection with no "Copy failed" feedback.
+    const ok = await copyTextWithFallback(value);
+    setCopied(ok);
+    setCopyFailed(!ok);
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => { setCopied(false); setCopyFailed(false); }, 2500);
   }
   return (
     <div className="co-copy-field">
@@ -66,28 +65,53 @@ function CopyField({ label, value }: { label: string; value: string }) {
         <span className="co-copy-label">{label}</span>
         <strong>{value}</strong>
       </div>
-      <button type="button" className="pill-btn outline small" onClick={copy} aria-label={`Copy ${label}`}>{copied ? 'Copied' : 'Copy'}</button>
+      <button type="button" className="pill-btn outline small" onClick={copy} aria-label={`Copy ${label}`}>{copied ? 'Copied' : copyFailed ? 'Copy failed — type it' : 'Copy'}</button>
     </div>
   );
 }
 
 export default function Checkout({ settings: publicSettings, promoCodes, onSellerSignUp, onHome, onDemoSubmit }: Props) {
   const baseFee = effectiveYearlyFee(publicSettings);
+  // Every public page labels the seed fallback fee "indicative" —
+  // checkout, the page where the seller actually pays, did not, so
+  // the fallback read as the owner's set price. Label it here too.
+  const feeIndicative = yearlyFeeIsFallback(publicSettings);
   // Bank/payment details come from the narrow checkout RPC (delta20),
   // not public settings — merged over the public copy for this page.
   const [checkoutDetails, setCheckoutDetails] = useState<Partial<PlatformSettings> | null>(null);
+  // Loading / loaded / failed are different states: a failed load used to
+  // leave checkoutDetails null forever, so the page said "Checking payment
+  // options…" for good and hid the WhatsApp fallback. Failed now says so
+  // and offers a retry.
+  const [detailsStatus, setDetailsStatus] = useState<'loading' | 'loaded' | 'failed'>(isRealMode ? 'loading' : 'loaded');
+  const [detailsRetry, setDetailsRetry] = useState(0);
   useEffect(() => {
     if (!isRealMode) return;
     let cancelled = false;
-    loadCheckoutPaymentDetails().then((d) => { if (!cancelled && d) setCheckoutDetails(d); }).catch(() => { /* WhatsApp fallback copy */ });
+    setDetailsStatus('loading');
+    loadCheckoutPaymentDetails()
+      .then((d) => {
+        if (cancelled) return;
+        if (d) { setCheckoutDetails(d); setDetailsStatus('loaded'); }
+        else setDetailsStatus('failed');
+      })
+      .catch(() => { if (!cancelled) setDetailsStatus('failed'); });
     return () => { cancelled = true; };
-  }, []);
+  }, [detailsRetry]);
+  const detailsLoading = isRealMode && detailsStatus === 'loading';
+  const detailsFailed = isRealMode && detailsStatus === 'failed';
   const settings: PlatformSettings = { ...publicSettings, ...(checkoutDetails ?? {}) };
   const supportEmail = settings.supportEmail?.trim() ? settings.supportEmail.trim() : null;
   // Affiliate (Step 7): a referral link (#/checkout?ref=<sellerId>) tags this
   // signup so the referrer is credited on verify. The ref is never shown
   // as a discount — it only records who referred the sale.
-  const [referrerSellerId] = useState<string | null>(() => referralFromHash(window.location.hash));
+  const [referrerSellerId] = useState<string | null>(() => {
+    const ref = referralFromHash(window.location.hash);
+    // A junk/oversized ref must not ride into the payment request
+    // insert and risk failing the whole submission after the seller
+    // has already paid — real seller ids are short id-shaped strings.
+    return ref && /^[A-Za-z0-9_-]{1,64}$/.test(ref) ? ref : null;
+  });
 
   const availableMethods = useMemo<CheckoutMethod[]>(() => {
     const list: CheckoutMethod[] = [];
@@ -97,13 +121,21 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
     return list;
   }, [settings]);
 
-  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [savedDraft] = useState(loadCheckoutDraft);
+  // Return to the step the seller left (gap-hunt 2026-12-24ba) —
+  // but only when the restored Step 1 is genuinely complete with
+  // consent ticked, so a hand-edited draft can never skip Step 1.
+  const restoredStep2 = savedDraft?.step === 2 && savedDraft.consent === true
+    && checkoutNameIssue(savedDraft.name) === null
+    && isValidPublicEmail(savedDraft.email)
+    && savedDraft.confirmEmail.trim().toLowerCase() === savedDraft.email.trim().toLowerCase()
+    && checkoutPhoneValid(savedDraft.phone);
+  const [step, setStep] = useState<1 | 2 | 3>(restoredStep2 ? 2 : 1);
   const [name, setName] = useState(savedDraft?.name ?? '');
   const [email, setEmail] = useState(savedDraft?.email ?? '');
   const [confirmEmail, setConfirmEmail] = useState(savedDraft?.confirmEmail ?? '');
   const [phone, setPhone] = useState(savedDraft?.phone ?? '');
-  const [consent, setConsent] = useState(false);
+  const [consent, setConsent] = useState(savedDraft?.consent === true);
   const [touched, setTouched] = useState({ name: false, email: false, confirmEmail: false, phone: false });
 
   const [promoInput, setPromoInput] = useState(savedDraft?.promoInput ?? '');
@@ -111,7 +143,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
   const [promoError, setPromoError] = useState('');
   const [promoBusy, setPromoBusy] = useState(false);
 
-  const [method, setMethod] = useState<CheckoutMethod | ''>('');
+  const [method, setMethod] = useState<CheckoutMethod | ''>(savedDraft?.method ?? '');
   const [receipt, setReceipt] = useState<File | null>(null);
   const [receiptError, setReceiptError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -129,20 +161,60 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
     applyPageSeo({ title: 'Checkout — AW White Label Hub', description: 'Start your yearly white-label seller account. Pay the PKR fee by bank transfer to the IBAN shown, upload your payment screenshot, and activation follows owner verification.' });
   }, []);
 
+  // Step changes unmount the clicked button, dropping keyboard /
+  // screen-reader focus to the page top. Move focus to the new
+  // step heading (not on first mount, to avoid a scroll jump).
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const firstStepRef = useRef(true);
+  useEffect(() => {
+    if (firstStepRef.current) { firstStepRef.current = false; return; }
+    stepHeadingRef.current?.focus();
+  }, [step]);
+
   const selectedMethod: CheckoutMethod | '' = method && availableMethods.includes(method) ? method : (availableMethods[0] ?? '');
   const total = appliedPromo ? discountedFee(baseFee, appliedPromo.percentOff) : baseFee;
 
-  // Draft autosave: leaving checkout and returning keeps the form.
+  // Draft autosave: leaving checkout and returning keeps the form,
+  // the step, the consent tick and the chosen method. The 300ms
+  // debounce alone lost the last edits when the seller left fast,
+  // so unmount/pagehide flush synchronously — except after success
+  // (step 3), where the draft was cleared and must stay cleared.
+  const draftRef = useRef({ name, email, confirmEmail, phone, promoInput, step, consent, method });
+  draftRef.current = { name, email, confirmEmail, phone, promoInput, step, consent, method };
   useEffect(() => {
     if (step === 3) return;
-    const t = window.setTimeout(() => saveCheckoutDraft({ name, email, confirmEmail, phone, promoInput }), 300);
+    const t = window.setTimeout(() => {
+      const d = draftRef.current;
+      saveCheckoutDraft({
+        name: d.name, email: d.email, confirmEmail: d.confirmEmail, phone: d.phone,
+        promoInput: d.promoInput, step: d.step === 2 ? 2 : 1,
+        consent: d.consent, method: d.method || undefined,
+      });
+    }, 300);
     return () => window.clearTimeout(t);
-  }, [name, email, confirmEmail, phone, promoInput, step]);
+  }, [name, email, confirmEmail, phone, promoInput, step, consent, method]);
+  useEffect(() => {
+    const flush = () => {
+      const d = draftRef.current;
+      if (d.step === 3) return;
+      saveCheckoutDraft({
+        name: d.name, email: d.email, confirmEmail: d.confirmEmail, phone: d.phone,
+        promoInput: d.promoInput, step: d.step === 2 ? 2 : 1,
+        consent: d.consent, method: d.method || undefined,
+      });
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
-  const nameValid = name.trim().length > 0;
-  const emailValid = EMAIL_RE.test(email.trim());
+  const nameIssue = checkoutNameIssue(name);
+  const nameValid = nameIssue === null;
+  const emailValid = isValidPublicEmail(email);
   const confirmEmailValid = confirmEmail.trim().toLowerCase() === email.trim().toLowerCase() && emailValid;
-  const phoneValid = phone.replace(/\D/g, '').length >= 10;
+  const phoneValid = checkoutPhoneValid(phone);
   const step1Valid = nameValid && emailValid && confirmEmailValid && phoneValid && consent;
   const totalZero = total <= 0;
   const step2Valid = (totalZero || (Boolean(selectedMethod) && Boolean(receipt))) && !submitting;
@@ -160,6 +232,12 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
     return validatePromo(code);
   }
 
+  // Promo validation sequence: Enter in the input bypasses the busy
+  // button, and editing the code mid-check used to let the slower
+  // earlier response apply a discount for a code no longer in the
+  // box. Only the latest check may change the applied promo.
+  const promoSeqRef = useRef(0);
+
   async function applyPromo() {
     const code = promoInput.trim().toUpperCase();
     setPromoError('');
@@ -168,13 +246,28 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
       setPromoError('This promo code is not valid.');
       return;
     }
+    const seq = ++promoSeqRef.current;
     setPromoBusy(true);
-    const { percentOff, error } = await liveValidate(code);
+    let result: { percentOff: number | null; error: string | null };
+    try {
+      result = await liveValidate(code);
+    } catch {
+      // A thrown check (network) used to strand promoBusy=true, so
+      // Apply stayed disabled on "Checking…" with no error shown.
+      if (seq === promoSeqRef.current) {
+        setPromoBusy(false);
+        setPromoError('We could not check that code just now. Please try again.');
+      }
+      return;
+    }
+    if (seq !== promoSeqRef.current) return;
     setPromoBusy(false);
+    const { percentOff: rawPercent, error } = result;
     if (error) {
       setPromoError('We could not check that code just now. Please try again.');
       return;
     }
+    const percentOff = sanePromoPercent(rawPercent);
     if (percentOff === null) {
       setAppliedPromo(null);
       setPromoError('This promo code is not valid.');
@@ -194,14 +287,16 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
     if (!draftCode) { draftPromoCheckedRef.current = true; return; }
     draftPromoCheckedRef.current = true;
     let cancelled = false;
+    const seq = ++promoSeqRef.current;
     setPromoBusy(true);
-    liveValidate(draftCode).then(({ percentOff, error }) => {
-      if (cancelled) return;
+    liveValidate(draftCode).then(({ percentOff: rawPercent, error }) => {
+      if (cancelled || seq !== promoSeqRef.current) return;
       setPromoBusy(false);
       if (error) {
         setPromoError('We could not re-check your saved promo code. Tap Apply to check it again.');
         return;
       }
+      const percentOff = sanePromoPercent(rawPercent);
       if (percentOff === null) {
         setPromoInput('');
         setAppliedPromo(null);
@@ -216,6 +311,8 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
   }, []);
 
   function removePromo() {
+    promoSeqRef.current += 1;
+    setPromoBusy(false);
     setAppliedPromo(null);
     setPromoInput('');
     setPromoError('');
@@ -229,32 +326,51 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
       setReceipt(null);
       return;
     }
-    const okType = file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(jpe?g|png|webp|gif|pdf)$/i.test(file.name);
-    if (!okType) {
+    const issue = receiptFileIssue(file);
+    if (issue) {
       setReceipt(null);
-      setReceiptError('Please upload an image or PDF receipt.');
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setReceipt(null);
-      setReceiptError('Receipt file is too large. Please upload a file under 10 MB.');
+      setReceiptError(issue);
+      // Clear the input so picking the same file again (after
+      // fixing/renaming it) fires onChange instead of doing nothing.
+      e.target.value = '';
       return;
     }
     setReceipt(file);
   }
 
   async function submit() {
-    if ((!totalZero && (!selectedMethod || !receipt)) || submittingRef.current) return;
+    if (submittingRef.current) return;
+    // Step 2 can now be restored from a draft: never submit unless
+    // Step 1 (fields + consent) is still complete.
+    if (!step1Valid) {
+      setSubmitError('Please go back to Step 1 and complete your details and tick the agreement box before submitting.');
+      return;
+    }
+    if (!totalZero && (!selectedMethod || !receipt)) return;
     submittingRef.current = true;
     setSubmitting(true);
     setSubmitError('');
     setSubmitNotice('');
+    try {
+      await submitInner();
+    } catch {
+      // A thrown request (network/upload) used to leave the latch set
+      // and the button on "Submitting…" forever, with no error and no
+      // way to retry short of reloading (and losing the receipt pick).
+      submittingRef.current = false;
+      setSubmitting(false);
+      setSubmitError('We could not submit your payment request — please check your connection and try again, or message us on WhatsApp.');
+    }
+  }
+
+  async function submitInner() {
 
     // Re-validate the promo at submit time so owner edits apply immediately.
     let snapshotPromo = appliedPromo;
     let snapshotTotal = total;
     if (appliedPromo) {
-      const { percentOff, error } = await liveValidate(appliedPromo.code);
+      const { percentOff: rawPercent, error } = await liveValidate(appliedPromo.code);
+      const percentOff = error ? null : sanePromoPercent(rawPercent);
       if (error) {
         submittingRef.current = false;
         setSubmitting(false);
@@ -282,9 +398,12 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
 
     if (isRealMode) {
       const { error } = await submitPaymentRequest({
-        name,
-        email,
-        phone,
+        // Same normalisation as the demo branch: the account is
+        // claimed by exact email, so stored spaces/case must not
+        // differ from what the seller signs up with.
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim(),
         promoCode: snapshotPromo ? snapshotPromo.code : null,
         discountPercent: snapshotPromo ? snapshotPromo.percentOff : null,
         amountPkr: snapshotTotal,
@@ -356,7 +475,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         {step === 1 && (
           <>
             <p className="co-step">Step 1 of 2 · Account setup</p>
-            <h2 className="co-title">Start your seller account</h2>
+            <h2 className="co-title" ref={stepHeadingRef} tabIndex={-1}>Start your seller account</h2>
 
             <div className="co-summary" aria-label="Order summary">
               <div className="co-summary-row">
@@ -380,24 +499,32 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 <span>Total to pay</span>
                 <strong>{formatPkr(total)}</strong>
               </div>
+              {feeIndicative && (
+                <p className="muted small">Indicative fee — the final yearly fee is confirmed by the owner before your account is activated. If it differs, we contact you before activating; do not pay more than the amount shown here without that confirmation.</p>
+              )}
             </div>
 
             {availableMethods.length === 0 ? (
               <div className="co-summary" role="alert">
-                <p><strong>{isRealMode && !checkoutDetails ? 'Checking payment options…' : 'Payment methods are not set up yet.'}</strong></p>
+                <p><strong>{detailsLoading ? 'Checking payment options…' : detailsFailed ? 'Payment options could not be loaded.' : 'Payment methods are not set up yet.'}</strong></p>
                 <p className="muted">
                   Seller subscription payment is by bank transfer in Pakistani rupees.
-                  {isRealMode && !checkoutDetails
+                  {detailsLoading
                     ? ' One moment while we load the available methods.'
-                    : ' You can fill this form, but before paying please message us on WhatsApp for current payment details — do not send money to any other account.'}
+                    : detailsFailed
+                      ? ' This is a loading problem, not a payment instruction — tap Try again, or message us on WhatsApp. Do not send money to any account until the details load here.'
+                      : ' You can fill this form, but before paying please message us on WhatsApp for current payment details — do not send money to any other account.'}
                 </p>
-                {!(isRealMode && !checkoutDetails) && (
+                {detailsFailed && (
+                  <button type="button" className="pill-btn outline" onClick={() => setDetailsRetry((n) => n + 1)}>Try again</button>
+                )}
+                {!detailsLoading && (
                   <a className="pill-btn outline" href={WA} target="_blank" rel="noreferrer">Ask on WhatsApp first</a>
                 )}
               </div>
             ) : (
               <p className="muted small">
-                Payment available at Step 2: {availableMethods.map((m) => METHOD_LABELS[m]).join(' · ')}. Copy the IBAN, transfer the PKR amount, then upload your payment screenshot. Your account activates only after owner verification.
+                Payment available at Step 2: {availableMethods.map((m) => METHOD_LABELS[m]).join(' · ')}. {checkoutMethodsNote(availableMethods)} Your account activates only after owner verification.
               </p>
             )}
 
@@ -407,9 +534,15 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 onChange={(e) => {
                   setPromoInput(e.target.value);
                   setPromoError('');
+                  // Any edit invalidates an in-flight check — even when
+                  // no promo is applied yet, the slower response must
+                  // not apply a discount for a code no longer in the box.
+                  promoSeqRef.current += 1;
+                  setPromoBusy(false);
                   // Editing the code after applying makes the applied
                   // discount stale — drop it until Apply re-validates.
                   if (appliedPromo && e.target.value.trim().toUpperCase() !== appliedPromo.code) {
+                    promoSeqRef.current += 1;
                     setAppliedPromo(null);
                     setPromoError('Promo removed — tap Apply to check the new code.');
                   }
@@ -417,13 +550,18 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 placeholder="Promo code"
                 aria-label="Promo code"
                 autoComplete="off"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={32}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void applyPromo(); } }}
               />
               <button type="button" className="pill-btn outline" onClick={applyPromo} disabled={promoBusy}>
                 {promoBusy ? 'Checking…' : 'Apply'}
               </button>
             </div>
-            {appliedPromo && <p className="ok">Promo applied — your total is now {formatPkr(total)}.</p>}
-            {promoError && <p className="err">{promoError}</p>}
+            {appliedPromo && <p className="ok" role="status">Promo applied — your total is now {formatPkr(total)}.</p>}
+            {promoError && <p className="err" role="alert">{promoError}</p>}
             {!isRealMode && <p className="muted small">Demo mode: try promo code WELCOME10 (10% off, demo).</p>}
 
             <label className="co-field">Full name
@@ -433,9 +571,12 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 onBlur={() => setTouched((t) => ({ ...t, name: true }))}
                 placeholder="Your name"
                 autoComplete="name"
+                maxLength={80}
+                aria-invalid={touched.name && !nameValid}
+                aria-describedby={touched.name && nameIssue ? 'co-name-error' : undefined}
               />
             </label>
-            {touched.name && !nameValid && <p className="err">Please enter your name.</p>}
+            {touched.name && nameIssue && <p className="err" role="alert" id="co-name-error">{nameIssue}</p>}
 
             <label className="co-field">Email
               <input
@@ -444,10 +585,17 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 onBlur={() => setTouched((t) => ({ ...t, email: true }))}
                 placeholder="you@example.com"
                 type="email"
+                inputMode="email"
                 autoComplete="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={254}
+                aria-invalid={touched.email && !emailValid}
+                aria-describedby={touched.email && !emailValid ? 'co-email-error' : undefined}
               />
             </label>
-            {touched.email && !emailValid && <p className="err">Please enter a valid email address.</p>}
+            {touched.email && !emailValid && <p className="err" role="alert" id="co-email-error">Please enter a valid email address.</p>}
             <p className="muted small">Use your signup email — your account is claimed with it after approval.</p>
 
             <label className="co-field">Confirm email
@@ -457,10 +605,17 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 onBlur={() => setTouched((t) => ({ ...t, confirmEmail: true }))}
                 placeholder="you@example.com"
                 type="email"
+                inputMode="email"
                 autoComplete="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={254}
+                aria-invalid={touched.confirmEmail && !confirmEmailValid}
+                aria-describedby={touched.confirmEmail && !confirmEmailValid ? 'co-confirm-error' : undefined}
               />
             </label>
-            {touched.confirmEmail && !confirmEmailValid && <p className="err">Emails do not match — please check both addresses.</p>}
+            {touched.confirmEmail && !confirmEmailValid && <p className="err" role="alert" id="co-confirm-error">Emails do not match — please check both addresses.</p>}
 
             <label className="co-field">Phone / WhatsApp number
               <input
@@ -469,10 +624,14 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                 onBlur={() => setTouched((t) => ({ ...t, phone: true }))}
                 placeholder="+1 555 000 0000 / +44 20 0000 0000"
                 type="tel"
+                inputMode="tel"
                 autoComplete="tel"
+                maxLength={32}
+                aria-invalid={touched.phone && !phoneValid}
+                aria-describedby={touched.phone && !phoneValid ? 'co-phone-error' : undefined}
               />
             </label>
-            {touched.phone && !phoneValid && <p className="err">Please enter a valid phone number (at least 10 digits).</p>}
+            {touched.phone && !phoneValid && <p className="err" role="alert" id="co-phone-error">Please enter your real phone / WhatsApp number with dial code (10–15 digits).</p>}
 
             <label className="co-consent">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
@@ -500,28 +659,36 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
 
         {step === 2 && (
           <>
-            <button type="button" className="co-text-btn co-back" onClick={() => setStep(1)}>← Back to Step 1</button>
+            <button type="button" className="co-text-btn co-back" disabled={submitting} onClick={() => setStep(1)}>← Back to Step 1</button>
             <p className="co-step">Step 2 of 2</p>
-            <h2 className="co-title">Pay {formatPkr(total)}</h2>
+            <h2 className="co-title" ref={stepHeadingRef} tabIndex={-1}>Pay {formatPkr(total)}{feeIndicative && !totalZero ? ' (indicative)' : ''}</h2>
+            {feeIndicative && !totalZero && (
+              <p className="muted small">This is the indicative yearly fee — the owner confirms the final fee before activation and contacts you first if it differs.</p>
+            )}
             {totalZero ? (
               <p className="muted">Promo covers the full fee — nothing to pay. Submit and we will verify and activate your account.</p>
             ) : (
-              <p className="muted">Transfer {formatPkr(total)} by normal bank transfer to the IBAN below, then upload your payment screenshot. Your request stays pending until the owner verifies the payment; only then is your seller account activated.</p>
+              <p className="muted">{availableMethods.length === 0 ? `Pay ${formatPkr(total)} using the payment details below, then upload your payment screenshot. Your request stays pending until the owner verifies the payment; only then is your seller account activated.` : checkoutPayInstruction(selectedMethod || 'bank', formatPkr(total))}</p>
             )}
 
             {totalZero ? (
               <>
-                {submitNotice && <p className="ok">{submitNotice}</p>}
-                {submitError && <p className="err">{submitError}</p>}
+                {submitNotice && <p className="ok" role="status">{submitNotice}</p>}
+                {submitError && <p className="err" role="alert">{submitError}</p>}
                 <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
                   {submitting ? 'Submitting…' : 'Submit — Rs 0 with promo'}
                 </button>
               </>
             ) : availableMethods.length === 0 ? (
               <div className="co-summary">
-                <p><strong>Payment details are not set yet.</strong></p>
-                <p className="muted">Message us on WhatsApp for payment details.</p>
-                <a className="pill-btn black" href={WA} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                <p><strong>{detailsLoading ? 'Checking payment options…' : detailsFailed ? 'Payment options could not be loaded.' : 'Payment details are not set yet.'}</strong></p>
+                <p className="muted">{detailsLoading ? 'One moment while we load the available methods.' : detailsFailed ? 'Tap Try again to reload them, or message us on WhatsApp. Do not send money until the details load here.' : 'Message us on WhatsApp for payment details.'}</p>
+                {detailsFailed && (
+                  <button type="button" className="pill-btn outline" onClick={() => setDetailsRetry((n) => n + 1)}>Try again</button>
+                )}
+                {!detailsLoading && (
+                  <a className="pill-btn black" href={WA} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                )}
               </div>
             ) : (
               <>
@@ -533,6 +700,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                       role="radio"
                       aria-checked={selectedMethod === m}
                       className={selectedMethod === m ? 'co-method active' : 'co-method'}
+                      disabled={submitting}
                       onClick={() => setMethod(m)}
                     >
                       {METHOD_LABELS[m]}
@@ -555,9 +723,7 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                     <CopyField label="Easypaisa number" value={settings.easypaisa.trim()} />
                   )}
                   <p className="muted small">
-                    Send <strong>{formatPkr(total)}</strong> to the details above
-                    {appliedPromo ? ` (promo ${appliedPromo.code} applied)` : ''}. Copy the IBAN exactly,
-                    complete the transfer in your banking app, then upload the payment screenshot below.
+                    {checkoutSendInstruction(selectedMethod || 'bank', formatPkr(total), appliedPromo?.code)}
                   </p>
                 </div>
 
@@ -566,8 +732,9 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                   <input
                     ref={fileRef}
                     type="file"
-                    accept="image/*,.pdf"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif,image/bmp,.pdf"
                     onChange={onReceiptChange}
+                    disabled={submitting}
                     aria-label="Upload payment screenshot or receipt"
                   />
                   {receipt && (
@@ -576,17 +743,18 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
                       <button
                         type="button"
                         className="co-text-btn"
+                        disabled={submitting}
                         onClick={() => { setReceipt(null); if (fileRef.current) fileRef.current.value = ''; }}
                       >
                         Remove
                       </button>
                     </p>
                   )}
-                  {receiptError && <p className="err">{receiptError}</p>}
+                  {receiptError && <p className="err" role="alert">{receiptError}</p>}
                 </div>
 
-                {submitNotice && <p className="ok">{submitNotice}</p>}
-                {submitError && <p className="err">{submitError}</p>}
+                {submitNotice && <p className="ok" role="status">{submitNotice}</p>}
+                {submitError && <p className="err" role="alert">{submitError}</p>}
                 <button type="button" className="pill-btn black full" disabled={!step2Valid} onClick={submit}>
                   {submitting ? 'Submitting…' : 'Submit payment request'}
                 </button>
@@ -600,17 +768,13 @@ export default function Checkout({ settings: publicSettings, promoCodes, onSelle
         {step === 3 && (
           <div className="co-success">
             <span className="co-success-mark" aria-hidden="true">✓</span>
-            <h2 className="co-title">Payment request received — pending verification</h2>
-            <p>
-              Your seller account is not active yet. The owner will check your payment
-              screenshot and bank transfer; only after verification is your account
-              activated. Then sign up or sign in with the same email to claim it.
-            </p>
+            <h2 className="co-title" ref={stepHeadingRef} tabIndex={-1}>Payment request received — pending verification</h2>
+            <p>{checkoutSuccessCopy(selectedMethod || 'bank', totalZero)}</p>
             <div className="co-summary">
-              <div className="co-summary-row"><span>Email</span><strong>{email.trim().toLowerCase()}</strong></div>
+              <div className="co-summary-row"><span>Email</span><strong style={{ overflowWrap: 'anywhere', textAlign: 'right' }}>{email.trim().toLowerCase()}</strong></div>
               <div className="co-summary-row"><span>Amount</span><strong>{formatPkr(total)}</strong></div>
               <div className="co-summary-row"><span>Status</span><strong>Pending owner verification</strong></div>
-              <div className="co-summary-row"><span>Method</span><strong>{selectedMethod ? METHOD_LABELS[selectedMethod] : '—'}</strong></div>
+              <div className="co-summary-row"><span>Method</span><strong>{totalZero ? 'Promo — nothing to pay' : selectedMethod ? METHOD_LABELS[selectedMethod] : '—'}</strong></div>
               {appliedPromo && (
                 <div className="co-summary-row"><span>Promo</span><strong>{appliedPromo.code} (−{appliedPromo.percentOff}%)</strong></div>
               )}

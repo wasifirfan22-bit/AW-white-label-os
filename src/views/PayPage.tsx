@@ -20,6 +20,9 @@ import { formatPkrMinor, formatUsdMinor } from '../lib/sellerWallet';
 import SellerBrandMark from '../components/SellerBrandMark';
 import { brandFromLocalBrand } from '../lib/sellerBrand';
 import type { DemoPaySnapshot } from '../lib/demoLinks';
+import { payDetailsReady, payLinkAmountLabel, payMethodKey as guardPayMethodKey, type PayMethodKey } from '../lib/paymentGuard';
+import { payLinkStatusNotice } from '../lib/sellerFlowGuard';
+import { copyTextWithFallback, payReferenceIssue } from '../lib/publicFlowGuard';
 
 interface Props {
   token: string;
@@ -35,19 +38,9 @@ type Resolved =
   | { kind: 'local'; link: PaymentLink; brand: Brand }
   | { kind: 'remote'; link: PublicPaymentLink };
 
-export type PayMethodKey = 'safepay' | 'card' | 'paypal' | 'jazzcash' | 'easypaisa' | 'bank' | 'cash' | 'other';
-
-export function payMethodKey(method: string): PayMethodKey {
-  const m = method.trim().toLowerCase().replace(/[^a-z]/g, '');
-  if (m === 'safepay') return 'safepay';
-  if (m === 'card') return 'card';
-  if (m === 'paypal') return 'paypal';
-  if (m === 'jazzcash') return 'jazzcash';
-  if (m === 'easypaisa') return 'easypaisa';
-  if (m === 'bank' || m === 'banktransfer') return 'bank';
-  if (m === 'cash') return 'cash';
-  return 'other';
-}
+// Single source: lib/paymentGuard (create form + pay page agree).
+export type { PayMethodKey };
+export const payMethodKey = guardPayMethodKey;
 
 export function payReferenceRequired(method: string): boolean {
   const k = payMethodKey(method);
@@ -55,14 +48,19 @@ export function payReferenceRequired(method: string): boolean {
 }
 
 function methodLabel(method: string): string {
-  if (method === 'safepay') return 'Card via Safepay (USD price, PKR charge)';
-  if (method === 'card') return 'Card (Stripe) — Setup pending';
-  if (method === 'paypal') return 'PayPal — Setup pending';
-  if (method === 'jazzcash') return 'JazzCash';
-  if (method === 'easypaisa') return 'Easypaisa';
-  if (method === 'bank') return 'Bank transfer';
-  if (method === 'cash') return 'Cash';
-  return 'Other';
+  // Stored methods arrive as keys ('bank') and as labels
+  // ('Bank transfer', demo snapshots) — resolve through the same
+  // key normaliser so a label never renders as 'Other'.
+  switch (payMethodKey(method)) {
+    case 'safepay': return 'Card via Safepay (USD price, PKR charge)';
+    case 'card': return 'Card (Stripe) — Setup pending';
+    case 'paypal': return 'PayPal — Setup pending';
+    case 'jazzcash': return 'JazzCash';
+    case 'easypaisa': return 'Easypaisa';
+    case 'bank': return 'Bank transfer';
+    case 'cash': return 'Cash';
+    default: return 'Other';
+  }
 }
 
 export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnapshot }: Props) {
@@ -73,23 +71,35 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
   const [done, setDone] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmError, setConfirmError] = useState('');
+  const [copyMsg, setCopyMsg] = useState('');
+  const [copyFailed, setCopyFailed] = useState(false);
+  async function copyDetail(label: string, value: string) {
+    const ok = await copyTextWithFallback(value);
+    setCopyFailed(!ok);
+    setCopyMsg(ok ? `${label} copied.` : `Copy failed — please type the ${label.toLowerCase()} exactly as shown.`);
+  }
 
+  const confirmLatchRef = useRef(false);
   async function handleConfirmPaid() {
-    if (submitting) return;
-    if (referenceRequired && !reference.trim()) {
-      setConfirmError('Enter the payment reference from your bank / JazzCash / Easypaisa receipt, then tap “I Have Paid”.');
+    if (confirmLatchRef.current || submitting) return;
+    const referenceIssue = payReferenceIssue(reference, referenceRequired);
+    if (referenceIssue) {
+      setConfirmError(referenceIssue);
       return;
     }
+    confirmLatchRef.current = true;
     setSubmitting(true);
     setConfirmError('');
     try {
       const ok = await onConfirmPaid(token, reference.trim());
       if (ok === false) {
+        confirmLatchRef.current = false;
         setConfirmError('Your payment confirmation could not be recorded. Please check your connection and tap “I Have Paid” again — do not pay twice.');
         return;
       }
       setDone(true);
     } catch {
+      confirmLatchRef.current = false;
       setConfirmError('Your payment confirmation could not be recorded. Please check your connection and tap “I Have Paid” again — do not pay twice.');
     } finally {
       setSubmitting(false);
@@ -114,12 +124,22 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
       setReference('');
       setDone(false);
       setSubmitting(false);
+      confirmLatchRef.current = false;
       setConfirmError('');
       setLoadError('');
+      setCopyMsg('');
+      setCopyFailed(false);
+      setSafepayError('');
+      setSafepayBusy(false);
     }
     const local = state.paymentLinks.find((l) => l.token === token);
     if (local) {
+      // A local copy can arrive while the remote load is in flight
+      // (seller state finishing loading): clear the spinner/error,
+      // or "Loading your payment link…" stays above the pay details.
       setResolved({ kind: 'local', link: local, brand: state.brand });
+      setLoading(false);
+      setLoadError('');
       return;
     }
     if (!isRealMode) {
@@ -149,7 +169,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
 
   const label = resolved?.kind === 'local' ? resolved.link.label : resolved?.link.label ?? '';
   const amount = resolved?.kind === 'local' ? resolved.link.amountPkr : resolved?.link.amountPkr ?? 0;
-  const method = resolved?.kind === 'local' ? resolved.link.method : methodLabel(resolved?.link.method ?? '');
+  const method = methodLabel(resolved?.kind === 'local' ? resolved.link.method : resolved?.link.method ?? '');
   const status = resolved?.kind === 'local' ? resolved.link.status : resolved?.link.status ?? '';
   const businessName =
     resolved?.kind === 'local'
@@ -180,13 +200,15 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
   const isSafepay = methodKey === 'safepay' || (resolved?.kind === 'remote' && resolved.link.provider === 'safepay') || (resolved?.kind === 'local' && resolved.link.provider === 'safepay');
   const [safepayBusy, setSafepayBusy] = useState(false);
   const [safepayError, setSafepayError] = useState('');
-  const hasPayDetails = Boolean(pay) && (
-    methodKey === 'bank' ? Boolean(pay?.accountNumber || pay?.bankName)
-    : methodKey === 'jazzcash' ? Boolean(pay?.jazzcash)
-    : methodKey === 'easypaisa' ? Boolean(pay?.easypaisa)
-    : methodKey === 'cash' ? true
-    : false
-  );
+  // Bank needs the account number itself — a bank name alone gives
+  // the client nowhere to send money (gap-hunt 2026-12-21).
+  const hasPayDetails = payDetailsReady(rawMethod, pay && {
+    payJazzcash: pay.jazzcash,
+    payEasypaisa: pay.easypaisa,
+    payBankName: pay.bankName,
+    payAccountTitle: pay.accountTitle,
+    payAccountNumber: pay.accountNumber,
+  });
   // White-label header: the seller who sent this link (remote: brand
   // resolved from the token, DELTA #17b; local/demo: this browser's
   // seller brand). Platform fallback when no branding is set.
@@ -233,14 +255,14 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             </div>
           </>
         )}
-        {loading && <p className="muted">Loading your payment link…</p>}
+        {!demoSnapshot && loading && !resolved && <p className="muted" role="status">Loading your payment link…</p>}
         {!demoSnapshot && !loading && !resolved && (
           <>
             <h2>Payment link not found</h2>
             <p className="muted">
               This link is invalid or has expired. Please ask your seller to send a new payment link.
             </p>
-            {loadError && <p className="err">{loadError}</p>}
+            {loadError && <p className="err" role="alert">{loadError}</p>}
             <div className="cta-row">
               <button className="btn" onClick={onHome}>Back to home</button>
             </div>
@@ -251,23 +273,19 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
             {sellerBrand && <SellerBrandMark brand={sellerBrand} size="small" align="left" />}
             <h2>{businessName}</h2>
             <p className="muted">{label}</p>
-            <p className="big-amount">{isSafepay && safepayUsdMinor !== null ? formatUsdMinor(safepayUsdMinor) : formatMoney(amount, resolved?.kind === 'local' ? resolved.link.currency ?? sellerCurrency() : sellerCurrency())}</p>
+            <p className="big-amount">{payLinkAmountLabel({ method: rawMethod, amountPkr: amount, amountUsdMinor: safepayUsdMinor, amountPkrMinor: safepayPkrMinor })}</p>
             {isSafepay && safepaySnapshotReady && (
               <p className="muted">
                 Safepay will charge <strong>{formatPkrMinor(safepayPkrMinor ?? 0)}</strong> by card
-                {' '}(USD price converted at Rs {(safepayRate ?? 0).toLocaleString('en-US')}/$1, locked on this link).
+                {' '}(USD price converted at Rs {(safepayRate ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}/$1, locked on this link).
                 Your card issuer may show the PKR amount.
               </p>
             )}
             <p className="muted">Pay by {method}</p>
-            {status === 'cancelled' && (
-              <p className="err">This payment link was cancelled by the seller. Please ask for a new link.</p>
-            )}
-            {status === 'paid' && !done && (
-              <p className="ok">Payment confirmed for this link.</p>
-            )}
-            {status === 'claimed' && !done && (
-              <p className="ok">You already told the seller you paid — they will verify it shortly. Please do not pay again.</p>
+            {!done && payLinkStatusNotice(status) && (
+              <p className={payLinkStatusNotice(status)!.tone} role={payLinkStatusNotice(status)!.tone === 'err' ? 'alert' : 'status'}>
+                {payLinkStatusNotice(status)!.text}
+              </p>
             )}
             {status === 'active' && !done && (
               <>
@@ -278,7 +296,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                       Pay securely by card through Safepay hosted checkout. The price is{' '}
                       <strong>{safepayUsdMinor !== null ? formatUsdMinor(safepayUsdMinor) : 'USD'}</strong>;
                       Safepay charges <strong>{safepayPkrMinor !== null ? formatPkrMinor(safepayPkrMinor) : 'the PKR equivalent'}</strong>.
-                      Your payment settles in PKR to AW Tech Solutions first and is credited to your
+                      Your payment settles in PKR to the platform provider first and is credited to your
                       seller&apos;s USD Wallet after Safepay confirms it by webhook — the redirect
                       back alone is not confirmation.
                     </p>
@@ -308,11 +326,26 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                     {methodKey === 'bank' && (
                       <li>
                         <strong>Bank transfer{pay?.bankName ? ` (${pay.bankName})` : ''}:</strong>{' '}
-                        {pay?.accountTitle ? `${pay.accountTitle} — ` : ''}{pay?.accountNumber ?? ''}
+                        {pay?.accountTitle ? `${pay.accountTitle} — ` : ''}{pay?.accountNumber ?? ''}{' '}
+                        {pay?.accountNumber && (
+                          <button type="button" className="btn small" onClick={() => void copyDetail('Account number', pay.accountNumber ?? '')}>Copy account number</button>
+                        )}
                       </li>
                     )}
-                    {methodKey === 'jazzcash' && <li><strong>JazzCash (Pakistan):</strong> {pay?.jazzcash}</li>}
-                    {methodKey === 'easypaisa' && <li><strong>Easypaisa (Pakistan):</strong> {pay?.easypaisa}</li>}
+                    {methodKey === 'jazzcash' && (
+                      <li><strong>JazzCash (Pakistan):</strong> {pay?.jazzcash}{' '}
+                        {pay?.jazzcash && (
+                          <button type="button" className="btn small" onClick={() => void copyDetail('JazzCash number', pay.jazzcash ?? '')}>Copy number</button>
+                        )}
+                      </li>
+                    )}
+                    {methodKey === 'easypaisa' && (
+                      <li><strong>Easypaisa (Pakistan):</strong> {pay?.easypaisa}{' '}
+                        {pay?.easypaisa && (
+                          <button type="button" className="btn small" onClick={() => void copyDetail('Easypaisa number', pay.easypaisa ?? '')}>Copy number</button>
+                        )}
+                      </li>
+                    )}
                     {methodKey === 'cash' && <li>Pay the amount in cash to your seller, then confirm below.</li>}
                   </ul>
                 ) : (
@@ -320,13 +353,17 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                     The seller has not added {methodLabel(rawMethod)} payment details yet — please contact them for the payment details before paying.
                   </p>
                 )}
+                {copyMsg && <p className={copyFailed ? 'err' : 'ok'} role={copyFailed ? 'alert' : 'status'}>{copyMsg}</p>}
                 {!gatewayPending && !isSafepay && (
                 <label className="block">Payment reference{referenceRequired ? ' (required)' : ' (optional)'}
                   <input
                     value={reference}
-                    onChange={(e) => setReference(e.target.value)}
+                    onChange={(e) => { setReference(e.target.value); setConfirmError(''); }}
                     placeholder="e.g. bank transfer reference"
                     aria-label="Payment reference"
+                    aria-invalid={Boolean(confirmError)}
+                    aria-describedby={confirmError ? 'pay-reference-error' : undefined}
+                    autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                     required={referenceRequired}
                   />
                 </label>
@@ -341,7 +378,7 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
                     {submitting ? 'Recording…' : 'I Have Paid'}
                   </button>
                 </div>}
-                {confirmError && <p className="err" role="alert">{confirmError}</p>}
+                {confirmError && <p className="err" role="alert" id="pay-reference-error">{confirmError}</p>}
                 {!isSafepay && <p className="muted small">
                   Pay the amount above, then tap “I Have Paid”. Your seller verifies the payment before
                   it is marked as received.
@@ -349,8 +386,9 @@ export default function PayPage({ token, state, onConfirmPaid, onHome, demoSnaps
               </>
             )}
             {done && (
-              <p className="ok">
+              <p className="ok" role="status">
                 Thank you — your payment confirmation was recorded. Your seller will verify it shortly.
+                {reference.trim() && <> Your payment reference: <strong>{reference.trim()}</strong> — quote it if your seller asks.</>}
               </p>
             )}
             <div className="cta-row">

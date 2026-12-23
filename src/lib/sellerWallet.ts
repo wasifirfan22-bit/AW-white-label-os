@@ -6,6 +6,8 @@
 //   link priced in USD -> owner USD/PKR rate snapshot -> PKR charged by
 //   Safepay -> PKR net settled -> USD net credited from the ACTUAL PKR
 //   net at the snapshot rate (floored, conservative).
+import { isValidIban } from './ownerMoneyGuard.ts';
+
 // Withdrawals are requested in USD and lock the exact PKR payout from
 // available settlement lots (FIFO allocations in SQL; mirrored here for
 // demo mode/tests). Separate from the USD phone wallet (prepaid usage).
@@ -104,18 +106,53 @@ export function usdNetFromPkrNet(pkrNetMinor: number, rate: number): number {
   return Math.floor(pkrNetMinor / rate);
 }
 
+/** Corrupt/legacy minor values (NaN from a bad numeric read) must
+ *  never poison a balance: NaN available passed the over-balance
+ *  check (amount > NaN is false) and formatted as a confident $0.
+ *  Negative money rows are corrupt too (a reversal is a status, not
+ *  a negative amount): they used to drag Total received / Pending /
+ *  Processing below zero (gap-hunt 2026-12-24ay). */
+function safeMinor(v: number | null | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
+}
+
 export function walletPendingUsdMinor(tx: WalletTransaction): number {
-  return tx.usdNetMinor ?? tx.usdGrossMinor;
+  return tx.usdNetMinor !== null && Number.isFinite(tx.usdNetMinor)
+    ? safeMinor(tx.usdNetMinor)
+    : safeMinor(tx.usdGrossMinor);
+}
+
+/** The same row twice (a duplicated load/join result) must never
+ *  count twice: available balance doubled and a withdrawal larger
+ *  than the real settled lot allocated against the phantom copy
+ *  (gap-hunt 2026-12-23am). First row wins; id-less rows are kept
+ *  as-is because they cannot be told apart. */
+function dedupeById<T extends { id: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (!r.id) return true;
+    if (seen.has(r.id)) return false;
+    seen.add(r.id);
+    return true;
+  });
 }
 
 function allocatedByTx(withdrawals: WithdrawalRequest[]): Map<string, { usd: number; pkr: number }> {
   const map = new Map<string, { usd: number; pkr: number }>();
-  for (const w of withdrawals) {
+  for (const w of dedupeById(withdrawals)) {
     if (w.status === 'rejected') continue;
+    // One allocation per lot per withdrawal (FIFO mirror); an exact
+    // duplicate allocation row would subtract the lot twice.
+    const seenAlloc = new Set<string>();
     for (const a of w.allocations ?? []) {
+      const allocKey = `${a.transactionId}|${a.usdMinor}|${a.pkrMinor}`;
+      if (seenAlloc.has(allocKey)) continue;
+      seenAlloc.add(allocKey);
       const cur = map.get(a.transactionId) ?? { usd: 0, pkr: 0 };
-      cur.usd += a.usdMinor;
-      cur.pkr += a.pkrMinor;
+      // A negative/NaN allocation would inflate Available past the
+      // lot that actually settled.
+      cur.usd += Math.max(0, safeMinor(a.usdMinor));
+      cur.pkr += Math.max(0, safeMinor(a.pkrMinor));
       map.set(a.transactionId, cur);
     }
   }
@@ -123,9 +160,11 @@ function allocatedByTx(withdrawals: WithdrawalRequest[]): Map<string, { usd: num
 }
 
 export function computeWalletBalances(
-  transactions: WalletTransaction[],
-  withdrawals: WithdrawalRequest[],
+  transactionsIn: WalletTransaction[],
+  withdrawalsIn: WithdrawalRequest[],
 ): WalletBalances {
+  const transactions = dedupeById(transactionsIn);
+  const withdrawals = dedupeById(withdrawalsIn);
   const received = transactions.filter((t) => t.status === 'pending_settlement' || t.status === 'available');
   const pending = transactions.filter((t) => t.status === 'pending_settlement');
   const available = transactions.filter((t) => t.status === 'available');
@@ -135,17 +174,32 @@ export function computeWalletBalances(
   let availablePkrMinor = 0;
   for (const t of available) {
     const used = allocated.get(t.id) ?? { usd: 0, pkr: 0 };
-    availableUsdMinor += Math.max(0, (t.usdNetMinor ?? 0) - used.usd);
-    availablePkrMinor += Math.max(0, (t.pkrNetMinor ?? 0) - used.pkr);
+    const lotUsd = safeMinor(t.usdNetMinor) - used.usd;
+    const lotPkr = safeMinor(t.pkrNetMinor) - used.pkr;
+    // A lot is withdrawable only with BOTH sides known and left
+    // (allocateWithdrawal requires both): USD credit with no PKR
+    // net behind it showed as Available yet every withdrawal of it
+    // failed as "more than your balance", and PKR dust left after
+    // the USD was fully allocated showed "Rs X withdrawable" under
+    // a $0.00 balance (gap-hunt 2026-12-24ay).
+    if (lotUsd > 0 && lotPkr > 0) {
+      availableUsdMinor += lotUsd;
+      availablePkrMinor += lotPkr;
+    }
   }
   const sumW = (status: WithdrawalStatus, pick: (w: WithdrawalRequest) => number) =>
-    withdrawals.filter((w) => w.status === status).reduce((s, w) => s + pick(w), 0);
+    withdrawals.filter((w) => w.status === status).reduce((s, w) => s + safeMinor(pick(w)), 0);
 
   return {
-    totalReceivedUsdMinor: received.reduce((s, t) => s + t.usdGrossMinor, 0),
-    totalReceivedPkrMinor: received.reduce((s, t) => s + t.pkrGrossMinor, 0),
+    totalReceivedUsdMinor: received.reduce((s, t) => s + safeMinor(t.usdGrossMinor), 0),
+    totalReceivedPkrMinor: received.reduce((s, t) => s + safeMinor(t.pkrGrossMinor), 0),
     pendingUsdMinor: pending.reduce((s, t) => s + walletPendingUsdMinor(t), 0),
-    pendingPkrMinor: pending.reduce((s, t) => s + (t.pkrNetMinor ?? t.pkrGrossMinor), 0),
+    pendingPkrMinor: pending.reduce(
+      (s, t) => s + (t.pkrNetMinor !== null && Number.isFinite(t.pkrNetMinor)
+        ? safeMinor(t.pkrNetMinor)
+        : safeMinor(t.pkrGrossMinor)),
+      0,
+    ),
     availableUsdMinor,
     availablePkrMinor,
     processingUsdMinor: sumW('processing', (w) => w.amountUsdMinor),
@@ -165,8 +219,10 @@ export function allocateWithdrawal(
 ): WithdrawalAllocation[] | null {
   if (!Number.isInteger(amountUsdMinor) || amountUsdMinor <= 0) return null;
   const allocated = allocatedByTx(withdrawals);
-  const lots = transactions
-    .filter((t) => t.status === 'available' && t.usdNetMinor !== null && t.pkrNetMinor !== null)
+  const lots = dedupeById(transactions)
+    .filter((t) => t.status === 'available'
+      && t.usdNetMinor !== null && Number.isFinite(t.usdNetMinor)
+      && t.pkrNetMinor !== null && Number.isFinite(t.pkrNetMinor))
     .sort((a, b) => (a.availableAt ?? a.receivedAt).localeCompare(b.availableAt ?? b.receivedAt)
       || a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
   let remaining = amountUsdMinor;
@@ -188,16 +244,76 @@ export function allocateWithdrawal(
   return remaining === 0 ? out : null;
 }
 
+/** Typed withdrawal amount: at most 2 decimals — "10.999" must not
+ *  silently round up to $11.00 of locked balance. */
+export function withdrawalAmountIssue(raw: string): string | null {
+  const v = raw.trim();
+  if (!v) return 'Enter a USD amount above $0.';
+  // Plain decimal only: Number() also accepts "1e2" ($100) and
+  // "0x10" ($16), which a restored draft could carry past a seller
+  // who never typed that amount.
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v)) {
+    return 'Enter the USD amount as a plain number like 200.00.';
+  }
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 'Enter a USD amount above $0.';
+  if (Math.abs(Math.round(n * 100) - n * 100) > 1e-9) {
+    return 'Amount can have at most 2 decimal places (cents) — check it and try again.';
+  }
+  return null;
+}
+
 export function validateWithdrawal(
   balances: WalletBalances,
   amountUsdMinor: number,
   payoutTitle: string,
   payoutAccount: string,
+  payoutMethod: WithdrawalRequest['payoutMethod'] = 'bank',
 ): string | null {
   if (!Number.isInteger(amountUsdMinor) || amountUsdMinor <= 0) return 'Enter a USD amount above $0.';
+  if (!Number.isFinite(balances.availableUsdMinor)) {
+    return 'Your available balance could not be confirmed — reload the wallet and try again.';
+  }
   if (amountUsdMinor > balances.availableUsdMinor) return 'Amount is more than your available USD balance.';
-  if (!payoutTitle.trim()) return 'Enter the account title for payout.';
-  if (payoutAccount.replace(/[\s-]/g, '').length < 8) return 'Enter a valid IBAN or mobile wallet number.';
+  // Account titles are not always Latin script ("احمد خان" is a real
+  // title); any letter counts, digits/symbols alone do not.
+  if (payoutTitle.trim().length < 2 || !/\p{L}/u.test(payoutTitle)) {
+    return 'Enter the real account title for payout.';
+  }
+  const account = payoutAccount.trim();
+  if (payoutMethod === 'jazzcash' || payoutMethod === 'easypaisa') {
+    // A junk wallet number locks the USD in Processing while the
+    // owner has nowhere real to send the PKR payout.
+    const label = payoutMethod === 'jazzcash' ? 'JazzCash' : 'Easypaisa';
+    if (/[A-Za-z]/.test(account)) return `${label} number looks wrong — enter digits only, like 0300 1234567.`;
+    let digits = account.replace(/\D/g, '');
+    // 0092… is the same international form as +92… (Settings accepts
+    // both; the withdrawal form rejected it).
+    if (digits.startsWith('00')) digits = digits.slice(2);
+    const local = digits.startsWith('92') && digits.length === 12 ? `0${digits.slice(2)}` : digits;
+    if (!/^03\d{9}$/.test(local) || /^0+$/.test(local.slice(3)) || /^(\d)\1+$/.test(local.slice(2))) {
+      return `${label} number looks wrong — a Pakistani mobile number like 0300 1234567 is needed, or the owner cannot send your payout.`;
+    }
+    // The example number itself (0300 1234567 is the placeholder in
+    // the form and in the message above) and straight-run sequences
+    // are placeholders, not the seller's wallet: copying the example
+    // locked the USD in Processing with the payout aimed at a
+    // number that is not theirs (gap-hunt 2026-12-23am).
+    if (/(?:1234567|7654321)$/.test(local)
+      || local.slice(2) === '123456789' || local.slice(2) === '987654321') {
+      return `${label} number looks like the example placeholder — enter your real ${label} number, or the owner cannot send your payout.`;
+    }
+    return null;
+  }
+  if (!/^[A-Za-z0-9\s-]+$/.test(account)) {
+    return 'IBAN contains characters that do not belong there — check it and try again.';
+  }
+  // Full IBAN shape + mod-97 checksum, same as the owner checkout
+  // IBAN: a one-digit typo used to pass the old length check, lock
+  // the USD in Processing, and leave the owner nowhere real to pay.
+  if (!isValidIban(account)) {
+    return 'IBAN looks wrong — enter the full IBAN (e.g. PK56 XXXX 0000 0000 0000 0000) and check for a typing mistake, or the owner cannot send your payout.';
+  }
   return null;
 }
 
@@ -221,16 +337,30 @@ export function applyWithdrawalDecision(
 }
 
 export function formatUsdMinor(minor: number): string {
-  return `$${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const n = Number.isFinite(minor) ? minor : 0;
+  const sign = n < 0 ? '-' : '';
+  return `${sign}$${(Math.abs(n) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function formatPkrMinor(minor: number): string {
-  const rupees = minor / 100;
-  return `Rs ${rupees.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(rupees) ? 0 : 2, maximumFractionDigits: 2 })}`;
+  const n = Number.isFinite(minor) ? minor : 0;
+  const sign = n < 0 ? '-' : '';
+  const rupees = Math.abs(n) / 100;
+  return `${sign}Rs ${rupees.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(rupees) ? 0 : 2, maximumFractionDigits: 2 })}`;
 }
 
 // Sample/demo data (labelled in UI; sample rate Rs 280/$1 — not a live
-// rate and never used for real links).
+// rate and never used for real links). Dates are relative to today
+// (like the demo dashboard samples) so the sample story never looks
+// stale: received -> available two days later -> withdrawal requested
+// after that, with the newest payment still settling. Fixed UTC
+// times at least a day back keep every stamp in the past.
+function sampleDaysAgoIso(daysAgo: number, timeUtc: string): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - daysAgo);
+  return `${d.toISOString().slice(0, 10)}T${timeUtc}.000Z`;
+}
+
 export const DEMO_WALLET_TRANSACTIONS: WalletTransaction[] = [
   {
     id: 'demo-wallet-tx-1', sellerId: 'demo-seller', clientId: 'demo-client-1', clientName: 'Demo Salon (sample)',
@@ -239,7 +369,7 @@ export const DEMO_WALLET_TRANSACTIONS: WalletTransaction[] = [
     usdGrossMinor: 59900, fxRatePkrPerUsd: 280, pkrGrossMinor: pkrChargeMinor(59900, 280),
     pkrFeeMinor: 519932, pkrNetMinor: pkrChargeMinor(59900, 280) - 519932,
     usdNetMinor: usdNetFromPkrNet(pkrChargeMinor(59900, 280) - 519932, 280),
-    status: 'available', receivedAt: '2026-12-15T10:30:00.000Z', availableAt: '2026-12-17T10:30:00.000Z',
+    status: 'available', receivedAt: sampleDaysAgoIso(4, '10:30:00'), availableAt: sampleDaysAgoIso(2, '10:30:00'),
   },
   {
     id: 'demo-wallet-tx-2', sellerId: 'demo-seller', clientId: 'demo-client-2', clientName: 'Demo Clinic (sample)',
@@ -247,7 +377,7 @@ export const DEMO_WALLET_TRANSACTIONS: WalletTransaction[] = [
     providerReference: 'SAMPLE-TRACKER-002',
     usdGrossMinor: 29900, fxRatePkrPerUsd: 280, pkrGrossMinor: pkrChargeMinor(29900, 280),
     pkrFeeMinor: null, pkrNetMinor: null, usdNetMinor: null,
-    status: 'pending_settlement', receivedAt: '2026-12-18T09:15:00.000Z', availableAt: null,
+    status: 'pending_settlement', receivedAt: sampleDaysAgoIso(1, '09:15:00'), availableAt: null,
   },
 ];
 
@@ -262,7 +392,7 @@ export const DEMO_WITHDRAWALS: WithdrawalRequest[] = [
     }],
     payoutMethod: 'bank', payoutTitle: 'Demo Seller (sample)',
     payoutAccount: 'PK00 DEMO 0000 0000 0000 0000', status: 'processing', ownerReference: null,
-    requestedAt: '2026-12-18T11:00:00.000Z', decidedAt: null,
+    requestedAt: sampleDaysAgoIso(1, '11:00:00'), decidedAt: null,
   },
 ];
 

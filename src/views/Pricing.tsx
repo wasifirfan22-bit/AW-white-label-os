@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
 import { loadCheckoutPaymentDetails } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
-import { PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
+import { PLATFORM_NAME, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee, yearlyFeeIsFallback } from '../lib/config';
 import { applyPageSeo, buildFaq } from '../lib/marketing';
 import { SiteFooter, SiteHeader } from '../components/SiteChrome';
+import { foundingOfferVisible } from '../lib/publicFlowGuard';
 
 interface Props {
   settings: PlatformSettings;
@@ -51,14 +52,16 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
     if (!isRealMode) return;
     let cancelled = false;
     loadCheckoutPaymentDetails().then((d) => {
-      if (!cancelled && d) setCheckoutBank(Boolean(d.iban?.trim() || (d.bankName?.trim() && d.accountTitle?.trim())));
+      if (!cancelled && d) setCheckoutBank(Boolean(d.iban?.trim()));
     }).catch(() => { /* neutral copy stays */ });
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
     applyPageSeo({ title: 'Pricing — AW White Label Hub', description: 'One yearly PKR plan: unlimited agents and clients under your own brand. Optional phone number and domain extras billed separately; Setup-pending items labelled honestly.' });
   }, []);
-  const hasBankDetails = checkoutBank ?? Boolean(settings.iban?.trim() || (settings.bankName?.trim() && settings.accountTitle?.trim()));
+  const hasBankDetails = checkoutBank ?? Boolean(settings.iban?.trim());
+  // A whitespace-only stored label rendered as a blank offer line.
+  const foundingLabel = settings.foundingLabel?.trim() || 'Founding seller offer';
 
   return (
     <div className="pricing-page">
@@ -78,10 +81,10 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
           <div className="pricing-fee-panel">
             <p className="pricing-fee-label">Annual Plan Fee</p>
             <p className="pricing-fee-amount">{formatPkr(fee)}</p>
-            <p className="pricing-fee-note">Pakistani rupees, billed annually. Pay by normal bank transfer to the IBAN shown at checkout, upload your payment screenshot, and your account activates only after owner verification. {hasBankDetails ? 'Bank transfer details are shown at checkout.' : 'Payment details are confirmed with you at checkout before you pay.'}</p>
-            {sanePkrFee(settings.foundingFeePkr) !== null && (
+            <p className="pricing-fee-note">{yearlyFeeIsFallback(settings) ? 'Indicative fee — the final fee is confirmed at checkout before you pay. ' : ''}Pakistani rupees, billed annually. {hasBankDetails ? 'Pay by normal bank transfer to the IBAN shown at checkout, upload your payment screenshot, and your account activates only after owner verification.' : 'Pay by the method shown at checkout (bank transfer, JazzCash or Easypaisa), upload your payment screenshot, and your account activates only after owner verification. Payment details are confirmed with you at checkout before you pay.'}</p>
+            {foundingOfferVisible(sanePkrFee(settings.foundingFeePkr), sanePkrFee(settings.yearlyFeePkr)) && (
               <p className="pricing-fee-sub">
-                {settings.foundingLabel} · Regular fee {formatPkr(sanePkrFee(settings.yearlyFeePkr) ?? fee)}
+                {foundingLabel}{sanePkrFee(settings.yearlyFeePkr) !== null ? ` · Regular fee ${formatPkr(sanePkrFee(settings.yearlyFeePkr) ?? fee)}` : ''}
               </p>
             )}
             <p className="pricing-fee-sub">Unlimited agents and clients for a full year.</p>
@@ -121,7 +124,7 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
 
         <section className="pricing-card marketing-card" aria-label="Pricing questions">
           <h2>Affiliate, domain, support &amp; export</h2>
-          {buildFaq(fee, effectivePhonePriceUsd(settings), effectiveDomainPriceUsd(settings))
+          {buildFaq(fee, effectivePhonePriceUsd(settings), effectiveDomainPriceUsd(settings), yearlyFeeIsFallback(settings))
             .filter((item) => /affiliate|custom domain|support hours|export|Setup pending/i.test(item.q))
             .map((item) => (
               <details key={item.q} className="faq-item">
@@ -141,13 +144,15 @@ export default function Pricing({ settings, onSignIn, onGetStarted, onHome, sign
         </section>
 
         <section className="pricing-cta">
-          <p className="pricing-cta-fee">Annual Plan Fee · {formatPkr(fee)} · Billed annually</p>
+          <p className="pricing-cta-fee">Annual Plan Fee · {formatPkr(fee)}{yearlyFeeIsFallback(settings) ? ' (indicative)' : ''} · Billed annually</p>
           <h2>Start selling AI agents under your own brand.</h2>
-          <button type="button" className="pill-btn black big" onClick={onGetStarted}>Get Started</button>
+          {signedIn && onDashboard
+            ? <button type="button" className="pill-btn black big" onClick={onDashboard}>Open Dashboard</button>
+            : <button type="button" className="pill-btn black big" onClick={onGetStarted}>Get Started</button>}
         </section>
       </main>
 
-      <SiteFooter onSignIn={onSignIn} supportEmail={supportEmail} />
+      <SiteFooter onSignIn={onSignIn} supportEmail={supportEmail} signedIn={signedIn} onDashboard={onDashboard} />
     </div>
   );
 }

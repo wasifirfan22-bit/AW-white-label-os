@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Dashboard, { newAgentFields } from './Dashboard';
-import { industryTemplate, suggestGoal } from '../lib/industries';
+import { industryTemplate, prospectDemoKnowledge, suggestGoal } from '../lib/industries';
 import type { BusinessType } from '../lib/types';
 import WidgetDemo from './WidgetDemo';
 import TestCall from './TestCall';
@@ -10,7 +10,7 @@ import { buildDemoDashboardState, DEMO_SELLER_NAME } from '../lib/demoDashboard'
 import { uid } from '../lib/store';
 import { buildBookingFromCollected } from '../lib/bookings';
 import type { PlatformSettings } from '../lib/types';
-import { SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatPkr } from '../lib/config';
+import { SEED_YEARLY_FEE_PKR, effectiveYearlyFee, formatPkr, yearlyFeeIsFallback } from '../lib/config';
 import { loadPlatformSettings } from '../lib/realData';
 import { isRealMode } from '../lib/supabase';
 import { applyPageSeo } from '../lib/marketing';
@@ -34,20 +34,32 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
     s.brand = { ...s.brand, name: DEMO_SELLER_NAME };
     return s;
   });
-  const [sub, setSub] = useState<{ kind: 'widget' | 'call' | 'portal'; clientId: string } | null>(null);
+  // agentId/dialledNumber mirror the real flow: the Dialer hands over
+  // the exact agent and the number typed (simulation only — shown on
+  // the test-call screen, never stored as the caller, never in the URL).
+  const [sub, setSub] = useState<{ kind: 'widget' | 'call' | 'portal'; clientId: string; agentId?: string; dialledNumber?: string } | null>(null);
+  // Last Dialer number per client, this demo session only (never
+  // persisted): reopening the Dialer after Back keeps the edited number
+  // instead of silently reverting to the client's stored phone. Held
+  // here because Dashboard unmounts while a sub-screen is open.
+  const lastDialledRef = useRef<Record<string, string>>({});
   const [resetKey, setResetKey] = useState(0);
   const [tourStep, setTourStep] = useState<number | null>(null);
   // Fee comes from live platform settings (same source as pricing and
   // checkout) — never hard-coded. Seed only until settings load.
   const [fee, setFee] = useState<number>(settings ? effectiveYearlyFee(settings) : SEED_YEARLY_FEE_PKR);
+  // Until owner-saved settings prove otherwise, the fee on the CTA is
+  // the seed fallback — label it indicative like every public page,
+  // never present the fallback as the owner's set price.
+  const [feeIndicative, setFeeIndicative] = useState<boolean>(settings ? yearlyFeeIsFallback(settings) : true);
   useEffect(() => {
     applyPageSeo({ title: 'Live demo dashboard — AW White Label Hub', description: 'Explore the seller dashboard with sample data, no signup. Changes stay in your browser.' });
-    if (settings) { setFee(effectiveYearlyFee(settings)); return; }
+    if (settings) { setFee(effectiveYearlyFee(settings)); setFeeIndicative(yearlyFeeIsFallback(settings)); return; }
     if (!isRealMode) return;
     let cancelled = false;
     loadPlatformSettings().then((loaded) => {
-      if (!cancelled && loaded) setFee(effectiveYearlyFee(loaded));
-    }).catch(() => { /* seed fee stays until settings load */ });
+      if (!cancelled && loaded) { setFee(effectiveYearlyFee(loaded)); setFeeIndicative(yearlyFeeIsFallback(loaded)); }
+    }).catch(() => { /* seed fee stays, labelled indicative, until settings load */ });
     return () => { cancelled = true; };
   }, [settings]);
 
@@ -56,6 +68,8 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
     fresh.brand = { ...fresh.brand, name: DEMO_SELLER_NAME };
     setState(fresh);
     setSub(null);
+    setTourStep(null);
+    lastDialledRef.current = {};
     setResetKey((k) => k + 1);
   }
 
@@ -71,14 +85,18 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         <a className="btn" href="#/faq">FAQ</a>
         <button type="button" className="btn" onClick={() => setTourStep(0)}>Guided tour</button>
         <button type="button" className="btn" onClick={reset}>Reset demo</button>
-        <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year</button>
+        <button type="button" className="btn primary" style={{ whiteSpace: 'normal' }} onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year{feeIndicative ? ' (indicative)' : ''}</button>
       </span>
     </div>
   );
 
   if (sub) {
     const client = state.clients.find((c) => c.id === sub.clientId);
-    const agent = state.agents.find((a) => a.clientId === sub.clientId);
+    // The exact agent the seller picked (Dialer/Test call menu), never
+    // silently the client's first agent; fall back only when no agent
+    // was named or it no longer belongs to this client.
+    const agent = state.agents.find((a) => a.id === sub.agentId && a.clientId === sub.clientId)
+      ?? state.agents.find((a) => a.clientId === sub.clientId);
     if (client && agent) {
       if (sub.kind === 'widget') {
         return (
@@ -128,11 +146,13 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         return (
           <>{banner}
             <TestCall
+              key={`${agent.id}:${sub.dialledNumber ?? ''}`}
               client={client}
               agent={agent}
               sources={state.knowledgeSources}
               accent="#111111"
               demoMode
+              dialledNumber={sub.dialledNumber}
               onClose={() => setSub(null)}
               onCallDone={(data) =>
                 setState((s) => {
@@ -145,7 +165,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
                   });
                   return {
                     ...s,
-                    calls: [{ id: uid(), clientId: client.id, agentId: agent.id, caller: 'Demo test call (Sample)', summary: 'Demo test call from the public demo dashboard.', durationSec: data.durationSec, at: new Date().toLocaleString('en-GB'), demo: true, transcript: data.transcript }, ...s.calls],
+                    calls: [{ id: uid(), clientId: client.id, agentId: agent.id, caller: 'Demo test call (Sample)', summary: 'Demo test call from the sample demo dashboard.', durationSec: data.durationSec, at: new Date().toLocaleString('en-GB'), demo: true, transcript: data.transcript }, ...s.calls],
                     leads: data.collected.name || data.collected.phone
                       ? [{ id: leadId, clientId: client.id, agentId: agent.id, name, phone, note: 'Lead from test call (Sample)', collectedData: data.collected, at: new Date().toLocaleString('en-GB'), demo: true }, ...s.leads]
                       : s.leads,
@@ -168,6 +188,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
             state={state}
             accent="#111111"
             preview
+            canToggleAgent
             onBack={() => setSub(null)}
             onToggleAgent={(agentId) =>
               setState((s) => ({ ...s, agents: s.agents.map((a) => (a.id === agentId ? { ...a, active: !a.active, status: a.active ? 'paused' : 'active' } : a)) }))}
@@ -194,7 +215,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
             {tourStep < TOUR_STEPS.length - 1 ? (
               <button type="button" className="btn primary" onClick={() => setTourStep((t) => Math.min(TOUR_STEPS.length - 1, (t ?? 0) + 1))}>Next</button>
             ) : (
-              <button type="button" className="btn primary" onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year</button>
+              <button type="button" className="btn primary" style={{ whiteSpace: 'normal' }} onClick={onGetStarted}>Get Started — {formatPkr(fee)}/year{feeIndicative ? ' (indicative)' : ''}</button>
             )}
             <button type="button" className="btn" onClick={() => setTourStep(null)}>Close tour</button>
           </span>
@@ -210,7 +231,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         onAddClient={(c) => {
           const id = uid();
           setState((s) => ({ ...s, clients: [...s.clients, { ...c, id, demo: true, status: 'active', createdAt: new Date().toISOString().slice(0, 10) }] }));
-          return id;
+          return { id };
         }}
         onUpdateClient={(clientId, patch) => setState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, ...patch } : c)) }))}
         onDeleteClient={(clientId) => setState((s) => ({ ...s, clients: s.clients.filter((c) => c.id !== clientId) }))}
@@ -222,7 +243,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         onSaveAgent={(a, existingId) => {
           const id = existingId ?? uid();
           setState((s) => ({ ...s, agents: s.agents.some((x) => x.id === id) ? s.agents.map((x) => (x.id === id ? { ...a, id, demo: true } : x)) : [...s.agents, { ...a, id, demo: true }] }));
-          return id;
+          return { id };
         }}
         onSaveAgentFull={(a) => setState((s) => ({ ...s, agents: s.agents.map((x) => (x.id === a.id ? { ...a, demo: true } : x)) }))}
         onSetAgentStatus={(agentId, status) => setState((s) => ({ ...s, agents: s.agents.map((a) => (a.id === agentId ? { ...a, status, active: status === 'active' } : a)) }))}
@@ -259,7 +280,7 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
               voiceGoal: suggestGoal(prospect.industry, prospect.businessName, 'voice'),
               chatbotGoal: suggestGoal(prospect.industry, prospect.businessName, 'chat'),
               firstMessage: `Hello! Welcome to ${prospect.businessName}. How can I help you today?`,
-              knowledge: t.knowledge.join('\n'),
+              knowledge: prospectDemoKnowledge(prospect.industry, prospect.businessName),
             }),
             id: uid(), demo: true, status: 'active' as const, active: true,
           };
@@ -279,7 +300,9 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
         onDeleteSource={(id) => setState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.filter((x) => x.id !== id) }))}
         onAddPayment={(pay) => setState((s) => ({ ...s, payments: [{ ...pay, id: uid(), demo: true, at: new Date().toISOString().slice(0, 10) }, ...s.payments] }))}
         onCreatePaymentLink={(input) => {
-          const link = { id: uid(), token: `sample-${uid()}`, sellerId: '', clientId: input.clientId, label: input.label, amountPkr: input.amountPkr, currency: input.currency, method: input.method, status: 'active' as const, createdAt: new Date().toISOString().slice(0, 10), demo: true };
+          // Keep the Safepay USD/PKR snapshot: dropping it left demo
+          // Safepay links with only the PKR charge, shown as dollars.
+          const link = { id: uid(), token: `sample-${uid()}`, sellerId: '', clientId: input.clientId, label: input.label, amountPkr: input.amountPkr, currency: input.currency, method: input.method, provider: input.method === 'Safepay' ? 'safepay' as const : null, amountUsdMinor: input.amountUsdMinor ?? null, fxRatePkrPerUsd: input.fxRatePkrPerUsd ?? null, amountPkrMinor: input.amountPkrMinor ?? null, status: 'active' as const, createdAt: new Date().toISOString().slice(0, 10), demo: true };
           setState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
           return link;
         }}
@@ -292,8 +315,9 @@ export default function DemoDashboard({ onGetStarted, onHome, settings }: { onGe
           return saved;
         }}
         onDeletePhoneSetup={async (id) => setState((s) => ({ ...s, phoneSetups: s.phoneSetups.filter((x) => x.id !== id) }))}
-        onOpenWidget={(clientId) => setSub({ kind: 'widget', clientId })}
-        onOpenCall={(clientId) => setSub({ kind: 'call', clientId })}
+        onOpenWidget={(clientId, agentId) => setSub({ kind: 'widget', clientId, agentId })}
+        onOpenCall={(clientId, agentId, dialledNumber) => { if (dialledNumber) lastDialledRef.current[clientId] = dialledNumber; setSub({ kind: 'call', clientId, agentId, dialledNumber }); }}
+        lastDialledByClient={lastDialledRef.current}
         onOpenPortal={(clientId) => setSub({ kind: 'portal', clientId })}
         onOpenLanding={onHome}
         onLogout={onHome}

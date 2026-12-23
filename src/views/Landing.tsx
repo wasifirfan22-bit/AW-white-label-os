@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlatformSettings } from '../lib/types';
-import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatPkr, sanePkrFee } from '../lib/config';
+import { COMPANY_NAME, PLATFORM_NAME, SUPPORT_WHATSAPP, effectiveYearlyFee, formatPkr, sanePkrFee, yearlyFeeIsFallback } from '../lib/config';
 import { applyPageSeo, DEFAULT_SEO } from '../lib/marketing';
 import LandingDemoAgent from '../components/LandingDemoAgent';
 import { SiteFooter } from '../components/SiteChrome';
 import { HERO_HEAD_IMAGE } from '../assets/heroHead';
+import { foundingOfferVisible } from '../lib/publicFlowGuard';
 
 interface Props {
   onSellerLogin: () => void;
   accent?: string;
   brandName?: string;
   settings: PlatformSettings;
-  onPlatformLead: (name: string, phone: string, interest: string) => void;
+  onPlatformLead: (name: string, phone: string, interest: string) => Promise<'saved' | 'demo' | 'failed'>;
   onGetStarted?: () => void;
   onPricing?: () => void;
   signedIn?: boolean;
@@ -73,7 +74,7 @@ function AgentHeadVisual() {
   );
 }
 
-export default function Landing({ onSellerLogin, settings, onPlatformLead, onGetStarted, onPricing, signedIn = false, onDashboard }: Props) {
+export default function Landing({ onSellerLogin, settings, onPlatformLead, onGetStarted, signedIn = false, onDashboard }: Props) {
   const [soundOn, setSoundOn] = useState(false);
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   // Hero orb mic toggle: tapping Ava's image toggles the mic directly —
@@ -84,11 +85,17 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
   // Mic errors from the orb path: the side panel stays closed on orb taps,
   // so without this the user would see nothing when the mic fails.
   const [orbError, setOrbError] = useState('');
+  // Voice needs Web Speech recognition (Chrome/Edge). Without it the orb
+  // must not promise "Ready — tap to talk": disable it and say so up front.
+  const [micSupported] = useState(() => typeof window !== 'undefined'
+    && Boolean((window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
+      ?? (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition));
+  const showDashboard = signedIn && Boolean(onDashboard);
   const soundRef = useRef(false);
   const padRef = useRef<PadNodes | null>(null);
 
   const effectiveFee = effectiveYearlyFee(settings);
-  const feeText = `${formatPkr(effectiveFee)}/year`;
+  const feeText = `${formatPkr(effectiveFee)}/year${yearlyFeeIsFallback(settings) ? ' (indicative — final fee confirmed at checkout)' : ''}`;
 
   useEffect(() => { applyPageSeo(DEFAULT_SEO); }, []);
 
@@ -97,10 +104,6 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
     else window.location.hash = '#/checkout';
   }, [onGetStarted]);
 
-  const goPricing = useCallback(() => {
-    if (onPricing) onPricing();
-    else window.location.hash = '#/pricing';
-  }, [onPricing]);
 
   const stopPad = useCallback(() => {
     const pad = padRef.current;
@@ -238,7 +241,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             <img src="/logo.svg" alt={`${COMPANY_NAME} logo`} className="logo" />
             <span className="cine-brand-name">{PLATFORM_NAME}</span>
           </div>
-          <nav className="cine-top-actions" aria-label="Main" style={{ flexWrap: 'wrap' }}>
+          <nav className="cine-top-actions cine-nav" aria-label="Main">
             <a className="cine-signin" href="#/platform-overview">Platform</a>
             <a className="cine-signin" href="#/pricing">Pricing</a>
             <a className="cine-signin" href="#/playbook">Playbook</a>
@@ -255,12 +258,12 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
             >
               <SpeakerIcon on={soundOn} />
             </button>
-            {signedIn ? (
+            {showDashboard ? (
               <button type="button" className="cine-signin" onClick={() => onDashboard?.()}>Dashboard</button>
             ) : (
               <button type="button" className="cine-signin" onClick={onSellerLogin}>Sign in</button>
             )}
-            <button type="button" className="cine-getstarted" onClick={goCheckout}>Get Started</button>
+            {!showDashboard && <button type="button" className="cine-getstarted" onClick={goCheckout}>Get Started</button>}
           </div>
         </header>
 
@@ -279,9 +282,10 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               type="button"
               className={`cine-orb-btn${orbListening ? ' listening' : ''}`}
               onClick={() => setOrbTalkRequest((r) => r + 1)}
+              disabled={!micSupported}
               aria-pressed={orbListening}
-              aria-label={orbListening ? 'Stop listening to Ava — tap to turn the mic off' : 'Talk to Ava — tap the mic on, tap again to turn it off'}
-              title={orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — mic on/off'}
+              aria-label={orbListening ? 'Stop listening to Ava — tap to turn the mic off' : micSupported ? 'Talk to Ava — tap the mic on, tap again to turn it off' : 'Talk to Ava needs Chrome or Edge'}
+              title={!micSupported ? 'Voice input needs Chrome or Edge' : orbListening ? 'Listening… tap Ava again to stop' : 'Tap Ava to talk — mic on/off'}
             >
               <span className="cine-orb" aria-hidden="true">
                 <span className="cine-orb-ring r2" />
@@ -293,9 +297,9 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
               <span className="cine-agent-name">Ava</span>
               <span className="cine-agent-role">AI assistant</span>
               <span className="cine-greet-2">Hi, I&rsquo;m Ava, the demo assistant. Talk to me — I&rsquo;ll show you how it works.</span>
-              <button type="button" className="cine-talk-btn" onClick={talkToAva} aria-pressed={orbListening}>{orbListening ? 'Listening… tap to stop' : 'Talk to Ava'}</button>
+              <button type="button" className="cine-talk-btn" onClick={talkToAva} disabled={!micSupported} aria-pressed={orbListening} title={micSupported ? undefined : 'Voice input needs Chrome or Edge'}>{orbListening ? 'Listening… tap to stop' : 'Talk to Ava'}</button>
               <span className="cine-orb-state" role="status" aria-live="polite">
-                {orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
+                {!micSupported ? '● Voice input needs Chrome or Edge — Get Started or WhatsApp below still work' : orbListening ? '● Listening' : agentSpeaking ? '● Ava is speaking' : '● Ready — tap the orb to talk'}
               </span>
             </div>
             {orbError && <p className="voice-error" role="alert">{orbError}</p>}
@@ -321,9 +325,9 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <p className="cine-card-eyebrow">Your brand. Your business.</p>
           <h2>Run agents under your name.</h2>
           <p>Your dashboard, your clients, your prices — powered by AW.</p>
-          <button type="button" className="cine-link" onClick={goPricing}>
+          <a className="cine-link" href="#/white-label">
             Learn more <span aria-hidden="true">→</span>
-          </button>
+          </a>
         </article>
 
         <article className="cine-card cine-card-centre">
@@ -335,11 +339,13 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
           <p>
             <span className="cine-fee-line">
               {feeText}
-              {settings.foundingFeePkr !== null && sanePkrFee(settings.foundingFeePkr) !== null ? ` · ${settings.foundingLabel}` : ''}
+              {foundingOfferVisible(sanePkrFee(settings.foundingFeePkr), sanePkrFee(settings.yearlyFeePkr)) ? ` · ${settings.foundingLabel?.trim() || 'Founding seller offer'}` : ''}
             </span>
             <span>Unlimited agents and clients for a full year, worldwide.</span>
           </p>
-          <button type="button" className="cine-cta" onClick={goCheckout}>Become a Seller</button>
+          {showDashboard
+            ? <button type="button" className="cine-cta" onClick={() => onDashboard?.()}>Open Dashboard</button>
+            : <button type="button" className="cine-cta" onClick={goCheckout}>Become a Seller</button>}
           <a className="cine-wa" href={WA} target="_blank" rel="noreferrer">Questions? WhatsApp us</a>
         </article>
 
@@ -356,7 +362,7 @@ export default function Landing({ onSellerLogin, settings, onPlatformLead, onGet
 
       <p className="cine-orb-state" style={{ textAlign: 'center' }}>Real phone calls, WhatsApp and card payments are Setup pending until their providers connect.</p>
       <div className="landing-footer-wrap">
-        <SiteFooter onSignIn={onSellerLogin} supportEmail={settings.supportEmail?.trim() || null} />
+        <SiteFooter onSignIn={onSellerLogin} signedIn={signedIn} onDashboard={onDashboard} supportEmail={settings.supportEmail?.trim() || null} />
       </div>
 
     </div>

@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
+import type { Agent, AgentStatus, AgentType, AppState, Booking, Brand, BusinessType, Client, CreatedRecord, KnowledgeSource, PaymentLink, PaymentRecord, PhoneSetup, Prospect, ProspectStatus, Webhook } from '../lib/types';
 import { DEFAULT_DATA_FIELDS, DEFAULT_WIDGET } from '../lib/types';
-import { INDUSTRIES, generateSystemPrompt, industryTemplate, suggestGoal } from '../lib/industries';
-import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, defaultTimezone, effectiveYearlyFee, formatMoney, formatPkr, sanePkrFee, sellerCurrency, setSellerCurrency } from '../lib/config';
-import { contactsToCsv } from '../lib/contactsCsv';
+import { INDUSTRIES, generateSystemPrompt, industryChangeUpdate, industryTemplate, prospectDemoKnowledge, suggestGoal } from '../lib/industries';
+import { brandNameIssue, nextWhatsappStatus, settingsDetailsIssue, whatsappDowngradedByEdit } from '../lib/settingsGuard';
+import { COUNTRIES, PLATFORM_NAME, SUPPORT_WHATSAPP, defaultTimezone, effectiveDomainPriceUsd, effectivePhonePriceUsd, effectiveYearlyFee, formatMoney, formatPkr, sanePkrFee, sellerCurrency, setSellerCurrency, yearlyFeeIsFallback } from '../lib/config';
+import { duplicateClientEmailIssue, duplicateProspectEmailIssue, logoUrlIssue, monthlyPriceIssue, normalizeWebsiteUrl, paymentLinkSendable, paymentLinkStatusLabel, pendingClientDuplicateNote } from '../lib/sellerFlowGuard';
+import { contactsToCsv, phoneSearchMatches } from '../lib/contactsCsv';
+import { agentInitials, agentMatchesSearch, normalizeSearchText, contactPhoneValid, isNotificationNewer, referralCommissionTotal, sortByLatestMessage, strictEmailUsable } from '../lib/dashboardGuard';
 import { formatPkrMinor, formatUsdMinor, pkrChargeMinor, saneUsdPkrRate } from '../lib/sellerWallet';
+import { linkUsdAmount, manualPaymentIssue, paymentLinkMethodIssue } from '../lib/paymentGuard';
+import { publishIssue } from '../lib/knowledge';
 import CurrencySelect from '../components/CurrencySelect';
 import { isRealMode, isSupabaseConfigured } from '../lib/supabase';
 import { fireWebhookEvent, isSafeWebhookUrl } from '../lib/webhooks';
@@ -41,7 +46,7 @@ import {
   type SubscriptionRecord,
 } from '../lib/data';
 import { clientLinkIsMonthlyFee, recordClientAgentSubscription } from '../lib/realData';
-import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor } from '../components/AgentStudio';
+import AgentStudio, { copyText, paymentLinkFor, portalLinkFor, testLinkFor, type StudioTab } from '../components/AgentStudio';
 import { demoPayLinkFor, demoTestLinkFor } from '../lib/demoLinks';
 import { portalInviteText, waDigits, clientSignupLink, checkoutLink } from '../lib/clientShare';
 import { sellerLandingLink } from '../lib/sellerLanding';
@@ -49,15 +54,22 @@ import { computeUsage, formatMinutes } from '../lib/usage';
 import {
   clearBrandDraft,
   clearFormDraft,
+  clearTabDraft,
+  guidedDashboardDraftId,
   loadBrandDraft,
   loadFormDraft,
+  loadListUiState,
+  loadTabDraft,
+  pickSettingsDraft,
   saveBrandDraft,
   saveFormDraft,
+  saveListUiState,
+  saveTabDraft,
   type FormDraft,
 } from '../lib/drafts';
 import Dialer from '../components/Dialer';
 import SellerEarningsWallet from '../components/SellerEarningsWallet';
-import { loadDashboardNav, saveDashboardNav } from '../lib/navState';
+import { loadDashboardNav, loadDashboardScroll, loadDashboardUiState, saveDashboardNav, saveDashboardScroll, saveDashboardUiState } from '../lib/navState';
 import {
   phoneSetupKindLabel,
   phoneSetupStatusLabel,
@@ -77,65 +89,73 @@ import {
   visibleAnnouncements,
   type Announcement,
 } from '../lib/announcements';
-import { bookingCalendarInput, buildBookingIcs, formatBookingAppointment, googleCalendarUrl, parseAppointmentDateTime, sortBookings } from '../lib/bookings';
+import { expiryLabel, expiryStatus, subscriptionStatusLabel } from '../lib/expiry';
+import { bookingCalendarInput, buildBookingIcs, formatBookingAppointment, googleCalendarUrl, groupBookings, parseAppointmentDateTime } from '../lib/bookings';
 
 interface Props {
   state: AppState;
-  onAddClient: (c: Omit<Client, 'id' | 'createdAt' | 'demo'>) => string;
+  onAddClient: (c: Omit<Client, 'id' | 'createdAt' | 'demo'>) => CreatedRecord;
   // Optional so App can wire demo-mode editing without a breaking change;
   // real mode always supplies it via the wrappers below.
-  onUpdateClient?: (clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) => void;
+  onUpdateClient?: (clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) => Promise<boolean> | void;
   // Delete a client (used to reject a self-signup request). Optional in
   // demo mode — ClientsTab falls back to suspending when absent.
-  onDeleteClient?: (clientId: string) => void;
+  onDeleteClient?: (clientId: string) => Promise<boolean> | void;
   // Public self-signup link for this seller (#/join/<sellerId>). Set by
   // Dashboard (real seller id, or 'demo' in demo mode).
   signupLink?: string;
   // Public white-label landing page for this seller (#/s/<sellerId>).
   landingLink?: string;
-  onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => string;
+  onSaveAgent: (a: Omit<Agent, 'id' | 'demo'>, existingId?: string) => CreatedRecord;
   onSaveAgentFull: (a: Agent) => Promise<boolean> | void;
   onSetAgentStatus: (agentId: string, status: AgentStatus) => Promise<boolean> | void;
-  onDeleteAgent?: (agentId: string) => void;
-  onSetPrice: (clientId: string, price: number) => void;
-  onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) => void;
-  onSupportReply: (clientId: string, text: string) => void;
-  onAddProspect: (p: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) => void;
-  onUpdateProspect: (id: string, patch: Partial<Prospect>) => void;
-  onAddBooking?: (b: Omit<Booking, 'id' | 'demo' | 'at'>) => void;
-  onUpdateBookingStatus?: (id: string, status: Booking['status']) => void;
-  onAddWebhook?: (w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) => void;
-  onUpdateWebhook?: (id: string, patch: Partial<Webhook>) => void;
-  onDeleteWebhook?: (id: string) => void;
-  onCreateProspectDemo: (prospectId: string) => void;
-  onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => void;
-  onUpdateSource?: (s: KnowledgeSource) => void;
-  onAddAgentLead?: (agentId: string, clientId: string, name: string, phone: string, note: string) => void;
-  onUpdateLeadStatus?: (leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) => void;
-  onToggleSource: (id: string) => void;
-  onDeleteSource: (id: string) => void;
-  onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => void;
-  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }) => PaymentLink;
-  onCancelPaymentLink: (id: string) => void;
-  onVerifyPayment: (id: string) => void;
-  onVerifyPaymentLink: (link: PaymentLink) => void;
+  onDeleteAgent?: (agentId: string) => Promise<boolean> | void;
+  onSetPrice: (clientId: string, price: number) => Promise<boolean> | void;
+  onSetBrand: (name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) => Promise<boolean> | void;
+  onSupportReply: (clientId: string, text: string) => Promise<boolean> | void;
+  onAddProspect: (p: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) => Promise<boolean> | void;
+  onUpdateProspect: (id: string, patch: Partial<Prospect>) => Promise<boolean> | void;
+  onAddBooking?: (b: Omit<Booking, 'id' | 'demo' | 'at'>) => Promise<boolean> | void | string;
+  onUpdateBookingStatus?: (id: string, status: Booking['status']) => Promise<boolean> | void;
+  onAddWebhook?: (w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) => Promise<boolean> | void | string;
+  onUpdateWebhook?: (id: string, patch: Partial<Webhook>) => Promise<boolean> | void;
+  onDeleteWebhook?: (id: string) => Promise<boolean> | void;
+  onCreateProspectDemo: (prospectId: string) => Promise<boolean> | void;
+  onAddSource: (s: Omit<KnowledgeSource, 'id' | 'demo'>) => Promise<boolean> | void;
+  onUpdateSource?: (s: KnowledgeSource) => Promise<boolean> | void;
+  onAddAgentLead?: (agentId: string, clientId: string, name: string, phone: string, note: string) => Promise<boolean> | void;
+  onUpdateLeadStatus?: (leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) => Promise<boolean> | void;
+  onToggleSource: (id: string) => Promise<boolean> | void;
+  onDeleteSource: (id: string) => Promise<boolean> | void;
+  onAddPayment: (pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) => Promise<boolean> | void;
+  onCreatePaymentLink: (input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }) => PaymentLink & { saveDone?: Promise<boolean> };
+  onCancelPaymentLink: (id: string) => Promise<boolean> | void;
+  onVerifyPayment: (id: string) => Promise<boolean> | void;
+  onVerifyPaymentLink: (link: PaymentLink) => Promise<boolean> | void;
   // Phone number setup requests. Real mode saves to
   // phone_setup_requests; demo mode keeps them in local app state.
   // The returned promise resolves with the saved setup (real mode: the
   // DB row) and rejects with an honest error — never a fake save.
   onAddPhoneSetup?: (setup: PhoneSetup) => Promise<PhoneSetup>;
   onDeletePhoneSetup?: (id: string) => Promise<void>;
-  onOpenWidget: (clientId: string, agentId?: string) => void;
-  onOpenCall: (clientId: string, agentId?: string) => void;
-  onOpenPortal: (clientId: string) => void;
-  onOpenLanding: () => void;
-  onLogout: () => void;
+  onOpenWidget: (clientId: string, agentId?: string) => Promise<boolean> | void;
+  // dialledNumber: the number entered in the Dialer (simulation only,
+  // shown on the test-call screen; absent for plain Test call buttons).
+  onOpenCall: (clientId: string, agentId?: string, dialledNumber?: string) => Promise<boolean> | void;
+  // Last number dialled per client this session (held by App, which
+  // stays mounted while the test call replaces the dashboard), so Back
+  // + reopening the Dialer keeps an edited number instead of silently
+  // reverting to the client's stored phone.
+  lastDialledByClient?: Record<string, string>;
+  onOpenPortal: (clientId: string) => Promise<boolean> | void;
+  onOpenLanding: () => Promise<boolean> | void;
+  onLogout: () => Promise<boolean> | void;
   // Real mode: report the Supabase workspace up to App so App-rendered
   // screens (test call, widget demo) resolve the same clients/agents.
-  onRealState?: (s: AppState) => void;
+  onRealState?: (s: AppState) => Promise<boolean> | void;
   // Seller community waitlist (Step 7): App records a platform lead with
   // interest 'Community waitlist'. The community itself opens in Phase 2.
-  onJoinCommunity?: () => void;
+  onJoinCommunity?: () => Promise<boolean> | void;
   // Last test-call database sync failure, if any (App sets this when the
   // call-count save fails) — shown under the KPI cards, never silent.
   callSyncError?: string;
@@ -145,6 +165,10 @@ interface Props {
   demoMode?: boolean;
   sellerName?: string;
   sellerEmail?: string;
+  /** Yearly plan end (real seller row). Shown as a renew banner inside
+   *  the last 30 days so expiry never arrives as a surprise block. */
+  sellerExpiresAt?: string | null;
+  onRenew?: () => void;
 }
 
 type Tab =
@@ -155,12 +179,13 @@ type Tab =
 // Grouped sidebar: Dashboard; BUILD / MANAGE / FINANCE / HELP.
 // Leads and Prospects are not left-nav items — they stay
 // reachable from the Advanced Dashboard overview cards and from Studio.
+// Reference sidebar: 12 items in 4 small groups. Referrals and Help
+// Videos live in the account menu at the rail bottom, not the main menu.
 const NAV_SECTIONS: { label: string | null; items: { tab: Tab; label: string }[] }[] = [
-  { label: null, items: [{ tab: 'home', label: 'Dashboard' }] },
-  { label: 'BUILD', items: [{ tab: 'agents', label: 'AI Agents' }, { tab: 'numbers', label: 'Phone Numbers' }] },
+  { label: null, items: [{ tab: 'home', label: 'Dashboard' }, { tab: 'agents', label: 'AI Agents' }, { tab: 'numbers', label: 'Phone Numbers' }] },
   { label: 'MANAGE', items: [{ tab: 'clients', label: 'Clients' }, { tab: 'landing', label: 'Landing Page' }, { tab: 'calendar', label: 'Calendar' }] },
-  { label: 'FINANCE', items: [{ tab: 'payments', label: 'Payments' }, { tab: 'billing', label: 'Client Billing' }, { tab: 'referrals', label: 'Referrals' }] },
-  { label: 'HELP', items: [{ tab: 'videos', label: 'Help Videos' }, { tab: 'support', label: 'Support' }] },
+  { label: 'FINANCE', items: [{ tab: 'payments', label: 'Payments' }, { tab: 'billing', label: 'Client Billing' }] },
+  { label: 'HELP', items: [{ tab: 'support', label: 'Support Inbox' }] },
 ];
 
 
@@ -255,24 +280,82 @@ export function findReusableClient(
 }
 
 export function formatAtDisplay(at: string): string {
+  // Date-only stamps carry no time: show the date alone instead of an
+  // invented local time (UTC midnight read as 05:00 in Karachi, or the
+  // previous evening in the Americas).
+  const dateOnly = at.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    const valid = d.getFullYear() === Number(dateOnly[1])
+      && d.getMonth() === Number(dateOnly[2]) - 1 && d.getDate() === Number(dateOnly[3]);
+    return valid ? d.toLocaleDateString('en-GB') : at;
+  }
   const t = parseNotificationAt(at);
   return Number.isNaN(t) ? at : new Date(t).toLocaleString('en-GB');
 }
 
 export function parseNotificationAt(at: string): number {
+  // Date-only: local midnight of that day (never UTC midnight, which
+  // is a different local day/time). Impossible dates are invalid,
+  // not rolled into the next month.
+  const dateOnly = at.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    const valid = d.getFullYear() === Number(dateOnly[1])
+      && d.getMonth() === Number(dateOnly[2]) - 1 && d.getDate() === Number(dateOnly[3]);
+    return valid ? d.getTime() : Number.NaN;
+  }
   const direct = Date.parse(at);
   if (!Number.isNaN(direct)) return direct;
   // Legacy en-GB display dates: 16/12/2026, 10:30:00
   const m = at.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
   if (m) {
-    return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]),
-      Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)).getTime();
+    const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]),
+      Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0));
+    const valid = d.getFullYear() === Number(m[3]) && d.getMonth() === Number(m[2]) - 1
+      && d.getDate() === Number(m[1]) && d.getHours() === Number(m[4] ?? 0)
+      && d.getMinutes() === Number(m[5] ?? 0);
+    return valid ? d.getTime() : Number.NaN;
   }
   return Number.NaN;
 }
 
 export function isActiveClient(c: Client): boolean {
   return c.status === undefined || c.status === 'active';
+}
+
+// List search shared by Clients / Prospects / Support (2026-12-23):
+// same accent/case-insensitive text match as the Agents search, plus
+// phone-digit matching so a partial number finds the row. Pure and
+// read-only — filtering never mutates the stored lists.
+export function listSearchMatches(
+  fields: (string | undefined)[],
+  phones: (string | undefined)[],
+  query: string,
+): boolean {
+  const q = normalizeSearchText(query);
+  if (!q) return true;
+  const haystack = fields.map((f) => normalizeSearchText(f ?? '')).join(' ');
+  if (haystack.includes(q)) return true;
+  const digits = q.replace(/\D/g, '');
+  return digits.length >= 3 && phones.some((ph) => Boolean(ph) && phoneSearchMatches(ph as string, digits));
+}
+
+// Sort copies only — the seller's stored order is never rewritten.
+export function sortClientsForList(clients: Client[], sort: string): Client[] {
+  const copy = [...clients];
+  if (sort === 'name') copy.sort((a, b) => a.businessName.localeCompare(b.businessName));
+  else if (sort === 'price-high') copy.sort((a, b) => b.monthlyPrice - a.monthlyPrice || a.businessName.localeCompare(b.businessName));
+  else if (sort === 'price-low') copy.sort((a, b) => a.monthlyPrice - b.monthlyPrice || a.businessName.localeCompare(b.businessName));
+  return copy;
+}
+
+export function sortAgentsForList(agents: Agent[], sort: string): Agent[] {
+  const copy = [...agents];
+  if (sort === 'name') copy.sort((a, b) => a.name.localeCompare(b.name));
+  else if (sort === 'newest') copy.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name));
+  else if (sort === 'calls') copy.sort((a, b) => b.callsCount - a.callsCount || a.name.localeCompare(b.name));
+  return copy;
 }
 
 export function newAgentFields(opts: {
@@ -338,12 +421,62 @@ export default function Dashboard(p: Props) {
   });
   const [tab, setTab] = useState<Tab>(initialNav.tab);
   const [studioId, setStudioId] = useState<string | null>(initialNav.studioId);
+  // Explicit studio entry intent (gap-hunt 2026-12-23h): set only by
+  // openStudio (e.g. "Edit Agent" -> 'agent'), never restored from
+  // nav state — a reload or nav-return starts null so the studio
+  // restores the seller's last sub-tab instead.
+  const [studioEntryTab, setStudioEntryTab] = useState<StudioTab | null>(null);
   useEffect(() => {
     saveDashboardNav(navOwnerKey, { tab, studioId });
     // Demo copy only in demo mode — in real mode it leaked the last
     // seller's tab/studio to the next account on this browser.
     if (!isRealMode) saveDashboardNav('demo', { tab, studioId });
   }, [navOwnerKey, tab, studioId]);
+  // Scroll place (2026-12-22): returning from widget demo / test call /
+  // portal preview or a reload used to land at the top of a long list.
+  // Save continuously per tab+studio; restore once on mount (content
+  // may still be loading in real mode, so retry briefly), unless the
+  // seller scrolls first or deliberately switches tab/studio.
+  const scrollPlaceRef = useRef({ owner: navOwnerKey, tab: initialNav.tab as Tab, studioId: initialNav.studioId });
+  const pendingScrollRef = useRef<number>(0);
+  if (pendingScrollRef.current === 0) {
+    const y = loadDashboardScroll(navOwnerKey, initialNav.tab, initialNav.studioId)
+      || (!isRealMode ? loadDashboardScroll('demo', initialNav.tab, initialNav.studioId) : 0);
+    pendingScrollRef.current = y > 40 ? y : -1;
+  }
+  useEffect(() => { scrollPlaceRef.current = { owner: navOwnerKey, tab, studioId }; }, [navOwnerKey, tab, studioId]);
+  useEffect(() => {
+    let raf = 0;
+    const save = () => {
+      // While a restore is still waiting for content to load, the
+      // clamped scroll position must not overwrite the saved place.
+      if (pendingScrollRef.current > 40 && window.scrollY < pendingScrollRef.current - 2) return;
+      const pl = scrollPlaceRef.current;
+      saveDashboardScroll(pl.owner, pl.tab, pl.studioId, window.scrollY);
+      if (!isRealMode) saveDashboardScroll('demo', pl.tab, pl.studioId, window.scrollY);
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; save(); }); };
+    const cancelRestore = () => { pendingScrollRef.current = -1; };
+    const tryRestore = () => {
+      const y = pendingScrollRef.current;
+      if (y <= 40) return;
+      window.scrollTo({ top: y, behavior: 'auto' });
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (window.scrollY >= y - 2 || maxY >= y - 2) pendingScrollRef.current = -1;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('wheel', cancelRestore, { passive: true });
+    window.addEventListener('touchmove', cancelRestore, { passive: true });
+    const timers = [0, 120, 400, 1000, 2000].map((ms) => window.setTimeout(tryRestore, ms));
+    return () => {
+      save();
+      if (raf) cancelAnimationFrame(raf);
+      timers.forEach((t) => window.clearTimeout(t));
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('wheel', cancelRestore);
+      window.removeEventListener('touchmove', cancelRestore);
+    };
+  }, []);
   const [dialerTarget, setDialerTarget] = useState<{ clientId: string; agentId?: string } | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -424,24 +557,24 @@ export default function Dashboard(p: Props) {
   }
 
   // --- Real-mode mutation wrappers: optimistic UI, serialized Supabase writes ---
-  function realAddClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>): string {
+  function realAddClient(c: Omit<Client, 'id' | 'createdAt' | 'demo'>): CreatedRecord {
     const client: Client = { ...c, id: newUuid(), demo: false, createdAt: todayStr() };
     setRealState((s) => ({ ...s, clients: [...s.clients, client] }));
-    enqueue('Client', async () => { await createClientRow(client); });
-    return client.id;
+    const saveDone = enqueue('Client', async () => { await createClientRow(client); });
+    return { id: client.id, saveDone };
   }
 
-  function realSaveAgent(a: Omit<Agent, 'id' | 'demo'>, existingId?: string): string {
+  function realSaveAgent(a: Omit<Agent, 'id' | 'demo'>, existingId?: string): CreatedRecord {
     const agent: Agent = { ...a, id: existingId ?? newUuid(), demo: false };
     setRealState((s) => ({
       ...s,
       agents: s.agents.some((x) => x.id === agent.id) ? s.agents.map((x) => (x.id === agent.id ? agent : x)) : [...s.agents, agent],
     }));
-    enqueue('Agent', async () => {
+    const saveDone = enqueue('Agent', async () => {
       if (existingId) await updateAgentRow(agent);
       else await createAgentRow(agent);
     });
-    return agent.id;
+    return { id: agent.id, saveDone };
   }
 
   function realSaveAgentFull(a: Agent): Promise<boolean> {
@@ -456,22 +589,22 @@ export default function Dashboard(p: Props) {
 
   function realDeleteAgent(agentId: string) {
     setRealState((s) => ({ ...s, agents: s.agents.filter((a) => a.id !== agentId) }));
-    enqueue('Agent delete', async () => { await deleteAgentRow(agentId); });
+    return enqueue('Agent delete', async () => { await deleteAgentRow(agentId); });
   }
 
   function realSetPrice(clientId: string, price: number) {
     setRealState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, monthlyPrice: price } : c)) }));
-    enqueue('Price', async () => { await updateClientPrice(clientId, price); });
+    return enqueue('Price', async () => { await updateClientPrice(clientId, price); });
   }
 
   function realUpdateClient(clientId: string, patch: Partial<Omit<Client, 'id' | 'createdAt' | 'demo'>>) {
     setRealState((s) => ({ ...s, clients: s.clients.map((c) => (c.id === clientId ? { ...c, ...patch } : c)) }));
-    enqueue('Client update', async () => { await updateClientRow(clientId, patch); });
+    return enqueue('Client update', async () => { await updateClientRow(clientId, patch); });
   }
 
   function realDeleteClient(clientId: string) {
     setRealState((s) => ({ ...s, clients: s.clients.filter((c) => c.id !== clientId) }));
-    enqueue('Client delete', async () => { await deleteClientRow(clientId); });
+    return enqueue('Client delete', async () => { await deleteClientRow(clientId); });
   }
 
   function realAddBooking(b: Omit<Booking, 'id' | 'demo' | 'at'>) {
@@ -491,30 +624,30 @@ export default function Dashboard(p: Props) {
       : b;
     const booking: Booking = { ...enriched, id: newUuid(), at: nowStr(), demo: false };
     setRealState((s) => ({ ...s, bookings: [...s.bookings, booking] }));
-    enqueue('Booking', async () => { await createBookingRow(booking); void fireWebhookEvent('booking_created', { bookingId: booking.id, clientId: booking.clientId, agentId: booking.agentId, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status }); });
+    return enqueue('Booking', async () => { await createBookingRow(booking); void fireWebhookEvent('booking_created', { bookingId: booking.id, clientId: booking.clientId, agentId: booking.agentId, name: booking.name, phone: booking.phone, service: booking.service, appointment: booking.appointment, appointmentAt: booking.appointmentAt ?? null, appointmentTimezone: booking.appointmentTimezone ?? null, status: booking.status }); });
     return booking.id;
   }
 
   function realUpdateBookingStatus(id: string, status: Booking['status']) {
     setRealState((s) => ({ ...s, bookings: s.bookings.map((x) => (x.id === id ? { ...x, status } : x)) }));
-    enqueue('Booking update', async () => { await updateBookingStatusRow(id, status); });
+    return enqueue('Booking update', async () => { await updateBookingStatusRow(id, status); });
   }
 
   function realAddWebhook(w: Omit<Webhook, 'id' | 'demo' | 'createdAt'>) {
     const webhook: Webhook = { ...w, id: newUuid(), createdAt: todayStr(), demo: false };
     setRealState((s) => ({ ...s, webhooks: [...s.webhooks, webhook] }));
-    enqueue('Webhook', async () => { await createWebhookRow(webhook); });
+    return enqueue('Webhook', async () => { await createWebhookRow(webhook); });
     return webhook.id;
   }
 
   function realUpdateWebhook(id: string, patch: Partial<Webhook>) {
     setRealState((s) => ({ ...s, webhooks: s.webhooks.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
-    enqueue('Webhook update', async () => { await updateWebhookRow(id, patch); });
+    return enqueue('Webhook update', async () => { await updateWebhookRow(id, patch); });
   }
 
   function realDeleteWebhook(id: string) {
     setRealState((s) => ({ ...s, webhooks: s.webhooks.filter((x) => x.id !== id) }));
-    enqueue('Webhook delete', async () => { await deleteWebhookRow(id); });
+    return enqueue('Webhook delete', async () => { await deleteWebhookRow(id); });
   }
 
   function realSetBrand(name: string, accent: string, logoUrl: string, pay?: Partial<Pick<Brand, 'payJazzcash' | 'payEasypaisa' | 'payBankName' | 'payAccountTitle' | 'payAccountNumber'>>, extra?: Partial<Pick<Brand, 'customDomain' | 'domainStatus' | 'whatsappNumber' | 'whatsappStatus' | 'googleCalendarEmail'>>) {
@@ -523,28 +656,33 @@ export default function Dashboard(p: Props) {
     // domain/WhatsApp/calendar fields that were not in this edit.
     const merged: Brand = { ...realState.brand, name, accent, logoUrl, ...pay, ...extra };
     setRealState((s) => ({ ...s, brand: merged }));
-    enqueue('Branding', async () => { await saveBranding(merged); });
+    return enqueue('Branding', async () => { await saveBranding(merged); });
   }
 
   function realSupportReply(clientId: string, text: string) {
     setRealState((s) => ({ ...s, support: [...s.support, { id: newUuid(), clientId, from: 'seller' as const, text, at: nowStr() }] }));
-    enqueue('Support reply', async () => { await replySupportRow(clientId, text); });
+    return enqueue('Support reply', async () => { await replySupportRow(clientId, text); });
   }
 
   function realAddProspect(pr: Omit<Prospect, 'id' | 'demo' | 'createdAt' | 'testAgentId'>) {
     const prospect: Prospect = { ...pr, id: newUuid(), testAgentId: '', demo: false, createdAt: todayStr() };
     setRealState((s) => ({ ...s, prospects: [...s.prospects, prospect] }));
-    enqueue('Prospect', async () => { await createProspectRow(prospect); });
+    return enqueue('Prospect', async () => { await createProspectRow(prospect); });
   }
 
   function realUpdateProspect(id: string, patch: Partial<Prospect>) {
     setRealState((s) => ({ ...s, prospects: s.prospects.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
-    enqueue('Prospect update', async () => { await updateProspectRow(id, patch); });
+    return enqueue('Prospect update', async () => { await updateProspectRow(id, patch); });
   }
 
   function realCreateProspectDemo(prospectId: string) {
     const prospect = realState.prospects.find((x) => x.id === prospectId);
-    if (!prospect || prospect.testAgentId) return;
+    if (!prospect) return Promise.resolve(false);
+    // A testAgentId whose agent was deleted is a dead link, not a demo:
+    // allow recreating instead of silently claiming success.
+    if (prospect.testAgentId && realState.agents.some((a) => a.id === prospect.testAgentId)) {
+      return Promise.resolve(false);
+    }
     const typeMap: Record<string, BusinessType> = {
       'Healthcare & Medical': 'clinic',
       'Food & Beverage': 'restaurant',
@@ -566,7 +704,9 @@ export default function Dashboard(p: Props) {
       demo: false,
       createdAt: todayStr(),
     };
-    const t = industryTemplate(prospect.industry);
+    // Prospect demo knowledge is sample-labelled: we know nothing
+    // about this business yet, so template timings/prices/policies
+    // must never be presented as theirs (prospectDemoKnowledge).
     // Prospect demo agents are created active so the public test link works
     // under row-level security (only active agents are publicly readable).
     const agent: Agent = {
@@ -579,7 +719,7 @@ export default function Dashboard(p: Props) {
         voiceGoal: suggestGoal(prospect.industry, prospect.businessName, 'voice'),
         chatbotGoal: suggestGoal(prospect.industry, prospect.businessName, 'chat'),
         firstMessage: `Hello! Welcome to ${prospect.businessName}. I can help you with bookings and answer your questions.`,
-        knowledge: t.knowledge.join('\n'),
+        knowledge: prospectDemoKnowledge(prospect.industry, prospect.businessName),
       }),
       id: newUuid(),
       demo: false,
@@ -592,7 +732,7 @@ export default function Dashboard(p: Props) {
       agents: [...s.agents, agent],
       prospects: s.prospects.map((x) => (x.id === prospectId ? { ...x, testAgentId: agent.id } : x)),
     }));
-    enqueue('Prospect demo', async () => {
+    return enqueue('Prospect demo', async () => {
       if (!existing) await createClientRow(client);
       await createAgentRow(agent);
       await updateProspectRow(prospectId, { testAgentId: agent.id });
@@ -602,18 +742,19 @@ export default function Dashboard(p: Props) {
   function realAddSource(src: Omit<KnowledgeSource, 'id' | 'demo'>) {
     const source: KnowledgeSource = { ...src, id: newUuid(), demo: false };
     setRealState((s) => ({ ...s, knowledgeSources: [...s.knowledgeSources, source] }));
-    enqueue('Knowledge source', async () => { await upsertSource(source); });
+    return enqueue('Knowledge source', async () => { await upsertSource(source); });
   }
 
   function realToggleSource(id: string) {
     const current = realState.knowledgeSources.find((s) => s.id === id);
     setRealState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === id ? { ...x, enabled: !x.enabled } : x)) }));
-    if (current) enqueue('Knowledge source', async () => { await upsertSource({ ...current, enabled: !current.enabled }); });
+    if (current) return enqueue('Knowledge source', async () => { await upsertSource({ ...current, enabled: !current.enabled }); });
+    return Promise.resolve(false);
   }
 
   function realUpdateSource(source: KnowledgeSource) {
     setRealState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.map((x) => (x.id === source.id ? source : x)) }));
-    enqueue('Knowledge source', async () => { await upsertSource(source); });
+    return enqueue('Knowledge source', async () => { await upsertSource(source); });
   }
 
   function realAddAgentLead(agentId: string, clientId: string, name: string, phone: string, note: string) {
@@ -622,7 +763,7 @@ export default function Dashboard(p: Props) {
       status: 'new' as const, at: nowStr(), demo: false,
     };
     setRealState((s) => ({ ...s, leads: [...s.leads, lead] }));
-    enqueue('Contact', async () => {
+    return enqueue('Contact', async () => {
       await createLeadRow(lead);
       void fireWebhookEvent('lead_captured', { leadId: lead.id, clientId, agentId, name, phone, note });
     });
@@ -630,7 +771,7 @@ export default function Dashboard(p: Props) {
 
   function realUpdateLeadStatus(leadId: string, status: NonNullable<import('../lib/types').Lead['status']>) {
     setRealState((s) => ({ ...s, leads: s.leads.map((l) => (l.id === leadId ? { ...l, status } : l)) }));
-    enqueue('Lead status', async () => {
+    return enqueue('Lead status', async () => {
       const { updateLeadStatus } = await import('../lib/data');
       await updateLeadStatus(leadId, status);
     });
@@ -638,13 +779,13 @@ export default function Dashboard(p: Props) {
 
   function realDeleteSource(id: string) {
     setRealState((s) => ({ ...s, knowledgeSources: s.knowledgeSources.filter((x) => x.id !== id) }));
-    enqueue('Knowledge source', async () => { await deleteSourceRow(id); });
+    return enqueue('Knowledge source', async () => { await deleteSourceRow(id); });
   }
 
   function realAddPayment(pay: Omit<PaymentRecord, 'id' | 'demo' | 'at'>) {
     const record: PaymentRecord = { ...pay, id: newUuid(), demo: false, at: todayStr() };
     setRealState((s) => ({ ...s, payments: [...s.payments, record] }));
-    enqueue('Payment record', async () => {
+    return enqueue('Payment record', async () => {
       await createInvoice(record);
       if (record.status === 'Paid') {
         void fireWebhookEvent('payment_paid', { paymentId: record.id, clientId: record.clientId, label: record.label, amountUsd: record.amount, method: record.method });
@@ -653,11 +794,11 @@ export default function Dashboard(p: Props) {
   }
 
   // ---- Real-mode payment links (Batch 5) ----
-  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }): PaymentLink {
+  function realCreatePaymentLink(input: { clientId: string; label: string; amountPkr: number; currency: string; method: PaymentLink['method']; amountUsdMinor?: number | null; fxRatePkrPerUsd?: number | null; amountPkrMinor?: number | null }): PaymentLink & { saveDone: Promise<boolean> } {
     const link: PaymentLink = { ...input, currency: 'USD', provider: input.method === 'Safepay' ? 'safepay' : null, id: newUuid(), token: `${newUuid()}-${newUuid()}`, sellerId: '', status: 'active', createdAt: todayStr(), demo: false };
     setRealState((s) => ({ ...s, paymentLinks: [link, ...s.paymentLinks] }));
-    enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
-    return link;
+    const saveDone = enqueue('Payment link', async () => { await createPaymentLinkRow(link); });
+    return { ...link, saveDone };
   }
 
   function realCancelPaymentLink(id: string) {
@@ -665,13 +806,13 @@ export default function Dashboard(p: Props) {
     if (!link) return;
     const updated: PaymentLink = { ...link, status: 'cancelled' };
     setRealState((s) => ({ ...s, paymentLinks: s.paymentLinks.map((l) => (l.id === id ? updated : l)) }));
-    enqueue('Payment link', async () => { await updatePaymentLinkRow(updated); });
+    return enqueue('Payment link', async () => { await updatePaymentLinkRow(updated); });
   }
 
   function realVerifyPayment(id: string) {
     const record = realState.payments.find((x) => x.id === id);
     setRealState((s) => ({ ...s, payments: s.payments.map((x) => (x.id === id ? { ...x, status: 'Paid' } : x)) }));
-    if (record && record.status !== 'Paid') enqueue('Payment record', async () => {
+    if (record && record.status !== 'Paid') return enqueue('Payment record', async () => {
       await createInvoice({ ...record, status: 'Paid' });
       void fireWebhookEvent('payment_paid', { paymentId: record.id, clientId: record.clientId, label: record.label, amountUsd: record.amount, method: record.method });
     });
@@ -682,17 +823,26 @@ export default function Dashboard(p: Props) {
     // the Payments tab hides Verify once a record with this linkId exists).
     // createInvoice upserts by record id, so even a retried write cannot
     // duplicate the invoice.
-    const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: link.amountPkr, method: link.method, status: 'Paid', at: todayStr(), linkId: link.id, demo: false };
+    // Safepay links store the PKR charge in amountPkr; the USD record
+    // amount must come from the link's USD snapshot (linkUsdAmount).
+    // Without that snapshot there is no honest USD amount — refuse to
+    // verify rather than record the PKR charge as dollars.
+    const usdAmount = linkUsdAmount(link);
+    if (usdAmount === null) {
+      setRealError('This Safepay link has no USD price snapshot, so its USD amount cannot be recorded honestly — it was NOT verified or recorded as Paid. Create a new Safepay link, or record the USD payment manually in Payments.');
+      return Promise.resolve(false);
+    }
+    const record: PaymentRecord = { id: newUuid(), clientId: link.clientId, label: `${link.label} (payment link)`, amount: usdAmount, method: link.method, status: 'Paid', at: todayStr(), linkId: link.id, demo: false };
     const paidLink: PaymentLink = { ...link, status: 'paid', paidAt: todayStr() };
     setRealState((s) => ({
       ...s,
       payments: [...s.payments, record],
       paymentLinks: s.paymentLinks.map((l) => (l.id === link.id ? paidLink : l)),
     }));
-    enqueue('Payment record', async () => {
+    return enqueue('Payment record', async () => {
       await updatePaymentLinkRow(paidLink);
       await createInvoice(record);
-      void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: link.amountPkr, currency: link.currency ?? 'USD', method: link.method });
+      void fireWebhookEvent('payment_paid', { paymentId: record.id, paymentLinkId: link.id, clientId: link.clientId, label: link.label, amount: usdAmount, currency: link.currency ?? 'USD', method: link.method });
       // Subscription record: only when this link is clearly the client's
       // monthly agent fee (label says monthly, or amount equals the
       // client's monthly price). Generic one-off links stay payment
@@ -700,14 +850,14 @@ export default function Dashboard(p: Props) {
       // never undoes the verified payment; it is shown honestly and the
       // workspace reloads so Billing/portal reflect what actually saved.
       const client = realState.clients.find((c) => c.id === link.clientId);
-      if (client && clientLinkIsMonthlyFee(link.label, link.amountPkr, client.monthlyPrice)) {
+      if (client && clientLinkIsMonthlyFee(link.label, usdAmount, client.monthlyPrice)) {
         const paidAt = link.paidAt ? new Date(link.paidAt) : new Date();
         let subError: string | null = null;
         try {
           const sub = await recordClientAgentSubscription({
             sellerId: await getSellerId(),
             clientId: link.clientId,
-            amount: link.amountPkr,
+            amount: usdAmount,
             paymentDate: Number.isNaN(paidAt.getTime()) ? new Date() : paidAt,
           });
           if (!sub.recorded) subError = sub.error ?? 'unknown error';
@@ -786,12 +936,13 @@ export default function Dashboard(p: Props) {
   // Shared guided-builder creation: finds or creates the client, builds the
   // knowledge lines, and saves a draft agent. Works in demo and real mode
   // because it goes through the effective callbacks above.
-  function createGuidedAgent(input: GuidedAgentInput): string {
+  function createGuidedAgent(input: GuidedAgentInput): CreatedRecord {
     const existing = findReusableClient(eff.state.clients, {
       businessName: input.businessName, website: input.website,
     });
+    const saves: Promise<boolean | void>[] = [];
     if (existing && input.website && !existing.website) {
-      eff.onUpdateClient?.(existing.id, { website: input.website });
+      saves.push(Promise.resolve(eff.onUpdateClient?.(existing.id, { website: input.website })));
     }
     const typeMap: Record<string, BusinessType> = {
       'Healthcare & Medical': 'clinic',
@@ -799,16 +950,21 @@ export default function Dashboard(p: Props) {
       'Fitness & Wellness': 'gym',
       'Salon & Beauty': 'salon',
     };
-    const clientId = existing
-      ? existing.id
-      : eff.onAddClient({
-          businessName: input.businessName,
-          type: typeMap[input.industry] ?? 'other',
-          phone: '—',
-          city: '—',
-          monthlyPrice: GUIDED_CLIENT_MONTHLY_PRICE_USD,
-          website: input.website || undefined,
-        });
+    let clientId: string;
+    if (existing) {
+      clientId = existing.id;
+    } else {
+      const createdClient = eff.onAddClient({
+        businessName: input.businessName,
+        type: typeMap[input.industry] ?? 'other',
+        phone: '—',
+        city: '—',
+        monthlyPrice: GUIDED_CLIENT_MONTHLY_PRICE_USD,
+        website: input.website || undefined,
+      });
+      clientId = createdClient.id;
+      if (createdClient.saveDone) saves.push(createdClient.saveDone);
+    }
     const t = industryTemplate(input.industry);
     const knowledge = [
       // Website facts first — the business's own words, read from its site.
@@ -818,7 +974,7 @@ export default function Dashboard(p: Props) {
       ...(input.knowledge ?? []),
       ...t.knowledge,
     ].join('\n');
-    const agentId = eff.onSaveAgent(newAgentFields({
+    const createdAgent = eff.onSaveAgent(newAgentFields({
       clientId,
       name: input.agentName,
       businessName: input.businessName,
@@ -830,36 +986,63 @@ export default function Dashboard(p: Props) {
       knowledge,
       website: input.website || undefined,
     }));
+    const agentId = createdAgent.id;
+    if (createdAgent.saveDone) saves.push(createdAgent.saveDone);
     // Keep the website as a visible knowledge source in Studio, so the
     // seller can see (and remove) where the facts came from.
     if (input.knowledge && input.knowledge.length > 0 && input.website) {
-      eff.onAddSource({
+      saves.push(Promise.resolve(eff.onAddSource({
         agentId,
         kind: input.knowledgeSource === 'pasted' ? 'text' : 'url',
         title: `Website — ${input.businessName}`,
         content: input.knowledge.join('\n'),
         url: input.website,
         enabled: true,
-      });
+      })));
     }
-    return agentId;
+    // One saveDone for the whole build: the guided form clears its
+    // draft and claims success only when every write confirmed.
+    return {
+      id: agentId,
+      saveDone: saves.length ? Promise.all(saves).then((rs) => rs.every((r) => r !== false)) : undefined,
+    };
   }
 
   function selectTab(t: Tab) {
+    pendingScrollRef.current = -1;
+    scrollPlaceRef.current = { owner: navOwnerKey, tab: t, studioId: null };
+    setShowNotifications(false);
     setStudioId(null);
+    setStudioEntryTab(null);
     setTab(t);
     setNavOpen(false);
     // New section starts at its heading, never mid-scroll.
     requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
   }
 
-  function openStudio(agentId: string) {
+  // entryTab is the caller's intent: "Edit Agent" (and a just-created
+  // agent) land on the Agent tab even if the seller last left this
+  // studio on Chatbot Builder / Connect. A chatbot-specific entry
+  // would pass 'chatbot' here. Reload / nav-return never call this,
+  // so they keep restoring the persisted sub-tab.
+  function openStudio(agentId: string, entryTab: StudioTab = 'agent') {
+    pendingScrollRef.current = -1;
+    scrollPlaceRef.current = { owner: navOwnerKey, tab, studioId: agentId };
+    setStudioEntryTab(entryTab);
     setStudioId(agentId);
     setNavOpen(false);
     requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
   }
 
   const studioAgent = studioId ? eff.state.agents.find((a) => a.id === studioId) : undefined;
+  // Consume the entry intent once the studio has actually mounted
+  // with it (agent found): a later remount in this same Dashboard
+  // session (e.g. workspace reload flicker) is a nav-return and must
+  // restore the seller's current sub-tab, not re-apply the entry tab.
+  const studioAgentId = studioAgent?.id;
+  useEffect(() => {
+    if (studioEntryTab && studioAgentId) setStudioEntryTab(null);
+  }, [studioEntryTab, studioAgentId]);
   const activeAgents = eff.state.agents.filter((a) => a.status === 'active').length;
   const chatTotal = eff.state.agents.reduce((n, a) => n + a.chatsCount, 0);
   const callTotal = eff.state.agents.reduce((n, a) => n + a.callsCount, 0);
@@ -895,13 +1078,9 @@ export default function Dashboard(p: Props) {
   }, [notifSeenKey]);
   const isNewerThanSeen = (at: string) => {
     if (!notifSeenAt) return true;
-    const t = parseNotificationAt(at);
-    const seen = Date.parse(notifSeenAt);
-    if (Number.isNaN(t) || Number.isNaN(seen)) return false;
-    // Date-only legacy stamps: count the whole day as new until the
-    // next day starts (the exact time was never stored).
-    const effective = /^\d{4}-\d{2}-\d{2}$/.test(at.trim()) ? t + 24 * 60 * 60 * 1000 - 1 : t;
-    return effective > seen;
+    // Date-only legacy stamps count their whole local day; future
+    // stamps are capped at now so the badge can always clear.
+    return isNotificationNewer(parseNotificationAt(at), Date.parse(notifSeenAt), /^\d{4}-\d{2}-\d{2}$/.test(at.trim()), Date.now());
   };
   const newLeads = eff.state.leads.filter((l) => isNewerThanSeen(l.at)).length;
   const newSupport = eff.state.support.filter((s) => s.from === 'client' && isNewerThanSeen(s.at)).length;
@@ -911,12 +1090,50 @@ export default function Dashboard(p: Props) {
     try { window.localStorage.setItem(notifSeenKey, now); } catch { /* private mode */ }
     setNotifSeenAt(now);
   }
+  // Snapshot the counts the badge showed: marking seen on open used to
+  // recompute them to 0, so the panel always said "0 new" on open.
+  const [notifSnapshot, setNotifSnapshot] = useState<{ leads: number; support: number } | null>(null);
   function toggleNotifications() {
     setShowNotifications((v) => {
-      if (!v) markNotificationsSeen();
+      if (!v) {
+        setNotifSnapshot({ leads: newLeads, support: newSupport });
+        markNotificationsSeen();
+      }
       return !v;
     });
   }
+  // Notifications panel + mobile nav: Escape and outside click close
+  // them (they previously only closed via their own toggle/tab change,
+  // trapping keyboard and touch users). Escape returns focus to the
+  // toggle that opened the panel/menu.
+  const notifWrapRef = useRef<HTMLDivElement | null>(null);
+  const notifButtonRef = useRef<HTMLButtonElement | null>(null);
+  const navButtonRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!showNotifications && !navOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      if (showNotifications) {
+        setShowNotifications(false);
+        notifButtonRef.current?.focus();
+      } else if (navOpen) {
+        setNavOpen(false);
+        navButtonRef.current?.focus();
+      }
+    }
+    function onPointerDown(e: PointerEvent) {
+      if (showNotifications && notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
+        setShowNotifications(false);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [showNotifications, navOpen]);
+
   // AI Home has its own history sidebar — the global sidebar stays hidden
   // there so the chat-first layout has the full width.
   const showGlobalNav = !(tab === 'home' && !studioAgent);
@@ -945,6 +1162,20 @@ export default function Dashboard(p: Props) {
   return (
     <div className="dash">
 
+      {!p.demoMode && expiryStatus(p.sellerExpiresAt) === 'expiring-soon' && (
+        <div className="announcement-banner" role="status">
+          <div className="announcement-banner-main">
+            <strong>Your yearly plan is ending soon</strong>
+            <div className="announcement-text">{expiryLabel(p.sellerExpiresAt)}. Renew with the same email before it ends so your dashboard, test links and client portals stay live.</div>
+          </div>
+          {p.onRenew && (
+            <button type="button" className="btn small announcement-dismiss" onClick={p.onRenew}>
+              Renew now
+            </button>
+          )}
+        </div>
+      )}
+
       {bannerAnnouncements.map((a) => (
         <div key={a.id} className="announcement-banner" role="status">
           <div className="announcement-banner-main">
@@ -954,8 +1185,19 @@ export default function Dashboard(p: Props) {
           <button
             type="button"
             className="btn small announcement-dismiss"
+            data-announcement-dismiss="true"
             aria-label={`Dismiss announcement: ${a.title}`}
-            onClick={() => setDismissedAnnouncements(dismissAnnouncement(announcementSellerKey, a.id))}
+            onClick={() => {
+              setDismissedAnnouncements(dismissAnnouncement(announcementSellerKey, a.id));
+              // The clicked button unmounts; keep keyboard focus in
+              // place (next announcement, else the main region)
+              // instead of dropping it to the top of the page.
+              requestAnimationFrame(() => {
+                const next = document.querySelector<HTMLButtonElement>('[data-announcement-dismiss="true"]');
+                if (next) next.focus();
+                else document.querySelector<HTMLElement>('.dash-main')?.focus();
+              });
+            }}
           >
             Dismiss
           </button>
@@ -965,8 +1207,8 @@ export default function Dashboard(p: Props) {
       {dialerClient && (
         <Dialer
           businessName={dialerClient.businessName}
-          defaultNumber={dialerClient.phone}
-          onStartCall={() => { const t = dialerTarget; setDialerTarget(null); eff.onOpenCall(dialerClient.id, t?.agentId); }}
+          defaultNumber={p.lastDialledByClient?.[dialerClient.id] || dialerClient.phone}
+          onStartCall={(number) => { const t = dialerTarget; setDialerTarget(null); eff.onOpenCall(dialerClient.id, t?.agentId, number); }}
           onClose={() => setDialerTarget(null)}
         />
       )}
@@ -989,15 +1231,17 @@ export default function Dashboard(p: Props) {
               </div>
               <button
                 type="button"
+                ref={navButtonRef}
                 className="side-hamburger"
                 aria-label={navOpen ? 'Close menu' : 'Open menu'}
                 aria-expanded={navOpen}
+                aria-controls="seller-nav-scroll seller-nav-bottom"
                 onClick={() => setNavOpen((v) => !v)}
               >
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
               </button>
             </div>
-            <div className="side-scroll">
+            <div className="side-scroll" id="seller-nav-scroll">
             {NAV_SECTIONS.map((section) => (
               <div key={section.label ?? 'top'} className="side-group">
                 {section.label && <div className="side-section">{section.label}</div>}
@@ -1005,40 +1249,37 @@ export default function Dashboard(p: Props) {
               </div>
             ))}
             </div>
-            <div className="side-bottom">
-            <button
-              className={`side-item side-advanced${tab === 'overview' && !studioAgent ? ' active' : ''}`}
-              aria-current={tab === 'overview' && !studioAgent ? 'page' : undefined}
-              onClick={() => selectTab('overview')}
-            >
-              <NavIcon name="overview" /><span>Advanced Dashboard</span>
-            </button>
+            <div className="side-bottom" id="seller-nav-bottom">
               <button
                 className={`side-item${tab === 'settings' && !studioAgent ? ' active' : ''}`}
                 aria-current={tab === 'settings' && !studioAgent ? 'page' : undefined}
                 onClick={() => selectTab('settings')}
               ><NavIcon name="settings" /><span>Settings</span></button>
-              <div className="side-bell-wrap">
+              <div className="side-bell-wrap" ref={notifWrapRef}>
                 <button
+                  type="button"
+                  ref={notifButtonRef}
                   className="side-item side-bell"
                   onClick={toggleNotifications}
                   aria-label={`Notifications (${notificationCount})`}
                   aria-expanded={showNotifications}
+                  aria-haspopup="true"
+                  aria-controls="seller-notifications-panel"
                 >
                   <NavIcon name="notifications" /><span>Notifications</span> {notificationCount > 0 && <span className="tag side-count">{notificationCount}</span>}
                 </button>
                 {showNotifications && (
-                  <div className="notifications-panel">
+                  <div className="notifications-panel" id="seller-notifications-panel" role="group" aria-label="Notifications">
                     <h3>Notifications</h3>
                     <ul className="list">
                       <li>
                         <button className="side-item" onClick={() => { markNotificationsSeen(); setShowNotifications(false); selectTab('leads'); }}>
-                          {newLeads} new lead{newLeads === 1 ? '' : 's'} ({eff.state.leads.length} total)
+                          {notifSnapshot?.leads ?? newLeads} new lead{(notifSnapshot?.leads ?? newLeads) === 1 ? '' : 's'} ({eff.state.leads.length} total)
                         </button>
                       </li>
                       <li>
                         <button className="side-item" onClick={() => { markNotificationsSeen(); setShowNotifications(false); selectTab('support'); }}>
-                          {newSupport} new client message{newSupport === 1 ? '' : 's'} ({unreadSupport} total)
+                          {notifSnapshot?.support ?? newSupport} new client message{(notifSnapshot?.support ?? newSupport) === 1 ? '' : 's'} ({unreadSupport} total)
                         </button>
                       </li>
                       <li>
@@ -1050,14 +1291,19 @@ export default function Dashboard(p: Props) {
                   </div>
                 )}
               </div>
-              <button className="side-item side-logout" onClick={p.onLogout}>
-                <NavIcon name="logout" /><span>Logout</span>
-              </button>
+              <details className="side-account-menu">
+                <summary className="side-item" aria-label="Account menu"><NavIcon name="settings" /><span>Account</span></summary>
+                <div className="side-account-pop">
+                  <button className={`side-item${tab === 'referrals' && !studioAgent ? ' active' : ''}`} onClick={() => selectTab('referrals')}><NavIcon name="referrals" /><span>Referrals</span></button>
+                  <button className={`side-item${tab === 'videos' && !studioAgent ? ' active' : ''}`} onClick={() => selectTab('videos')}><NavIcon name="videos" /><span>Client Tutorials</span></button>
+                  <button className="side-item side-logout" onClick={p.onLogout}><NavIcon name="logout" /><span>Logout</span></button>
+                </div>
+              </details>
             </div>
           </aside>
         )}
 
-        <main className="dash-main">
+        <main className="dash-main" tabIndex={-1}>
           {realMode && realStatus === 'loading' && (
             <div className="card wide">
               <h2>Loading your workspace…</h2>
@@ -1074,13 +1320,15 @@ export default function Dashboard(p: Props) {
           {(!realMode || realStatus === 'ready') && (
             <>
               {realMode && realError && (
-                <div className="card wide">
+                <div className="card wide save-error-banner" role="alert">
                   <p className="err">{realError}</p>
                   <button className="btn small" onClick={() => void loadReal(true)}>Reload workspace</button>
                 </div>
               )}
               {studioAgent ? (
                 <AgentStudio
+                  key={studioAgent.id}
+                  entryTab={studioEntryTab}
                   agent={studioAgent}
                   client={eff.state.clients.find((c) => c.id === studioAgent.clientId)}
                   sources={eff.state.knowledgeSources}
@@ -1101,7 +1349,14 @@ export default function Dashboard(p: Props) {
                   onOpenAdvanced={() => selectTab('overview')}
                   onOpenVideos={() => selectTab('videos')}
                   onUpdateClient={eff.onUpdateClient}
-                  onBack={() => setStudioId(null)}
+                  onConnectExistingNumber={async (agentId, number) => {
+                    const agent = eff.state.agents.find((x) => x.id === agentId);
+                    if (!agent) return false;
+                    const setup: PhoneSetup = { id: newUuid(), clientId: agent.clientId, agentId, kind: 'forwarding', country: 'United States', existingNumber: number, status: 'setup_pending', createdAt: todayStr(), demo: !realMode };
+                    if (eff.onAddPhoneSetup) { await eff.onAddPhoneSetup(setup); }
+                    return true;
+                  }}
+                  onBack={() => { setStudioId(null); setStudioEntryTab(null); }}
                   realMode={realMode}
                   sellerName={sellerName}
                 />
@@ -1143,7 +1398,7 @@ export default function Dashboard(p: Props) {
                       <div className="card wide">
                         <h2>Your Platform Plan</h2>
                         <p className="big-num">
-                          {formatPkr(effectiveYearlyFee(eff.state.settings))}/year
+                          {formatPkr(effectiveYearlyFee(eff.state.settings))}/year{(p.demoMode || yearlyFeeIsFallback(eff.state.settings)) ? ' (indicative)' : ''}
                         </p>
                         <p className="muted">
                           {sanePkrFee(eff.state.settings.foundingFeePkr) !== null && <>{eff.state.settings.foundingLabel} is active (standard fee {formatPkr(sanePkrFee(eff.state.settings.yearlyFeePkr) ?? effectiveYearlyFee(eff.state.settings))}). </>}
@@ -1200,16 +1455,16 @@ export default function Dashboard(p: Props) {
 
                   {tab === 'agents' && <AgentsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} onOpenStudio={openStudio} onCreateGuided={createGuidedAgent} onOpenDialer={(clientId, agentId) => setDialerTarget({ clientId, agentId })} onOpenVideos={() => selectTab('videos')} />}
                   {tab === 'numbers' && <NumbersTab {...eff} realMode={realMode} />}
-                  {tab === 'prospects' && <ProspectsTab {...eff} />}
-                  {tab === 'clients' && <ClientsTab {...eff} signupLink={signupLink} landingLink={landingLink} onDeleteClient={eff.onDeleteClient} />}
+                  {tab === 'prospects' && <ProspectsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} />}
+                  {tab === 'clients' && <ClientsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} signupLink={signupLink} landingLink={landingLink} onDeleteClient={eff.onDeleteClient} />}
                   {tab === 'landing' && <LandingTab {...eff} />}
                   {tab === 'calendar' && <CalendarTab {...eff} />}
-                  {tab === 'leads' && <LeadsTab {...eff} />}
-                  {tab === 'payments' && <PaymentsTab {...eff} />}
-                  {tab === 'billing' && <BillingTab {...eff} subscriptions={realMode ? subscriptions : []} />}
+                  {tab === 'leads' && <LeadsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} />}
+                  {tab === 'payments' && <PaymentsTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} />}
+                  {tab === 'billing' && <BillingTab {...eff} subscriptions={realMode ? subscriptions : []} onOpenClients={() => selectTab('clients')} />}
                   {tab === 'referrals' && <ReferralsTab {...eff} sellerId={sellerIdForLink} />}
                   {tab === 'videos' && <VideosTab />}
-                  {tab === 'support' && <SupportTab {...eff} />}
+                  {tab === 'support' && <SupportTab {...eff} draftId={sellerIdForLink || sellerEmail || 'demo'} />}
                   {tab === 'settings' && <SettingsTab {...eff} sellerName={sellerName} sellerEmail={sellerEmail} sellerId={sellerIdForLink || sellerEmail || 'demo'} />}
                 </>
               )}
@@ -1223,30 +1478,111 @@ export default function Dashboard(p: Props) {
 
 
 function isValidEmail(v: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim());
+  return strictEmailUsable(v);
 }
 
 function isValidPhone(v: string): boolean {
-  if (/[A-Za-z]/.test(v)) return false;
-  const digits = v.replace(/\D/g, '');
-  return digits.length >= 7 && digits.length <= 15;
+  return contactPhoneValid(v);
 }
 
-function ClientsTab(p: Props) {
-  const [name, setName] = useState('');
-  const [contactName, setContactName] = useState('');
-  const [contactEmail, setContactEmail] = useState('');
-  const [contactPhone, setContactPhone] = useState('');
-  const [type, setType] = useState<BusinessType>('other');
-  const [phone, setPhone] = useState('');
-  const [city, setCity] = useState('');
-  const [price, setPrice] = useState('499');
-  const [reviewUrl, setReviewUrl] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
+interface ClientFormDraft {
+  name: string; contactName: string; contactEmail: string; contactPhone: string;
+  type: BusinessType; phone: string; city: string; price: string; reviewUrl: string;
+}
+const CLIENT_TYPES: BusinessType[] = ['salon', 'clinic', 'restaurant', 'gym', 'other'];
+function readClientDraft(draftId: string, scope: 'client-new' | 'client-edit' = 'client-new'): (ClientFormDraft & { editingId?: string }) | null {
+  const d = loadTabDraft<Record<string, unknown>>(scope, draftId);
+  if (!d || typeof d.name !== 'string') return null;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  return {
+    name: d.name, contactName: str(d.contactName), contactEmail: str(d.contactEmail),
+    contactPhone: str(d.contactPhone),
+    type: CLIENT_TYPES.includes(d.type as BusinessType) ? (d.type as BusinessType) : 'other',
+    phone: str(d.phone), city: str(d.city), price: str(d.price) || '499', reviewUrl: str(d.reviewUrl),
+    editingId: typeof d.editingId === 'string' && d.editingId ? d.editingId : undefined,
+  };
+}
+
+function ClientsTab(p: Props & { draftId?: string }) {
+  const draftId = p.draftId ?? 'demo';
+  // Half-typed Add Client form survives tab switches / reload (2026-12-21).
+  // An edit in progress (fields + which client) also survives leaving
+  // for the portal preview / widget demo and coming back (2026-12-22);
+  // before, only the half-typed new-client form was kept.
+  const [savedEdit] = useState(() => { const d = readClientDraft(draftId, 'client-edit'); return d?.editingId ? d : null; });
+  const [savedClient] = useState<ClientFormDraft | null>(() => savedEdit ?? readClientDraft(draftId));
+  const [name, setName] = useState(savedClient?.name ?? '');
+  const [contactName, setContactName] = useState(savedClient?.contactName ?? '');
+  const [contactEmail, setContactEmail] = useState(savedClient?.contactEmail ?? '');
+  const [contactPhone, setContactPhone] = useState(savedClient?.contactPhone ?? '');
+  const [type, setType] = useState<BusinessType>(savedClient?.type ?? 'other');
+  const [phone, setPhone] = useState(savedClient?.phone ?? '');
+  const [city, setCity] = useState(savedClient?.city ?? '');
+  const [price, setPrice] = useState(savedClient?.price ?? '499');
+  const [reviewUrl, setReviewUrl] = useState(savedClient?.reviewUrl ?? '');
+  const [editingId, setEditingId] = useState<string | null>(savedEdit?.editingId ?? null);
+  useEffect(() => {
+    // While editing an existing client, the stored new-client draft is
+    // left untouched so Cancel/Save brings the half-typed form back;
+    // the edit itself is kept in its own draft instead.
+    if (editingId) {
+      saveTabDraft('client-edit', draftId, { editingId, name, contactName, contactEmail, contactPhone, type, phone, city, price, reviewUrl }, false);
+      return;
+    }
+    const empty = !name && !contactName && !contactEmail && !contactPhone && !phone && !city && !reviewUrl && type === 'other' && price === '499';
+    saveTabDraft('client-new', draftId, { name, contactName, contactEmail, contactPhone, type, phone, city, price, reviewUrl }, empty);
+  }, [name, contactName, contactEmail, contactPhone, type, phone, city, price, reviewUrl, editingId, draftId]);
+  function restoreClientDraft() {
+    clearTabDraft('client-edit', draftId);
+    const d = readClientDraft(draftId);
+    if (!d) { clearForm(); return; }
+    setName(d.name); setContactName(d.contactName); setContactEmail(d.contactEmail);
+    setContactPhone(d.contactPhone); setType(d.type); setPhone(d.phone);
+    setCity(d.city); setPrice(d.price); setReviewUrl(d.reviewUrl);
+    setEditingId(null);
+  }
   const [msg, setMsg] = useState('');
+  const [pendingMsg, setPendingMsg] = useState('');
+  const [pendingBusyId, setPendingBusyId] = useState('');
+  // Reactivate a suspended client (same status-update path as Approve):
+  // without it a suspended client was stuck — tag + filter existed, but
+  // no button anywhere set the status back to active.
+  const [reactivateMsg, setReactivateMsg] = useState('');
+  const [reactivateBusyId, setReactivateBusyId] = useState('');
+  const [linkMsg, setLinkMsg] = useState('');
   const [err, setErr] = useState('');
+  const clientFormRef = useRef<HTMLFormElement>(null);
+  // Double-submit latch: the form only clears after the async save
+  // settles, so a fast double-click/Enter used to add the client twice.
+  const [savingClient, setSavingClient] = useState(false);
+  const savingClientRef = useRef(false);
   // Usage per client (Step 4): real call minutes/chats/leads, no estimates.
   const usageByClient = new Map(computeUsage(p.state).perClient.map((u) => [u.clientId, u]));
+  // List search/filter/sort (2026-12-23): the client list had none, so
+  // finding one client meant scrolling the whole list. Persisted per
+  // seller (list-ui draft) so a tab switch / reload / return keeps
+  // the seller's place instead of resetting to All.
+  const [savedListUi] = useState(() => loadListUiState(draftId));
+  const [clientSearch, setClientSearch] = useState(savedListUi.clientsSearch);
+  const [clientStatus, setClientStatus] = useState(savedListUi.clientsStatus);
+  const [clientSort, setClientSort] = useState(savedListUi.clientsSort);
+  useEffect(() => {
+    saveListUiState(draftId, { clientsSearch: clientSearch, clientsStatus: clientStatus, clientsSort: clientSort });
+  }, [clientSearch, clientStatus, clientSort, draftId]);
+  const visibleClients = sortClientsForList(
+    p.state.clients.filter((c) => {
+      if (clientStatus === 'active' && !isActiveClient(c)) return false;
+      if (clientStatus !== 'all' && clientStatus !== 'active' && c.status !== clientStatus) return false;
+      const agentName = p.state.agents.find((a) => a.clientId === c.id)?.name;
+      return listSearchMatches(
+        [c.businessName, c.contactName, c.contactEmail, c.city, c.type, agentName, c.status ?? 'active'],
+        [c.contactPhone, c.phone],
+        clientSearch,
+      );
+    }),
+    clientSort,
+  );
+  const clientsFiltered = Boolean(clientSearch.trim()) || clientStatus !== 'all';
 
   function clearForm() {
     setName(''); setContactName(''); setContactEmail(''); setContactPhone('');
@@ -1268,10 +1604,17 @@ function ClientsTab(p: Props) {
     setEditingId(c.id);
     setMsg('');
     setErr('');
+    // The form sits above the client list: without scrolling, Edit on a
+    // long list looks like a dead button.
+    requestAnimationFrame(() => {
+      clientFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      clientFormRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+    });
   }
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (savingClientRef.current) return;
     setMsg('');
     if (!name.trim()) {
       setErr('Business name is required.');
@@ -1289,6 +1632,21 @@ function ClientsTab(p: Props) {
       setErr('Please enter a valid business phone number (digits only, 7–15 digits).');
       return;
     }
+    const duplicateIssue = duplicateClientEmailIssue(p.state.clients, contactEmail, editingId);
+    if (duplicateIssue) {
+      setErr(duplicateIssue);
+      return;
+    }
+    const priceIssue = monthlyPriceIssue(price);
+    if (priceIssue) {
+      setErr(priceIssue);
+      return;
+    }
+    const reviewCheck = normalizeWebsiteUrl(reviewUrl, 'Google review link');
+    if (!reviewCheck.ok) {
+      setErr(reviewCheck.error);
+      return;
+    }
     setErr('');
     const fields = {
       businessName: name.trim(),
@@ -1297,30 +1655,70 @@ function ClientsTab(p: Props) {
       // has a reachable number (clients.phone is NOT NULL in real mode).
       phone: phone.trim() || contactPhone.trim() || '—',
       city: city.trim() || '—',
-      monthlyPrice: Math.max(0, Number(price) || 0),
+      monthlyPrice: Number(price),
     };
-    if (editingId) {
-      // Empty strings clear stored contact values (data.ts maps them to null).
-      p.onUpdateClient?.(editingId, {
-        ...fields,
-        contactName: contactName.trim(),
-        contactEmail: contactEmail.trim(),
-        contactPhone: contactPhone.trim(),
-        reviewUrl: reviewUrl.trim(),
-      });
-      clearForm();
-      setMsg('Client updated.');
+    if (editingId && p.state.clients.length > 0 && !p.state.clients.some((c) => c.id === editingId)) {
+      // Restored edit for a client that no longer exists (deleted
+      // elsewhere): never save into a ghost row.
+      clearTabDraft('client-edit', draftId);
+      restoreClientDraft();
+      setErr('That client no longer exists, so the edit was discarded.');
       return;
     }
-    p.onAddClient({
-      ...fields,
-      contactName: contactName.trim() || undefined,
-      contactEmail: contactEmail.trim() || undefined,
-      contactPhone: contactPhone.trim() || undefined,
-      reviewUrl: reviewUrl.trim() || undefined,
-    });
-    clearForm();
-    setMsg('Client added. Now create their agent from AI Home or AI Agents.');
+    savingClientRef.current = true;
+    setSavingClient(true);
+    if (editingId) {
+      // Empty strings clear stored contact values (data.ts maps them to null).
+      const editId = editingId;
+      void (async () => {
+        try {
+          const ok = await p.onUpdateClient?.(editId, {
+            ...fields,
+            contactName: contactName.trim(),
+            contactEmail: contactEmail.trim(),
+            contactPhone: contactPhone.trim(),
+            reviewUrl: normalizeWebsiteUrl(reviewUrl, 'Google review link').ok ? (normalizeWebsiteUrl(reviewUrl, 'Google review link') as { value: string }).value : reviewUrl.trim(),
+          });
+          if (ok === false) { setErr('Client could not be saved — your edits are still here. Fix the error above and save again.'); return; }
+          restoreClientDraft();
+          setMsg('Client updated.');
+        } catch {
+          setErr('Client could not be saved — your edits are still here. Please try again.');
+        } finally {
+          savingClientRef.current = false;
+          setSavingClient(false);
+        }
+      })();
+      return;
+    }
+    let created: CreatedRecord;
+    try {
+      created = p.onAddClient({
+        ...fields,
+        contactName: contactName.trim() || undefined,
+        contactEmail: contactEmail.trim() || undefined,
+        contactPhone: contactPhone.trim() || undefined,
+        reviewUrl: (normalizeWebsiteUrl(reviewUrl, 'Google review link') as { value?: string }).value || undefined,
+      });
+    } catch {
+      savingClientRef.current = false;
+      setSavingClient(false);
+      setErr('Client could not be added — your entries are still here. Please try again.');
+      return;
+    }
+    void (async () => {
+      try {
+        const ok = created.saveDone ? await created.saveDone : true;
+        if (!ok) { setErr('Client could not be added — your entries are still here. Fix the error above and add again.'); return; }
+        clearForm();
+        setMsg('Client added. Now create their agent from AI Home or AI Agents.');
+      } catch {
+        setErr('Client could not be added — your entries are still here. Please try again.');
+      } finally {
+        savingClientRef.current = false;
+        setSavingClient(false);
+      }
+    })();
   }
 
   return (
@@ -1339,20 +1737,20 @@ function ClientsTab(p: Props) {
           <>
             <div className="cta-row link-row">
               <textarea className="link-url-field" value={p.signupLink} readOnly rows={2} aria-label="Client signup link" />
-              <button className="btn small" type="button" onClick={() => { void copyText(p.signupLink ?? ''); setMsg('Signup link copied.'); }}>Copy signup link</button>
+              <button className="btn small" type="button" onClick={async () => setLinkMsg((await copyText(p.signupLink ?? '')) ? 'Signup link copied.' : 'Copy failed — select the link and copy it manually.')}>Copy signup link</button>
             </div>
           </>
         ) : (
           <p className="muted small">The signup link appears once your workspace has loaded.</p>
         )}
-        {msg && <p className="ok">{msg}</p>}
+        {linkMsg && <p className="ok">{linkMsg}</p>}
         <h3 style={{ marginTop: 18 }}>Your landing page</h3>
         <p className="muted">Your branded page for businesses; it sends them to the signup link. Set brand name/logo in Settings.</p>
         {p.landingLink ? (
           <>
             <div className="cta-row link-row">
               <textarea className="link-url-field" value={p.landingLink} readOnly rows={2} aria-label="Your landing page link" />
-              <button className="btn small" type="button" onClick={() => { void copyText(p.landingLink ?? ''); setMsg('Landing page link copied.'); }}>Copy landing page link</button>
+              <button className="btn small" type="button" onClick={async () => setLinkMsg((await copyText(p.landingLink ?? '')) ? 'Landing page link copied.' : 'Copy failed — select the link and copy it manually.')}>Copy landing page link</button>
               <a className="btn small" href={p.landingLink} target="_blank" rel="noreferrer">Open</a>
             </div>
           </>
@@ -1361,7 +1759,7 @@ function ClientsTab(p: Props) {
         )}
       </div>
 
-      <form className="card wide" onSubmit={submit}>
+      <form className="card wide" onSubmit={submit} ref={clientFormRef}>
         <h2>{editingId ? 'Edit Client' : 'Add New Client'}</h2>
         <p className="muted">Visible to you and the platform owner.</p>
         <div className="form-grid">
@@ -1383,12 +1781,12 @@ function ClientsTab(p: Props) {
           <label>Monthly price (USD)<input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
             <span className="muted small">Default $499/month.</span>
           </label>
-          <label>Google review link<input type="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="https://g.page/…/review" /></label>
+          <label>Google review link<input type="text" inputMode="url" value={reviewUrl} onChange={(e) => setReviewUrl(e.target.value)} placeholder="g.page/…/review" /></label>
         </div>
         <div className="cta-row">
-          <button className="btn primary" type="submit">{editingId ? 'Save Changes' : 'Add Client'}</button>
+          <button className="btn primary" type="submit" disabled={savingClient}>{savingClient ? 'Saving…' : editingId ? 'Save Changes' : 'Add Client'}</button>
           {editingId && (
-            <button className="btn ghost" type="button" onClick={() => { clearForm(); setMsg(''); setErr(''); }}>Cancel</button>
+            <button className="btn ghost" type="button" onClick={() => { restoreClientDraft(); setMsg(''); setErr(''); }}>Cancel</button>
           )}
         </div>
         {err && <p className="err">{err}</p>}
@@ -1399,36 +1797,88 @@ function ClientsTab(p: Props) {
         <div className="card wide">
           <h2>Signup requests — waiting for approval ({p.state.clients.filter((c) => c.status === 'pending').length})</h2>
           <p className="muted">Approve to allow portal sign-in. Reject removes the request.</p>
+          {pendingMsg && <p className="ok feedback-banner" role="status">{pendingMsg}</p>}
           <ul className="list">
-            {p.state.clients.filter((c) => c.status === 'pending').map((c) => (
+            {p.state.clients.filter((c) => c.status === 'pending').map((c) => {
+              const dupNote = pendingClientDuplicateNote(p.state.clients, c);
+              return (
               <li key={c.id} className="client-row">
                 <div className="client-main">
                   <strong>{c.businessName}</strong> <span className="tag">Pending approval</span>
+                  {dupNote && <span className="tag">Possible duplicate</span>}
                   <div className="muted small">Contact: {[c.contactName, c.contactPhone, c.contactEmail].filter(Boolean).join(' · ') || '—'}</div>
                   <div className="muted">{c.type} · {c.city} · {c.phone}</div>
+                  {dupNote && <div className="muted small">{dupNote}</div>}
                 </div>
                 <div className="row-actions">
-                  <button className="btn small primary" onClick={() => { p.onUpdateClient?.(c.id, { status: 'active' }); setMsg(`${c.businessName} approved — they can now sign in to their portal.`); }}>Approve</button>
+                  <button className="btn small primary" disabled={pendingBusyId === c.id} onClick={async () => { if (pendingBusyId) return; setPendingBusyId(c.id); setPendingMsg(''); try { const ok = await p.onUpdateClient?.(c.id, { status: 'active' }); setPendingMsg(ok === false ? `${c.businessName} could not be approved — see the error above and try again.` : `${c.businessName} approved — they can now sign in to their portal.`); } catch { setPendingMsg(`${c.businessName} could not be approved — please try again.`); } finally { setPendingBusyId(''); } }}>{pendingBusyId === c.id ? 'Working…' : 'Approve'}</button>
                   <button
                     className="btn small"
-                    onClick={() => {
+                    disabled={pendingBusyId === c.id}
+                    onClick={async () => {
+                      if (pendingBusyId) return;
                       if (!window.confirm(`Reject ${c.businessName}'s signup request? This removes the request.`)) return;
-                      if (p.onDeleteClient) p.onDeleteClient(c.id);
-                      else p.onUpdateClient?.(c.id, { status: 'suspended' });
-                      setMsg('Signup request rejected.');
+                      setPendingBusyId(c.id);
+                      setPendingMsg('');
+                      try {
+                        const ok = p.onDeleteClient ? await p.onDeleteClient(c.id) : await p.onUpdateClient?.(c.id, { status: 'suspended' });
+                        setPendingMsg(ok === false ? 'Signup request could not be rejected — see the error above and try again.' : 'Signup request rejected.');
+                      } catch {
+                        setPendingMsg('Signup request could not be rejected — please try again.');
+                      } finally {
+                        setPendingBusyId('');
+                      }
                     }}
                   >Reject</button>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       )}
 
       <div className="card wide">
-        <h2>Clients ({p.state.clients.length})</h2>
+        <h2>Clients ({clientsFiltered ? `${visibleClients.length} of ${p.state.clients.length}` : p.state.clients.length})</h2>
+        {reactivateMsg && <p className="ok feedback-banner" role="status">{reactivateMsg}</p>}
+        {p.state.clients.length === 0 && <p className="muted">No clients yet — add your first client with the form above, or share the signup link and approve their request here.</p>}
+        {p.state.clients.length > 0 && (
+          <>
+            <input
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Search clients by business, contact, city or phone..."
+              aria-label="Search clients"
+              style={{ marginTop: 12 }}
+            />
+            <div className="filter-row" role="group" aria-label="Filter clients by status">
+              {([
+                ['all', 'All'],
+                ['active', 'Active'],
+                ['pending', 'Pending approval'],
+                ['suspended', 'Suspended'],
+              ] as const).map(([v, label]) => (
+                <button key={v} type="button" className={`filter-pill ${clientStatus === v ? 'active' : ''}`} onClick={() => setClientStatus(v)}>{label}</button>
+              ))}
+              <label className="muted small">Sort{' '}
+                <select value={clientSort} onChange={(e) => setClientSort(e.target.value as typeof clientSort)} aria-label="Sort clients">
+                  <option value="default">Default order</option>
+                  <option value="name">Business name (A–Z)</option>
+                  <option value="price-high">Monthly price (high to low)</option>
+                  <option value="price-low">Monthly price (low to high)</option>
+                </select>
+              </label>
+            </div>
+          </>
+        )}
+        {visibleClients.length === 0 && p.state.clients.length > 0 && (
+          <p className="muted">
+            No clients match this search or filter.{' '}
+            <button className="btn small" type="button" onClick={() => { setClientSearch(''); setClientStatus('all'); setClientSort('default'); }}>Clear search &amp; filters</button>
+          </p>
+        )}
         <ul className="list">
-          {p.state.clients.map((c) => {
+          {visibleClients.map((c) => {
             const agent = p.state.agents.find((a) => a.clientId === c.id);
             const contactLine = [c.contactName, c.contactPhone, c.contactEmail].filter(Boolean).join(' · ');
             return (
@@ -1449,11 +1899,14 @@ function ClientsTab(p: Props) {
                 </div>
                 <PriceEditor price={c.monthlyPrice} onSave={(v) => p.onSetPrice(c.id, v)} />
                 <div className="row-actions">
+                  {c.status === 'suspended' && p.onUpdateClient && (
+                    <button className="btn small primary" disabled={reactivateBusyId === c.id} onClick={async () => { if (reactivateBusyId) return; setReactivateBusyId(c.id); setReactivateMsg(''); try { const ok = await p.onUpdateClient?.(c.id, { status: 'active' }); setReactivateMsg(ok === false ? `${c.businessName} could not be reactivated — see the error above and try again.` : `${c.businessName} reactivated — they can sign in to their portal again.`); } catch { setReactivateMsg(`${c.businessName} could not be reactivated — please try again.`); } finally { setReactivateBusyId(''); } }}>{reactivateBusyId === c.id ? 'Working…' : 'Reactivate'}</button>
+                  )}
                   {p.onUpdateClient && (
                     <button className="btn small" onClick={() => startEdit(c)}>Edit</button>
                   )}
-                  <button className="btn small" disabled={!agent} onClick={() => agent && p.onOpenWidget(c.id, agent.id)}>Widget demo</button>
-                  <button className="btn small" disabled={!agent} onClick={() => agent && p.onOpenCall(c.id, agent.id)}>Test call</button>
+                  <button className="btn small" disabled={!agent} title={agent ? undefined : 'Create an agent for this client first (AI Agents tab)'} onClick={() => agent && p.onOpenWidget(c.id, agent.id)}>Widget demo</button>
+                  <button className="btn small" disabled={!agent} title={agent ? undefined : 'Create an agent for this client first (AI Agents tab)'} onClick={() => agent && p.onOpenCall(c.id, agent.id)}>Test call</button>
                   <button className="btn small" onClick={() => p.onOpenPortal(c.id)}>Client portal</button>
                 </div>
                 <ClientAccessBox client={c} dataMode={p.dataMode} />
@@ -1466,16 +1919,33 @@ function ClientsTab(p: Props) {
   );
 }
 
-function PriceEditor({ price, onSave }: { price: number; onSave: (v: number) => void }) {
+function PriceEditor({ price, onSave }: { price: number; onSave: (v: number) => Promise<boolean> | void }) {
   const [val, setVal] = useState(String(price));
-  const [saved, setSaved] = useState(false);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
+  // Follow the stored price when it changes elsewhere (or reverts after
+  // a failed save reloads the workspace) — never show a price the
+  // server does not hold.
+  useEffect(() => { setVal(String(price)); }, [price]);
   return (
     <div className="price-editor">
       <label>Price / month
-        <input type="number" min="0" value={val} onChange={(e) => { setVal(e.target.value); setSaved(false); }} />
+        <input type="number" min="0" value={val} disabled={state === 'saving'} onChange={(e) => { setVal(e.target.value); setState('idle'); }} />
       </label>
-      <button className="btn small" onClick={() => { onSave(Math.max(0, Number(val) || 0)); setSaved(true); }}>
-        {saved ? 'Saved ✓' : 'Save Price'}
+      <button
+        className="btn small"
+        disabled={state === 'saving'}
+        onClick={async () => {
+          if (monthlyPriceIssue(val)) { setState('failed'); return; }
+          setState('saving');
+          try {
+            const ok = await onSave(Number(val));
+            setState(ok === false ? 'failed' : 'saved');
+          } catch {
+            setState('failed');
+          }
+        }}
+      >
+        {state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved ✓' : state === 'failed' ? 'Not saved — check price' : 'Save Price'}
       </button>
     </div>
   );
@@ -1497,7 +1967,9 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
   // on contact_email), and the text below says so when it is missing.
   const waTo = client.contactPhone || client.phone;
   const canWhatsApp = Boolean(waDigits(waTo));
-  const canEmail = Boolean(client.contactEmail);
+  const canEmail = strictEmailUsable(client.contactEmail ?? '');
+  const emailUnusable = Boolean(client.contactEmail?.trim()) && !canEmail;
+  const whatsappUnusable = !canWhatsApp && Boolean(waTo?.trim()) && waTo.trim() !== '—';
   const invite = portalInviteText(client, link);
   return (
     <div className="client-access">
@@ -1522,16 +1994,35 @@ function ClientAccessBox({ client, dataMode }: { client: Client; dataMode: strin
           <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent('Your AI agent portal is ready')}&body=${encodeURIComponent(invite)}`}>Send by Email</a>
         )}
       </div>
+      {emailUnusable && <p className="muted small">The saved contact email does not look valid, so no email invite can be sent — fix it with Edit above.</p>}
+      {whatsappUnusable && <p className="muted small">WhatsApp needs the number with its country code (e.g. +92 300 …) — fix it with Edit above.</p>}
       {msg && <p className="ok">{msg}</p>}
     </div>
   );
 }
 
 function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; sellerId: string }) {
-  const [brandName, setBrandName] = useState(p.state.brand.name);
-  const [logoUrl, setLogoUrl] = useState(p.state.brand.logoUrl);
-  const [accent, setAccent] = useState(MONO_SHADES.some((x) => x.value === p.state.brand.accent) ? p.state.brand.accent : '#111111');
+  // Unsaved non-sensitive edits survive tab switches / reload (2026-12-21).
+  // pickSettingsDraft is an allow-list: payment details and the own AI key
+  // below are never persisted in the browser, on purpose.
+  const [savedSettings] = useState(() => {
+    const d = loadTabDraft<Record<string, unknown>>('settings', p.sellerId);
+    return d ? pickSettingsDraft(d) : null;
+  });
+  const [brandName, setBrandName] = useState(savedSettings?.brandName ?? p.state.brand.name);
+  // An oversized logo is dropped from the draft (see pickSettingsDraft);
+  // never let that blank a saved data-URL logo on restore.
+  const [logoUrl, setLogoUrl] = useState(savedSettings && (savedSettings.logoUrl || p.state.brand.logoUrl.length <= 700_000) ? savedSettings.logoUrl : p.state.brand.logoUrl);
+  const savedAccent = MONO_SHADES.some((x) => x.value === p.state.brand.accent) ? p.state.brand.accent : '#111111';
+  const [accent, setAccent] = useState(savedSettings && MONO_SHADES.some((x) => x.value === savedSettings.accent) ? savedSettings.accent : savedAccent);
   const [saved, setSaved] = useState('');
+  const [savedFailed, setSavedFailed] = useState(false);
+  // Logo preview load state: Settings had no preview at all, so a
+  // logo URL that 404s saved happily and clients saw a broken image.
+  const [logoBroken, setLogoBroken] = useState(false);
+  const [currencyMsg, setCurrencyMsg] = useState('');
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const settingsSavingRef = useRef(false);
   // AI answers (Batch 9, secure): agents answer from the platform Gemini
   // key when it is configured, otherwise from keyword matching. A seller's
   // OWN key is NOT entered anywhere in this app — keys are never stored in
@@ -1560,20 +2051,36 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   // Batch 6: Google Calendar email (Step 6), custom domain (Step 7),
   // WhatsApp number (Step 8). Statuses stay honest: nothing here claims a
   // live connection — verification/sync are Phase 2.
-  const [calEmail, setCalEmail] = useState(p.state.brand.googleCalendarEmail ?? '');
-  const [domain, setDomain] = useState(p.state.brand.customDomain ?? '');
-  const [waNumber, setWaNumber] = useState(p.state.brand.whatsappNumber ?? '');
+  const [calEmail, setCalEmail] = useState(savedSettings?.calEmail ?? p.state.brand.googleCalendarEmail ?? '');
+  const [domain, setDomain] = useState(savedSettings?.domain ?? p.state.brand.customDomain ?? '');
+  const [waNumber, setWaNumber] = useState(savedSettings?.waNumber ?? p.state.brand.whatsappNumber ?? '');
+  useEffect(() => {
+    const b = p.state.brand;
+    const unchanged = brandName === b.name && logoUrl === b.logoUrl && accent === savedAccent
+      && calEmail === (b.googleCalendarEmail ?? '') && domain === (b.customDomain ?? '')
+      && waNumber === (b.whatsappNumber ?? '');
+    saveTabDraft('settings', p.sellerId,
+      pickSettingsDraft({ brandName, logoUrl, accent, calEmail, domain, waNumber }) as unknown as Record<string, unknown>,
+      unchanged);
+  }, [brandName, logoUrl, accent, calEmail, domain, waNumber, p.sellerId, p.state.brand, savedAccent]);
   // Wave 5: seller's OWN Gemini key — typed here, sent once to the
   // seller-keys Edge Function, stored encrypted server-side only. The
   // input is cleared after every save attempt; status never shows a key.
   const [ownKey, setOwnKey] = useState('');
   const [ownKeyStatus, setOwnKeyStatus] = useState<SellerKeyStatus | null>(null);
   const [ownKeyMsg, setOwnKeyMsg] = useState('');
+  const [ownKeyFailed, setOwnKeyFailed] = useState(false);
   const [ownKeyBusy, setOwnKeyBusy] = useState(false);
   useEffect(() => {
     if (!isSupabaseConfigured || p.demoMode) return;
     let active = true;
-    void getSellerKeyStatus().then((r) => { if (active && r.ok) setOwnKeyStatus(r.value); });
+    // A failed status load must not silently read as "Using platform
+    // AI, paste your key" — say the status could not be checked.
+    void getSellerKeyStatus().then((r) => {
+      if (!active) return;
+      if (r.ok) setOwnKeyStatus(r.value);
+      else { setOwnKeyFailed(true); setOwnKeyMsg(`Your saved-key status could not be checked. ${r.message}`); }
+    });
     return () => { active = false; };
   }, []);
   // Custom-domain DNS TXT check: the server (domain-verify Edge
@@ -1584,14 +2091,38 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
   const [domainCheck, setDomainCheck] = useState<DomainCheckResult | null>(null);
   const [domainCheckBusy, setDomainCheckBusy] = useState(false);
   const [domainVerifyMsg, setDomainVerifyMsg] = useState('');
+  const [domainMsgFailed, setDomainMsgFailed] = useState(false);
+  const domainCheckSeqRef = useRef(0);
   // Set when the server confirms verification in this session, so the
   // status line (and a later Settings save) does not fall back to the
   // stale loaded 'pending' and un-verify the domain.
   const [domainVerifiedNow, setDomainVerifiedNow] = useState(false);
   const savedDomainNorm = p.state.brand.customDomain ? normalizeDomain(p.state.brand.customDomain) : null;
-  const dnsInstructions = savedDomainNorm?.ok && p.sellerId && p.sellerId !== 'demo'
+  // The DNS record + Check button verify the SAVED domain. When the
+  // typed domain differs, showing them would let a check of the old
+  // domain read as a verdict on the new one — hide until saved.
+  const typedDomainNorm = domain.trim() ? normalizeDomain(domain) : null;
+  const savedDomainValue = savedDomainNorm?.ok ? savedDomainNorm.domain : null;
+  const domainChanged = Boolean(p.state.brand.customDomain)
+    && (!typedDomainNorm?.ok || typedDomainNorm.domain !== savedDomainValue);
+  const dnsInstructions = !domainChanged && savedDomainNorm?.ok && p.sellerId && p.sellerId !== 'demo'
     ? domainDnsInstructions(savedDomainNorm.domain, p.sellerId)
     : null;
+  // Unsaved-edit indicator: draft-restored fields otherwise look
+  // exactly like saved ones, and payment details (never drafted, on
+  // purpose) vanish on a tab switch without any warning.
+  const settingsDirty = brandName.trim() !== p.state.brand.name
+    || logoUrl.trim() !== (p.state.brand.logoUrl ?? '')
+    || accent !== savedAccent
+    || payJazzcash.trim() !== (p.state.brand.payJazzcash ?? '')
+    || payEasypaisa.trim() !== (p.state.brand.payEasypaisa ?? '')
+    || payBankName.trim() !== (p.state.brand.payBankName ?? '')
+    || payAccountTitle.trim() !== (p.state.brand.payAccountTitle ?? '')
+    || payAccountNumber.trim() !== (p.state.brand.payAccountNumber ?? '')
+    || calEmail.trim() !== (p.state.brand.googleCalendarEmail ?? '')
+    || domainChanged
+    || (!p.state.brand.customDomain && domain.trim() !== '')
+    || waNumber.trim() !== (p.state.brand.whatsappNumber ?? '');
 
   return (
     <>
@@ -1609,8 +2140,14 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
           <input value={brandName} onChange={(e) => setBrandName(e.target.value)} aria-label="Brand name" />
         </label>
         <label>Logo URL
-          <input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://…" aria-label="Logo URL" />
+          <input value={logoUrl} onChange={(e) => { setLogoUrl(e.target.value); setLogoBroken(false); }} placeholder="https://…" aria-label="Logo URL" />
         </label>
+        {logoUrl.trim() && (
+          <div className="brand-preview" style={{ background: accent }}>
+            {!logoBroken && <img src={logoUrl.trim()} alt="Brand logo preview" onError={() => setLogoBroken(true)} />}
+            <span>{logoBroken ? 'This logo could not be loaded — clients would see a broken image. Check the URL before saving.' : `${brandName.trim() || 'Brand'} — logo preview${logoUrl.trim() !== (p.state.brand.logoUrl ?? '') ? ' (unsaved)' : ''}`}</span>
+          </div>
+        )}
         <label>Accent shade (black/grey)
           <select value={accent} onChange={(e) => setAccent(e.target.value)} aria-label="Accent colour">
             {MONO_SHADES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
@@ -1624,8 +2161,8 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
           : aiProxyStatus === 'configured'
             ? 'Server proxy configured — the first AI answer this session verifies it. Keyword matching until then.'
             : aiProxyStatus === 'unavailable'
-              ? 'Server proxy not responding — check the GEMINI_API_KEY server secret / gemini-proxy deployment, then reload. Keyword matching meanwhile.'
-              : 'Setup pending — add GEMINI_API_KEY in server secrets (gemini-proxy). Until then, keyword matching.'
+              ? 'Setup pending — platform AI is not responding right now. Keyword matching meanwhile; please try again later.'
+              : 'Setup pending — platform AI is not switched on yet. Until then, keyword matching.'
       } Seller keys are stored encrypted server-side only, never in the browser.</p>
       <h3>Your own AI key (optional)</h3>
       <p className="muted">{
@@ -1640,34 +2177,36 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       {isSupabaseConfigured && !p.demoMode && (
         <div className="form-grid">
           <label>Gemini API key
-            <input type="password" autoComplete="off" value={ownKey} onChange={(e) => setOwnKey(e.target.value)} placeholder="Paste key, then Save key" aria-label="Your Gemini API key" />
+            <input type="password" autoComplete="off" value={ownKey} disabled={ownKeyBusy || (ownKeyStatus !== null && !ownKeyStatus.configured)} onChange={(e) => setOwnKey(e.target.value)} placeholder="Paste key, then Save key" aria-label="Your Gemini API key" />
           </label>
         </div>
       )}
       {isSupabaseConfigured && !p.demoMode && (
         <div className="cta-row">
-          <button className="btn" disabled={ownKeyBusy || !ownKey.trim()} onClick={async () => {
-            setOwnKeyBusy(true); setOwnKeyMsg('');
+          <button className="btn" disabled={ownKeyBusy || !ownKey.trim() || (ownKeyStatus !== null && !ownKeyStatus.configured)} onClick={async () => {
+            setOwnKeyBusy(true); setOwnKeyMsg(''); setOwnKeyFailed(false);
             const r = await setSellerKey(ownKey);
             setOwnKey(''); setOwnKeyBusy(false);
             if (r.ok) { setOwnKeyStatus(r.value); setOwnKeyMsg('Your AI key is saved on the server.'); }
-            else setOwnKeyMsg(r.message);
+            else { setOwnKeyFailed(true); setOwnKeyMsg(r.message); }
           }}>Save key</button>
           {ownKeyStatus?.set && (
             <button className="btn" disabled={ownKeyBusy} onClick={async () => {
-              setOwnKeyBusy(true); setOwnKeyMsg('');
+              if (!window.confirm('Remove your saved AI key? The platform AI key will be used again.')) return;
+              setOwnKeyBusy(true); setOwnKeyMsg(''); setOwnKeyFailed(false);
               const r = await deleteSellerKey();
               setOwnKeyBusy(false);
               if (r.ok) { setOwnKeyStatus(r.value); setOwnKeyMsg('Your AI key was removed. The platform AI key is used again.'); }
-              else setOwnKeyMsg(r.message);
+              else { setOwnKeyFailed(true); setOwnKeyMsg(r.message); }
             }}>Remove my key</button>
           )}
-          {ownKeyMsg && <p className="ok">{ownKeyMsg}</p>}
+          {ownKeyMsg && <p className={ownKeyFailed ? 'err' : 'ok'} role={ownKeyFailed ? 'alert' : 'status'}>{ownKeyMsg}</p>}
         </div>
       )}
       <h3>Payment details — shown on your payment links</h3>
       <p className="muted">Shown on your payment links (USD). Bank transfer first; card (Stripe) and PayPal are Setup pending. Empty fields are hidden.</p>
-      <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setSaved(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
+      <div className="form-grid"><CurrencySelect value={sellerCurrency()} onChange={(c) => { setSellerCurrency(c); setCurrencyMsg(`Billing currency set to ${c}.`); }} label="Your billing currency" /></div>
+      {currencyMsg && <p className="ok" role="status">{currencyMsg}</p>}
       <div className="form-grid">
         <label>Bank name
           <input value={payBankName} onChange={(e) => setPayBankName(e.target.value)} placeholder="e.g. Chase / Barclays / Emirates NBD" aria-label="Bank name" />
@@ -1694,11 +2233,11 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       </div>
       <h3>Custom domain</h3>
       <p className="muted">
-        Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domain.trim() !== p.state.brand.customDomain ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' || domainVerifiedNow ? 'Verified' : 'Pending verification'}</strong> — add the DNS record below to verify. Verified confirms DNS control only; the domain does not serve your pages yet.
+        Status: <strong>{!p.state.brand.customDomain ? 'No domain set' : domainChanged ? 'Changed — save to record it as Pending verification' : p.state.brand.domainStatus === 'verified' || domainVerifiedNow ? 'Verified' : 'Pending verification'}</strong> — add the DNS record below to verify. Verified confirms DNS control only; the domain does not serve your pages yet.
       </p>
       <div className="form-grid">
         <label>Custom domain
-          <input value={domain} onChange={(e) => { setDomain(e.target.value); setDomainCheck(null); setDomainVerifyMsg(''); }} placeholder="e.g. agents.yourbusiness.com" aria-label="Custom domain" />
+          <input value={domain} onChange={(e) => { domainCheckSeqRef.current += 1; setDomain(e.target.value); setDomainCheck(null); setDomainVerifyMsg(''); setDomainMsgFailed(false); }} placeholder="e.g. agents.yourbusiness.com" aria-label="Custom domain" />
         </label>
       </div>
       {dnsInstructions ? (
@@ -1710,24 +2249,33 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
           </p>
           <div className="cta-row">
             <button className="btn small" disabled={domainCheckBusy} onClick={async () => {
-              setDomainCheckBusy(true); setDomainVerifyMsg(''); setDomainCheck(null);
+              const seq = domainCheckSeqRef.current + 1;
+              domainCheckSeqRef.current = seq;
+              setDomainCheckBusy(true); setDomainVerifyMsg(''); setDomainMsgFailed(false); setDomainCheck(null);
               const outcome = await verifyDomainOnServer();
+              // Domain edited mid-check: this verdict is for the old
+              // saved domain — never present it for the new one.
+              if (seq !== domainCheckSeqRef.current) { setDomainCheckBusy(false); return; }
               if (outcome.kind === 'server') {
                 if (outcome.result.domainStatus === 'verified') setDomainVerifiedNow(true);
+                setDomainMsgFailed(outcome.result.domainStatus !== 'verified');
                 setDomainVerifyMsg(`${serverDomainCheckLabel(outcome.result)} — ${outcome.result.detail}`);
               } else if (outcome.kind === 'error') {
+                setDomainMsgFailed(true);
                 setDomainVerifyMsg(outcome.message);
               } else {
                 // Server function not deployed yet: browser-only check,
                 // honest Pending platform activation copy.
                 const r = await checkDomainTxt(dnsInstructions.domain, p.sellerId);
+                if (seq !== domainCheckSeqRef.current) { setDomainCheckBusy(false); return; }
                 setDomainCheck(r);
+                setDomainMsgFailed(r.state !== 'found');
                 setDomainVerifyMsg(outcome.message);
               }
               setDomainCheckBusy(false);
             }}>{domainCheckBusy ? 'Checking DNS…' : 'Check DNS record'}</button>
-            {domainVerifyMsg && <p className="ok">{domainVerifyMsg}</p>}
-            {domainCheck && <p className="ok">{domainCheckLabel(domainCheck)} — {domainCheck.detail}</p>}
+            {domainVerifyMsg && <p className={domainMsgFailed ? 'err' : 'ok'} role={domainMsgFailed ? 'alert' : 'status'}>{domainVerifyMsg}</p>}
+            {domainCheck && <p className={domainCheck.state === 'found' ? 'ok' : 'err'}>{domainCheckLabel(domainCheck)} — {domainCheck.detail}</p>}
           </div>
         </div>
       ) : domain.trim() ? (
@@ -1735,25 +2283,42 @@ function SettingsTab(p: Props & { sellerName: string; sellerEmail: string; selle
       ) : null}
       <h3>WhatsApp agent channel</h3>
       <p className="muted">
-        Status: <strong>{p.state.brand.whatsappStatus === 'connected' ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number does not connect WhatsApp. Live connection (Meta verification): Setup pending.
+        Status: <strong>{p.state.brand.whatsappStatus === 'connected' && p.state.brand.whatsappNumber ? 'Connected' : p.state.brand.whatsappNumber ? 'Pending — not connected yet' : 'Not connected'}</strong> — saving the number does not connect WhatsApp. Live connection (Meta verification): Setup pending.
       </p>
       <div className="form-grid">
         <label>WhatsApp number
           <input value={waNumber} onChange={(e) => setWaNumber(e.target.value)} placeholder="+1 555 000 0000 / +44 20 0000 0000" aria-label="WhatsApp number" />
         </label>
       </div>
+      {settingsDirty && <p className="muted small">You have unsaved Settings changes — press Save Settings to apply them. Payment details are not kept if you leave this tab before saving.</p>}
       <div className="cta-row">
         <button
           className="btn primary"
+          disabled={settingsSaving}
           onClick={() => {
+          if (settingsSavingRef.current) return;
+          const brandIssue = brandNameIssue(brandName);
+          if (brandIssue) { setSavedFailed(true); setSaved(brandIssue); return; }
+          const logoIssue = logoUrlIssue(logoUrl);
+          if (logoIssue) { setSavedFailed(true); setSaved(logoIssue); return; }
           const domainNorm = domain.trim() ? normalizeDomain(domain) : null;
-          if (domainNorm && !domainNorm.ok) { setSaved(`Custom domain not saved: ${domainNorm.error}`); return; }
+          if (domainNorm && !domainNorm.ok) { setSavedFailed(true); setSaved(`Custom domain not saved: ${domainNorm.error}`); return; }
+          // Junk payment/WhatsApp/calendar details must not save: the
+          // pay page would look ready while clients cannot pay.
+          const detailsIssue = settingsDetailsIssue({ payJazzcash, payEasypaisa, payBankName, payAccountTitle, payAccountNumber, whatsappNumber: waNumber, googleCalendarEmail: calEmail });
+          if (detailsIssue) { setSavedFailed(true); setSaved(detailsIssue); return; }
           const cleanDomain = domainNorm?.ok ? domainNorm.domain : undefined;
-          p.onSetBrand(brandName.trim() || p.state.brand.name, accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: cleanDomain, domainStatus: cleanDomain && cleanDomain === p.state.brand.customDomain ? (domainVerifiedNow ? 'verified' : (p.state.brand.domainStatus ?? 'pending')) : 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waNumber.trim() ? 'pending' : 'not_connected' }); setSaved('Settings saved.'); }}
+          // Never silently downgrade a connected WhatsApp number on an
+          // unrelated save, and never self-promote a new number.
+          const waStatus = nextWhatsappStatus(p.state.brand.whatsappStatus, p.state.brand.whatsappNumber, waNumber);
+          const waDowngrade = whatsappDowngradedByEdit(p.state.brand.whatsappStatus, p.state.brand.whatsappNumber, waNumber);
+          settingsSavingRef.current = true;
+          setSettingsSaving(true);
+          void (async () => { try { const ok = await p.onSetBrand(brandName.trim(), accent, logoUrl.trim(), { payJazzcash: payJazzcash.trim() || undefined, payEasypaisa: payEasypaisa.trim() || undefined, payBankName: payBankName.trim() || undefined, payAccountTitle: payAccountTitle.trim() || undefined, payAccountNumber: payAccountNumber.trim() || undefined }, { googleCalendarEmail: calEmail.trim() || undefined, customDomain: cleanDomain, domainStatus: cleanDomain && cleanDomain === p.state.brand.customDomain ? (domainVerifiedNow ? 'verified' : (p.state.brand.domainStatus ?? 'pending')) : 'pending', whatsappNumber: waNumber.trim() || undefined, whatsappStatus: waStatus }); if (ok !== false) clearTabDraft('settings', p.sellerId); setSavedFailed(ok === false); setSaved(ok === false ? 'Settings could not be saved — your payment details were NOT updated. See the error above and save again.' : waDowngrade ? 'Settings saved. Note: the WhatsApp number changed, so it is back to Pending — not connected yet (Setup pending).' : 'Settings saved.'); } finally { settingsSavingRef.current = false; setSettingsSaving(false); } })(); }}
         >
-          Save Settings
+          {settingsSaving ? 'Saving…' : 'Save Settings'}
         </button>
-        {saved && <p className="ok">{saved}</p>}
+        {saved && <p className={savedFailed ? 'err' : 'ok'} role={savedFailed ? 'alert' : 'status'}>{saved}</p>}
       </div>
     </div>
     <Phase2ConnectionsCard {...p} />
@@ -1793,8 +2358,8 @@ function Phase2ConnectionsCard(p: Props) {
           : proxyStatus === 'configured'
             ? 'Configured, not yet verified — first AI answer confirms it. Keyword matching until then.'
             : proxyStatus === 'unavailable'
-              ? 'Proxy not responding — keyword matching. Set GEMINI_API_KEY in server secrets (gemini-proxy), then reload.'
-              : 'Setup pending — set GEMINI_API_KEY in server secrets (gemini-proxy). Keyword matching for now.',
+              ? 'Setup pending — platform AI is not responding right now. Keyword matching meanwhile.'
+              : 'Setup pending — platform AI is not switched on yet. Keyword matching for now.',
     },
     {
       name: 'Phone calls (Twilio)',
@@ -1804,7 +2369,7 @@ function Phase2ConnectionsCard(p: Props) {
     {
       name: 'WhatsApp Business',
       status:
-        brand.whatsappStatus === 'connected'
+        brand.whatsappStatus === 'connected' && brand.whatsappNumber
           ? 'Connected — your agent answers on WhatsApp.'
           : brand.whatsappNumber
             ? 'Number saved, not connected — Setup pending (Meta verification).'
@@ -1859,21 +2424,40 @@ function WebhooksCard(p: Props) {
   const [url, setUrl] = useState('');
   const [events, setEvents] = useState<Webhook['events']>(['call_ended', 'lead_captured']);
   const [msg, setMsg] = useState('');
+  const [msgFailed, setMsgFailed] = useState(false);
   const [pingResult, setPingResult] = useState<Record<string, string>>({});
   const [pingBusy, setPingBusy] = useState<string | null>(null);
+  const [addingWebhook, setAddingWebhook] = useState(false);
+  const addingWebhookRef = useRef(false);
+  // Row actions report beside their own row (the form message at the
+  // top of the card is far offscreen on a long list / mobile), and a
+  // busy row cannot be double-clicked into pause-then-resume.
+  const [rowMsg, setRowMsg] = useState<Record<string, { text: string; failed: boolean }>>({});
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
+  const rowBusyRef = useRef<string | null>(null);
 
   function toggleEvent(e: Webhook['events'][number]) {
     setEvents((prev) => (prev.includes(e) ? prev.filter((x) => x !== e) : [...prev, e]));
   }
 
   async function testPing(w: Webhook) {
+    if (pingBusy) return;
+    // A legacy/unsafe saved URL must not be fetched from the browser
+    // either — live delivery refuses it server-side, say so honestly.
+    if (!isSafeWebhookUrl(w.url)) {
+      setPingResult((prev) => ({ ...prev, [w.id]: 'This saved URL is not a public https:// endpoint, so it cannot receive events. Delete it and add a public https:// URL.' }));
+      return;
+    }
     setPingBusy(w.id);
     setPingResult((prev) => ({ ...prev, [w.id]: 'Sending test ping…' }));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await fetch(w.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ event: 'test', webhook_id: w.id, at: new Date().toISOString() }),
+        signal: controller.signal,
       });
       setPingResult((prev) => ({
         ...prev,
@@ -1884,10 +2468,38 @@ function WebhooksCard(p: Props) {
     } catch (e) {
       setPingResult((prev) => ({
         ...prev,
-        [w.id]: `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. Browser CORS may block this ping; live delivery is server-side.`,
+        [w.id]: controller.signal.aborted
+          ? 'Test ping timed out after 15 seconds — the endpoint did not answer. Live delivery is server-side.'
+          : `Test ping failed: ${e instanceof Error ? e.message : 'network error'}. Browser CORS may block this ping; live delivery is server-side.`,
       }));
     } finally {
+      clearTimeout(timer);
       setPingBusy(null);
+    }
+  }
+
+  async function rowAction(w: Webhook, action: 'toggle' | 'delete') {
+    if (rowBusyRef.current) return;
+    if (action === 'delete' && !window.confirm('Delete this webhook?')) return;
+    rowBusyRef.current = w.id;
+    setRowBusy(w.id);
+    try {
+      const ok = action === 'delete'
+        ? await p.onDeleteWebhook?.(w.id)
+        : await p.onUpdateWebhook?.(w.id, { active: !w.active });
+      const verb = action === 'delete' ? 'deleted' : w.active ? 'paused' : 'resumed';
+      // A deleted row unmounts, taking its row message with it —
+      // report that one on the card message instead.
+      if (action === 'delete' && ok !== false) { setMsgFailed(false); setMsg('Webhook deleted.'); return; }
+      setRowMsg((prev) => ({
+        ...prev,
+        [w.id]: ok === false
+          ? { text: `Webhook could not be ${verb} — see the error above and try again.`, failed: true }
+          : { text: `Webhook ${verb}.`, failed: false },
+      }));
+    } finally {
+      rowBusyRef.current = null;
+      setRowBusy(null);
     }
   }
 
@@ -1900,29 +2512,44 @@ function WebhooksCard(p: Props) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setMsg('');
-          if (!isSafeWebhookUrl(url.trim())) { setMsg('Enter a public https:// webhook URL (no localhost or private addresses).'); return; }
-          if (events.length === 0) { setMsg('Pick at least one event.'); return; }
-          p.onAddWebhook?.({ url: url.trim(), events, active: true });
-          setUrl('');
-          setMsg('Webhook saved.');
+          if (addingWebhookRef.current) return;
+          setMsg(''); setMsgFailed(false);
+          if (!isSafeWebhookUrl(url.trim())) { setMsgFailed(true); setMsg('Enter a public https:// webhook URL (no localhost or private addresses).'); return; }
+          if (events.length === 0) { setMsgFailed(true); setMsg('Pick at least one event.'); return; }
+          if (!p.onAddWebhook) { setMsgFailed(true); setMsg('Webhooks are not available in this workspace yet.'); return; }
+          const duplicate = p.state.webhooks.some((w) => w.url.trim().toLowerCase() === url.trim().toLowerCase()
+            && w.events.length === events.length && events.every((ev) => w.events.includes(ev)));
+          if (duplicate) { setMsgFailed(true); setMsg('That webhook already exists with the same events — adding it again would deliver every event twice. Nothing was saved.'); return; }
+          addingWebhookRef.current = true;
+          setAddingWebhook(true);
+          void (async () => {
+            try {
+              const ok = await p.onAddWebhook?.({ url: url.trim(), events, active: true });
+              if (ok === false) { setMsgFailed(true); setMsg('Webhook could not be saved — the URL is still here. See the error above and try again.'); return; }
+              setUrl('');
+              setMsg('Webhook saved.');
+            } finally {
+              addingWebhookRef.current = false;
+              setAddingWebhook(false);
+            }
+          })();
         }}
       >
         <div className="form-grid">
           <label>Webhook URL
-            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-n8n.app/webhook/…" aria-label="Webhook URL" />
+            <input value={url} disabled={addingWebhook} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-n8n.app/webhook/…" aria-label="Webhook URL" />
           </label>
         </div>
         <div className="cta-row" role="group" aria-label="Webhook events">
           {WEBHOOK_EVENT_LABELS.map(({ event, label }) => (
             <label key={event} className="small">
-              <input type="checkbox" checked={events.includes(event)} onChange={() => toggleEvent(event)} /> {label}
+              <input type="checkbox" checked={events.includes(event)} disabled={addingWebhook} onChange={() => toggleEvent(event)} /> {label}
             </label>
           ))}
         </div>
         <div className="cta-row">
-          <button className="btn primary" type="submit">Add webhook</button>
-          {msg && <p className="ok">{msg}</p>}
+          <button className="btn primary" type="submit" disabled={addingWebhook}>{addingWebhook ? 'Adding…' : 'Add webhook'}</button>
+          {msg && <p className={msgFailed ? 'err' : 'ok'} role={msgFailed ? 'alert' : 'status'}>{msg}</p>}
         </div>
       </form>
       {p.state.webhooks.length === 0 ? (
@@ -1937,15 +2564,16 @@ function WebhooksCard(p: Props) {
                   {w.events.map((e) => WEBHOOK_EVENT_LABELS.find((x) => x.event === e)?.label ?? e).join(' · ')} · {w.active ? 'Active' : 'Paused'}
                 </div>
                 {pingResult[w.id] && <div className="muted small">{pingResult[w.id]}</div>}
+                {rowMsg[w.id] && <div className={rowMsg[w.id].failed ? 'err small' : 'ok small'} role={rowMsg[w.id].failed ? 'alert' : 'status'}>{rowMsg[w.id].text}</div>}
               </div>
               <div className="row-actions">
-                <button className="btn small" onClick={() => void testPing(w)} disabled={pingBusy === w.id}>
+                <button className="btn small" onClick={() => void testPing(w)} disabled={pingBusy !== null || rowBusy === w.id}>
                   {pingBusy === w.id ? 'Pinging…' : 'Send test ping'}
                 </button>
-                <button className="btn small" onClick={() => p.onUpdateWebhook?.(w.id, { active: !w.active })}>
-                  {w.active ? 'Pause' : 'Resume'}
+                <button className="btn small" disabled={rowBusy !== null} onClick={() => void rowAction(w, 'toggle')}>
+                  {rowBusy === w.id ? 'Working…' : w.active ? 'Pause' : 'Resume'}
                 </button>
-                <button className="btn small" onClick={() => { if (window.confirm('Delete this webhook?')) p.onDeleteWebhook?.(w.id); }}>Delete</button>
+                <button className="btn small" disabled={rowBusy !== null} onClick={() => void rowAction(w, 'delete')}>Delete</button>
               </div>
             </li>
           ))}
@@ -1955,23 +2583,60 @@ function WebhooksCard(p: Props) {
   );
 }
 
-function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string) => void; onCreateGuided: (input: GuidedAgentInput) => string; onOpenDialer?: (clientId: string, agentId?: string) => void; onOpenVideos?: () => void }) {
+function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string, entryTab?: StudioTab) => void; onCreateGuided: (input: GuidedAgentInput) => CreatedRecord; onOpenDialer?: (clientId: string, agentId?: string) => void; onOpenVideos?: () => void }) {
   const [mode, setMode] = useState<'guided' | 'form'>('guided');
   const [createOpen, setCreateOpen] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<'all' | AgentType>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | AgentStatus>('all');
-  const [search, setSearch] = useState('');
+  // Search/filters survive tab switches and returning from the widget
+  // demo / test call (2026-12-22) instead of resetting to All.
+  const [savedUi] = useState(() => loadDashboardUiState(p.draftId ?? 'demo'));
+  const [typeFilter, setTypeFilter] = useState<'all' | AgentType>(savedUi.agentsType);
+  const [statusFilter, setStatusFilter] = useState<'all' | AgentStatus>(savedUi.agentsStatus);
+  const [search, setSearch] = useState(savedUi.agentsSearch);
+  // Sort persists with the other lists' UI state (seller-scoped
+  // list-ui draft, cleared on sign-out) so it survives tab switch /
+  // reload like the search/filters above.
+  const [agentSort, setAgentSort] = useState(() => loadListUiState(p.draftId ?? 'demo').agentsSort);
+  useEffect(() => {
+    saveDashboardUiState(p.draftId ?? 'demo', { agentsSearch: search, agentsType: typeFilter, agentsStatus: statusFilter });
+    saveListUiState(p.draftId ?? 'demo', { agentsSort: agentSort });
+  }, [search, typeFilter, statusFilter, agentSort, p.draftId]);
   const [copied, setCopied] = useState('');
+  const [copiedFailed, setCopiedFailed] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [agentBusyId, setAgentBusyId] = useState('');
+  function agentFeedback(text: string, failed = false) {
+    setCopied(text);
+    setCopiedFailed(failed);
+  }
+  // Publish / Pause / Delete: one at a time per agent, stale success
+  // cleared up front, a thrown save reported instead of silent.
+  async function agentAction(a: Agent, run: () => void | Promise<boolean>, done: string, failed: string) {
+    if (agentBusyId) return;
+    setMenuFor(null);
+    setAgentBusyId(a.id);
+    agentFeedback('');
+    try {
+      const ok = await run();
+      agentFeedback(ok === false ? failed : done, ok === false);
+    } catch {
+      agentFeedback(failed, true);
+    } finally {
+      setAgentBusyId('');
+    }
+  }
 
   const filtered = p.state.agents.filter((a) => {
     if (typeFilter !== 'all' && a.agentType !== typeFilter) return false;
     if (statusFilter !== 'all' && a.status !== statusFilter) return false;
-    const q = search.toLowerCase();
-    if (!q) return true;
     const client = p.state.clients.find((c) => c.id === a.clientId);
-    return a.name.toLowerCase().includes(q) || a.industry.toLowerCase().includes(q) || (client?.businessName.toLowerCase().includes(q) ?? false);
+    return agentMatchesSearch(
+      { name: a.name, industry: a.industry, status: statusBadge(a), typeLabel: typeLabel(a.agentType) },
+      client?.businessName ?? '',
+      client?.contactPhone || client?.phone || '',
+      search,
+    );
   });
+  const sortedAgents = sortAgentsForList(filtered, agentSort);
 
   return (
     <>
@@ -1981,7 +2646,6 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
             <h1>AI Agents</h1>
           </div>
           <div className="row-actions">
-            <button className="btn" onClick={() => p.onOpenVideos?.()}>Watch the video guide</button>
             <button className="btn primary" onClick={() => { setCreateOpen(true); setMode('guided'); }}>+ New Agent</button>
           </div>
         </div>
@@ -2013,16 +2677,16 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
           ))}
         </div>
         <div className="agent-grid">
-          {filtered.map((a) => {
+          {sortedAgents.map((a) => {
             const client = p.state.clients.find((c) => c.id === a.clientId);
             const phone = client?.phone && client.phone !== '—' ? client.phone : '';
-            const initials = a.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
+            const initials = agentInitials(a.name);
             return (
               <div key={a.id} className="card agent-card">
                 <div className="agent-card-top">
                   <span className="talk-avatar" aria-hidden="true">{initials}</span>
                   <div className="client-main">
-                    <span className="agent-name-row"><strong>{a.name}</strong><span className="tag">ADMIN</span></span>
+                    <span className="agent-name-row"><strong>{a.name}</strong></span>
                     <div className="muted small">{a.industry} · {typeLabel(a.agentType)}</div>
                   </div>
                   <span className="tag">{statusBadge(a)}</span>
@@ -2030,25 +2694,24 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
                 {a.demo && <span className="tag">Demo</span>}
                 <p className="muted">{client?.businessName ?? '—'}</p>
                 {phone && <p className="muted small">{phone}</p>}
-                <p className="muted small">Calls: {a.callsCount} · Chats: {a.chatsCount} · {a.voiceProvider} — {a.voiceName}</p>
-                <p className="muted small">Last updated {a.createdAt ?? '—'}</p>
+                <p className="muted small">{a.callsCount} calls · {a.chatsCount} chats</p>
                 <div className="row-actions">
-                  <button className="btn small primary" onClick={() => p.onOpenStudio(a.id)}>Edit Agent</button>
+                  <button className="btn small primary" onClick={() => p.onOpenStudio(a.id, 'agent')}>Edit Agent</button>
                   <div className="menu-wrap">
                     <button className="btn small" onClick={() => setMenuFor(menuFor === a.id ? null : a.id)} aria-label={`More actions for ${a.name}`} aria-expanded={menuFor === a.id}>…</button>
                     {menuFor === a.id && (
                       <div className="menu-pop">
-                        <button onClick={async () => { setCopied((await copyText(a.demo ? demoTestLinkFor(a, client) : testLinkFor(a.id))) ? `${a.name} test link copied.${a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.'); setMenuFor(null); }}>Copy Test Link</button>
+                        <button onClick={async () => { setMenuFor(null); agentFeedback(''); const okCopy = await copyText(a.demo ? demoTestLinkFor(a, client) : testLinkFor(a.id)).catch(() => false); agentFeedback(okCopy ? `${a.name} test link copied.${a.demo ? ' It opens a sample snapshot of this agent.' : a.status !== 'active' ? ' Note: this agent is ' + a.status + ' — the link only opens after you Publish it.' : ''}` : 'Copy failed — please copy it from Studio.', !okCopy); }}>Copy Test Link</button>
                         <button onClick={() => { p.onOpenWidget(a.clientId, a.id); setMenuFor(null); }}>Widget demo</button>
                         <button onClick={() => { p.onOpenCall(a.clientId, a.id); setMenuFor(null); }}>Test call</button>
                         {p.onOpenDialer && <button onClick={() => { p.onOpenDialer!(a.clientId, a.id); setMenuFor(null); }}>Dialer</button>}
                         {p.onDeleteAgent && (
-                          <button onClick={() => { if (window.confirm(`Delete agent "${a.name}"? Its test link will stop working. This cannot be undone.`)) { p.onDeleteAgent!(a.id); setCopied(`Agent "${a.name}" deleted.`); } setMenuFor(null); }}>Delete agent</button>
+                          <button disabled={agentBusyId === a.id} onClick={() => { if (window.confirm(`Delete agent "${a.name}"? Its test link will stop working. This cannot be undone.`)) void agentAction(a, () => p.onDeleteAgent!(a.id), `Agent "${a.name}" deleted.`, `Agent "${a.name}" could not be deleted — see the error above.`); }}>Delete agent</button>
                         )}
                         {a.status !== 'active' ? (
-                          <button onClick={() => { p.onSetAgentStatus(a.id, 'active'); setMenuFor(null); }}>Publish</button>
+                          <button disabled={agentBusyId === a.id} onClick={() => { const problem = publishIssue({ firstMessage: a.firstMessage || a.greeting, knowledge: a.knowledge, sources: p.state.knowledgeSources.filter((src) => src.agentId === a.id) }); if (problem) { setMenuFor(null); agentFeedback(`"${a.name}" was not published. ${problem} Open Edit Agent to fix it, then publish.`, true); return; } void agentAction(a, () => p.onSetAgentStatus(a.id, 'active'), `"${a.name}" published — it is live now.`, `"${a.name}" could not be published — it is NOT live yet. See the error above.`); }}>Publish</button>
                         ) : (
-                          <button onClick={() => { p.onSetAgentStatus(a.id, 'paused'); setMenuFor(null); }}>Pause</button>
+                          <button disabled={agentBusyId === a.id} onClick={() => void agentAction(a, () => p.onSetAgentStatus(a.id, 'paused'), `"${a.name}" paused.`, `"${a.name}" could not be paused — it may still be answering. See the error above.`)}>Pause</button>
                         )}
                       </div>
                     )}
@@ -2057,9 +2720,17 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
               </div>
             );
           })}
-          {filtered.length === 0 && <p className="muted">No agents match this filter.</p>}
+          {filtered.length === 0 && p.state.agents.length === 0 && (
+            <p className="empty-state">No agents yet.</p>
+          )}
+          {filtered.length === 0 && p.state.agents.length > 0 && (
+            <p className="muted">
+              No agents match this search or filter.{' '}
+              <button className="btn small" type="button" onClick={() => { setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setAgentSort('default'); }}>Clear search &amp; filters</button>
+            </p>
+          )}
         </div>
-        {copied && <p className="ok">{copied}</p>}
+        {copied && <p className={`${copiedFailed ? 'err' : 'ok'} feedback-banner`} role={copiedFailed ? 'alert' : 'status'}>{copied}</p>}
       </div>
 
       {createOpen && (
@@ -2073,7 +2744,7 @@ function AgentsTab(p: Props & { draftId?: string; onOpenStudio: (agentId: string
             </button>
             <button className="btn small ghost" onClick={() => setCreateOpen(false)}>Close</button>
           </div>
-          {mode === 'guided' && <GuidedBuilder draftId={p.draftId ?? 'demo'} onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
+          {mode === 'guided' && <GuidedBuilder draftId={guidedDashboardDraftId(p.draftId ?? 'demo')} legacyDraftId={p.draftId ?? 'demo'} onCreate={p.onCreateGuided} onCreated={p.onOpenStudio} />}
           {mode === 'form' && <FormBuilder {...p} draftId={p.draftId ?? 'demo'} onCreated={p.onOpenStudio} />}
         </>
       )}
@@ -2096,6 +2767,8 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
   const [firstMessage, setFirstMessage] = useState(savedForm?.firstMessage ?? '');
   const [knowledge, setKnowledge] = useState(savedForm?.knowledge ?? industryTemplate(savedForm?.industry ?? 'Other').knowledge.join('\n'));
   const [msg, setMsg] = useState('');
+  const [msgIsError, setMsgIsError] = useState(false);
+  function showMsg(text: string, isError = false) { setMsg(text); setMsgIsError(isError); }
 
   const formRef = useRef<FormDraft>({ clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge });
   formRef.current = { clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge };
@@ -2104,37 +2777,73 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
     return () => window.clearTimeout(t);
   }, [formKey, clientId, name, industry, agentType, voiceGoal, chatbotGoal, firstMessage, knowledge]);
 
-  const client = p.state.clients.find((c) => c.id === clientId);
+  // A draft may name a client that no longer exists (deleted, or a
+  // different workspace): never create an agent for a ghost client.
+  const effectiveClientId = p.state.clients.some((c) => c.id === clientId)
+    ? clientId
+    : (p.state.clients[0]?.id ?? '');
+  const client = p.state.clients.find((c) => c.id === effectiveClientId);
 
   function onIndustryChange(v: string) {
+    const upd = industryChangeUpdate({ from: industry, to: v, businessName: client?.businessName ?? '', voiceGoal, chatbotGoal, knowledge });
     setIndustry(v);
-    const t = industryTemplate(v);
-    setVoiceGoal(t.voiceGoal);
-    setChatbotGoal(t.chatbotGoal);
-    setKnowledge(t.knowledge.join('\n'));
-    setMsg(`Templates for the "${v}" industry have been applied — you can edit them.`);
+    setVoiceGoal(upd.voiceGoal);
+    setChatbotGoal(upd.chatbotGoal);
+    if (upd.knowledge !== undefined) setKnowledge(upd.knowledge);
+    showMsg(upd.kept.length
+      ? `Industry changed to "${v}". Your edited ${upd.kept.join(', ')} was kept — only unedited templates were replaced.`
+      : `Templates for the "${v}" industry have been applied — you can edit them.`);
   }
 
-  function submit(e: React.FormEvent) {
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!clientId || !name.trim() || !firstMessage.trim()) {
-      setMsg('Client, agent name, and first message are required.');
+    // Ref guard (same as GuidedBuilder): the creating state is stale
+    // in a same-tick double submit, which created two agents.
+    if (creatingRef.current) return;
+    if (!effectiveClientId) {
+      showMsg('Add a client first (Clients tab), then create their agent here.', true);
       return;
     }
-    const id = p.onSaveAgent(newAgentFields({
-      clientId,
-      name: name.trim(),
-      businessName: client?.businessName ?? 'Business',
-      industry,
-      agentType,
-      voiceGoal,
-      chatbotGoal,
-      firstMessage: firstMessage.trim(),
-      knowledge: knowledge.trim(),
-    }));
+    if (!name.trim() || !firstMessage.trim()) {
+      showMsg('Agent name and first message are required.', true);
+      return;
+    }
+    creatingRef.current = true;
+    setCreating(true);
+    let created: ReturnType<typeof p.onSaveAgent>;
+    let ok: boolean;
+    try {
+      created = p.onSaveAgent(newAgentFields({
+        clientId: effectiveClientId,
+        name: name.trim(),
+        businessName: client?.businessName ?? 'Business',
+        industry,
+        agentType,
+        voiceGoal,
+        chatbotGoal,
+        firstMessage: firstMessage.trim(),
+        knowledge: knowledge.trim(),
+      }));
+      ok = created.saveDone ? await created.saveDone : true;
+    } catch {
+      // A throw/rejection used to strand creating=true: the Create
+      // button stayed disabled forever with no error shown.
+      creatingRef.current = false;
+      setCreating(false);
+      showMsg('Agent could not be saved — your form is still here. Fix the error above and create again.', true);
+      return;
+    }
+    creatingRef.current = false;
+    setCreating(false);
+    if (!ok) {
+      showMsg('Agent could not be saved — your form is still here. Fix the error above and create again.', true);
+      return;
+    }
     clearFormDraft(formKey);
-    setMsg('Agent created as a draft. Studio is opening — publish it from there.');
-    p.onCreated(id);
+    showMsg('Agent created as a draft. Studio is opening — publish it from there.');
+    p.onCreated(created.id);
   }
 
   return (
@@ -2142,18 +2851,19 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
       <h2>Create New Agent (Form)</h2>
       <div className="form-grid">
         <label>Client
-          <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
+          <select value={effectiveClientId} onChange={(e) => setClientId(e.target.value)} disabled={creating || p.state.clients.length === 0}>
+            {p.state.clients.length === 0 && <option value="">No clients yet — add one in Clients</option>}
             {p.state.clients.map((c) => <option key={c.id} value={c.id}>{c.businessName}</option>)}
           </select>
         </label>
-        <label>Agent name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rose Assistant" /></label>
+        <label>Agent name<input disabled={creating} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rose Assistant" /></label>
         <label>Industry
-          <select value={industry} onChange={(e) => onIndustryChange(e.target.value)} aria-label="Industry">
+          <select disabled={creating} value={industry} onChange={(e) => onIndustryChange(e.target.value)} aria-label="Industry">
             {INDUSTRIES.map((i) => <option key={i.name}>{i.name}</option>)}
           </select>
         </label>
         <label>Agent type
-          <select value={agentType} onChange={(e) => setAgentType(e.target.value as AgentType)} aria-label="Agent type">
+          <select disabled={creating} value={agentType} onChange={(e) => setAgentType(e.target.value as AgentType)} aria-label="Agent type">
             <option value="both">Voice + Chatbot</option>
             <option value="voice">Voice Only</option>
             <option value="chat">Chatbot Only</option>
@@ -2161,24 +2871,24 @@ function FormBuilder(p: Props & { draftId?: string; onCreated: (agentId: string)
         </label>
       </div>
       <label className="block">Voice Goal
-        <textarea rows={3} value={voiceGoal} onChange={(e) => setVoiceGoal(e.target.value)} aria-label="Voice Goal" />
+        <textarea disabled={creating} rows={3} value={voiceGoal} onChange={(e) => setVoiceGoal(e.target.value)} aria-label="Voice Goal" />
       </label>
       <label className="block">Chatbot Goal
-        <textarea rows={3} value={chatbotGoal} onChange={(e) => setChatbotGoal(e.target.value)} aria-label="Chatbot Goal" />
+        <textarea disabled={creating} rows={3} value={chatbotGoal} onChange={(e) => setChatbotGoal(e.target.value)} aria-label="Chatbot Goal" />
       </label>
       <div className="cta-row">
-        <button type="button" className="btn small" onClick={() => { setVoiceGoal(suggestGoal(industry, client?.businessName ?? '', 'voice')); setChatbotGoal(suggestGoal(industry, client?.businessName ?? '', 'chat')); setMsg('Suggestion applied (local template — no API call was made).'); }}>
+        <button type="button" className="btn small" disabled={creating} onClick={() => { const v = suggestGoal(industry, client?.businessName ?? '', 'voice'); const c = suggestGoal(industry, client?.businessName ?? '', 'chat'); const edited = (voiceGoal.trim() && voiceGoal.trim() !== v) || (chatbotGoal.trim() && chatbotGoal.trim() !== c); if (edited && !window.confirm('Replace your edited goal text with the suggestion?')) return; setVoiceGoal(v); setChatbotGoal(c); showMsg('Suggestion applied (local template — no API call was made).'); }}>
           Let AI Suggest
         </button>
       </div>
       <label className="block">First Message
-        <input value={firstMessage} onChange={(e) => setFirstMessage(e.target.value)} placeholder="Hello! Welcome to …" aria-label="First Message" />
+        <input disabled={creating} value={firstMessage} onChange={(e) => setFirstMessage(e.target.value)} placeholder="Hello! Welcome to …" aria-label="First Message" />
       </label>
       <label className="block">Business Knowledge — one fact per line, or "Q: question A: answer"
-        <textarea rows={5} value={knowledge} onChange={(e) => setKnowledge(e.target.value)} aria-label="Business knowledge" />
+        <textarea disabled={creating} rows={5} value={knowledge} onChange={(e) => setKnowledge(e.target.value)} aria-label="Business knowledge" />
       </label>
-      <button className="btn primary" type="submit">Create Agent (Draft)</button>
-      {msg && <p className="ok">{msg}</p>}
+      <button className="btn primary" type="submit" disabled={creating}>{creating ? 'Creating…' : 'Create Agent (Draft)'}</button>
+      {msg && <p className={msgIsError ? 'err' : 'ok'} role={msgIsError ? 'alert' : 'status'}>{msg}</p>}
       <p className="muted small">Created as a draft — configure in Studio, then publish.</p>
     </form>
   );
@@ -2325,15 +3035,14 @@ function NumbersTab(p: Props & { realMode: boolean }) {
       <div className="page-head">
         <h1>Phone Numbers</h1>
       </div>
-      <TutorialVideo id="phone-numbers" compact />
-      <PhoneBillingPanel realMode={p.realMode} demoSample={!!p.demoMode} agents={p.state.agents} clients={p.state.clients} />
+      <details className="advanced-phone-billing">
+        <summary>Advanced — phone billing, wallet and rates</summary>
+        <TutorialVideo id="phone-numbers" compact />
+        <PhoneBillingPanel realMode={p.realMode} demoSample={!!p.demoMode} agents={p.state.agents} clients={p.state.clients} />
+      </details>
       <div className="card wide">
-        <h2>Phone Numbers — connect a number to your agent</h2>
-        <p className="muted">
-          Real telephony is Setup pending until provider keys are connected
-          (<strong>${p.state.settings.phonePriceUsd}/number/month</strong>). Requests below are
-          recorded as <strong>Setup pending</strong> — nothing is connected until telephony is live and a test call passes.
-        </p>
+        <h2>Connect a number to your agent</h2>
+        <p className="muted">Pick a path and record the request. The number connects once telephony is live and a test call passes.</p>
         {unavailable && (
           <p className="err">
             Number setup storage is unavailable (database update pending) — requests cannot be saved yet.
@@ -2441,7 +3150,7 @@ function NumbersTab(p: Props & { realMode: boolean }) {
                     {setup.createdAt ? ` · recorded ${setup.createdAt}` : ''}
                   </div>
                 </div>
-                <button type="button" className="btn small ghost" onClick={() => void deleteSetup(setup.id)}>Delete</button>
+                <button type="button" className="btn small ghost" onClick={() => { if (window.confirm('Delete this number setup request?')) void deleteSetup(setup.id); }}>Delete</button>
               </li>
             );
           })}</ul>
@@ -2488,23 +3197,117 @@ function NumbersTab(p: Props & { realMode: boolean }) {
   );
 }
 
-function ProspectsTab(p: Props) {
-  const [businessName, setBusinessName] = useState('');
-  const [email, setEmail] = useState('');
-  const [whatsapp, setWhatsapp] = useState('');
-  const [city, setCity] = useState('');
-  const [industry, setIndustry] = useState('Fitness & Wellness');
+function ProspectsTab(p: Props & { draftId?: string }) {
+  const draftId = p.draftId ?? 'demo';
+  const [savedProspect] = useState(() => loadTabDraft<Record<string, unknown>>('prospect-new', draftId));
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const [businessName, setBusinessName] = useState(str(savedProspect?.businessName));
+  const [email, setEmail] = useState(str(savedProspect?.email));
+  const [whatsapp, setWhatsapp] = useState(str(savedProspect?.whatsapp));
+  const [city, setCity] = useState(str(savedProspect?.city));
+  const [industry, setIndustry] = useState(
+    INDUSTRIES.some((i) => i.name === savedProspect?.industry) ? String(savedProspect?.industry) : 'Fitness & Wellness',
+  );
   const [msg, setMsg] = useState('');
+  // Feedback for list actions (status/convert/copy/send) renders in
+  // the list card where the tap happened — the form card above can
+  // be off-screen on mobile, so its message was never seen.
+  const [listMsg, setListMsg] = useState('');
+  const [addingProspect, setAddingProspect] = useState(false);
+  const addingProspectRef = useRef(false);
+  const [busyProspectId, setBusyProspectId] = useState('');
+  // Synchronous latch beside the state: a fast double-click on
+  // Convert/Create ran the handler twice before the disabled state
+  // rendered, creating duplicate clients/agents from stale state.
+  const busyProspectRef = useRef(false);
+  // List search/status filter (2026-12-23): the prospect table had
+  // none, so a long pipeline meant scrolling every row. Persisted
+  // per seller (list-ui draft) across tab switch / reload / return.
+  const [savedListUi] = useState(() => loadListUiState(draftId));
+  const [prospectSearch, setProspectSearch] = useState(savedListUi.prospectsSearch);
+  const [prospectStatus, setProspectStatus] = useState<'all' | ProspectStatus>(savedListUi.prospectsStatus);
+  useEffect(() => {
+    saveListUiState(draftId, { prospectsSearch: prospectSearch, prospectsStatus: prospectStatus });
+  }, [prospectSearch, prospectStatus, draftId]);
+  const visibleProspects = [...p.state.prospects].reverse().filter((pr) => {
+    if (prospectStatus !== 'all' && pr.status !== prospectStatus) return false;
+    return listSearchMatches(
+      [pr.businessName, pr.email, pr.city, pr.industry, pr.status],
+      [pr.whatsapp],
+      prospectSearch,
+    );
+  });
+  const prospectsFiltered = Boolean(prospectSearch.trim()) || prospectStatus !== 'all';
+  useEffect(() => {
+    const empty = !businessName && !email && !whatsapp && !city && industry === 'Fitness & Wellness';
+    saveTabDraft('prospect-new', draftId, { businessName, email, whatsapp, city, industry }, empty);
+  }, [businessName, email, whatsapp, city, industry, draftId]);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (addingProspectRef.current) return;
     if (!businessName.trim() || !email.trim()) {
       setMsg('Business name and email are required.');
       return;
     }
-    p.onAddProspect({ businessName: businessName.trim(), email: email.trim(), whatsapp: whatsapp.trim() || undefined, city: city.trim() || undefined, industry, status: 'New' });
-    setBusinessName(''); setEmail(''); setWhatsapp(''); setCity('');
-    setMsg('Prospect added. Click "Create demo agent" for a test link.');
+    if (!isValidEmail(email)) {
+      setMsg('That email does not look complete — check it (e.g. owner@business.com). Nothing was saved yet.');
+      return;
+    }
+    if (whatsapp.trim() && !isValidPhone(whatsapp)) {
+      setMsg('That WhatsApp number does not look complete — use the full number with country code (e.g. +92 300 1234567), or leave it blank. Nothing was saved yet.');
+      return;
+    }
+    // A local-format number outside PK (e.g. UK 07123…) passes the
+    // length check but can never become a wa.me link, and prospects
+    // cannot be edited later — refuse it now while it can be fixed.
+    if (whatsapp.trim() && waDigits(whatsapp).length < 7) {
+      setMsg('That WhatsApp number needs its country code (e.g. +44 7123 456789, not 07123 456789), or leave it blank. Nothing was saved yet.');
+      return;
+    }
+    const duplicateIssue = duplicateProspectEmailIssue(p.state.prospects, email);
+    if (duplicateIssue) {
+      setMsg(duplicateIssue);
+      return;
+    }
+    addingProspectRef.current = true;
+    setAddingProspect(true);
+    void (async () => {
+      try {
+        const ok = await p.onAddProspect({ businessName: businessName.trim(), email: email.trim(), whatsapp: whatsapp.trim() || undefined, city: city.trim() || undefined, industry, status: 'New' });
+        if (ok === false) { setMsg('Prospect could not be saved — your details are still here. See the error above and try again.'); return; }
+        setBusinessName(''); setEmail(''); setWhatsapp(''); setCity('');
+        setMsg('Prospect added. Click "Create demo agent" for a test link.');
+      } finally {
+        addingProspectRef.current = false;
+        setAddingProspect(false);
+      }
+    })();
+  }
+
+  // Convert works with or without a demo agent: a prospect who
+  // already agreed offline must not be forced through demo creation
+  // (which itself creates a client row) just to become a client.
+  async function convertProspect(pr: Prospect) {
+    if (busyProspectRef.current) return;
+    busyProspectRef.current = true;
+    setBusyProspectId(pr.id);
+    try {
+      const existingClient = findReusableClient(p.state.clients, { businessName: pr.businessName, email: pr.email, phone: pr.whatsapp });
+      if (existingClient) {
+        const ok = await p.onUpdateProspect(pr.id, { status: 'Closed' });
+        // The demo flow creates this client at price 0, so converting
+        // after a demo must still point at the price step.
+        setListMsg(ok === false ? `${pr.businessName} is already a client, but the prospect status could not be saved — see the error above.` : `${pr.businessName} is already a client (matched by email/phone). Check their monthly price in Clients.`);
+        return;
+      }
+      const typeMap: Record<string, BusinessType> = { 'Healthcare & Medical': 'clinic', 'Food & Beverage': 'restaurant', 'Fitness & Wellness': 'gym', 'Salon & Beauty': 'salon' };
+      const created = p.onAddClient({ businessName: pr.businessName, type: typeMap[pr.industry] ?? 'other', phone: pr.whatsapp || '—', city: pr.city || '—', monthlyPrice: 0, contactEmail: pr.email, contactPhone: pr.whatsapp });
+      const clientOk = created.saveDone ? await created.saveDone : true;
+      if (!clientOk) { setListMsg(`${pr.businessName} could not be converted — the client was NOT saved. See the error above and try again.`); return; }
+      const ok = await p.onUpdateProspect(pr.id, { status: 'Closed' });
+      setListMsg(ok === false ? `${pr.businessName} is now a client, but the prospect status could not be saved — see the error above.` : `${pr.businessName} converted to a client. Set their monthly price in Clients.`);
+    } finally { busyProspectRef.current = false; setBusyProspectId(''); }
   }
 
   return (
@@ -2514,8 +3317,8 @@ function ProspectsTab(p: Props) {
         <p className="muted">Create a demo agent per prospect and send the test link.</p>
         <div className="form-grid">
           <label>Business name<input value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Bright Services" /></label>
-          <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
-          <label>WhatsApp (optional)<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+44 20 7946 0958" /></label>
+          <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@business.com" /></label>
+          <label>WhatsApp (optional)<input type="tel" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="+44 20 7946 0958" /></label>
           <label>City (optional)<input value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. London" /></label>
           <label>Industry
             <select value={industry} onChange={(e) => setIndustry(e.target.value)} aria-label="Prospect industry">
@@ -2523,33 +3326,62 @@ function ProspectsTab(p: Props) {
             </select>
           </label>
         </div>
-        <button className="btn primary" type="submit">Add Prospect</button>
+        <button className="btn primary" type="submit" disabled={addingProspect}>{addingProspect ? 'Adding…' : 'Add Prospect'}</button>
         {msg && <p className="ok">{msg}</p>}
       </form>
 
       <div className="card wide">
-        <h2>Prospect list ({p.state.prospects.length})</h2>
+        <h2>Prospect list ({prospectsFiltered ? `${visibleProspects.length} of ${p.state.prospects.length}` : p.state.prospects.length})</h2>
+        {listMsg && <p className="ok feedback-banner" role="status">{listMsg}</p>}
+        {p.state.prospects.length > 0 && (
+          <>
+            <input
+              value={prospectSearch}
+              onChange={(e) => setProspectSearch(e.target.value)}
+              placeholder="Search prospects by business, email, city or phone..."
+              aria-label="Search prospects"
+              style={{ marginTop: 12 }}
+            />
+            <div className="filter-row" role="group" aria-label="Filter prospects by status">
+              {(['all', 'New', 'Demo Sent', 'Replied', 'Closed', 'Lost'] as const).map((v) => (
+                <button key={v} type="button" className={`filter-pill ${prospectStatus === v ? 'active' : ''}`} onClick={() => setProspectStatus(v)}>{v === 'all' ? 'All statuses' : v}</button>
+              ))}
+            </div>
+          </>
+        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr><th>Business</th><th>Email</th><th>Industry</th><th>Test Link</th><th>Status</th><th>Action</th></tr>
             </thead>
             <tbody>
-              {p.state.prospects.map((pr) => (
+              {/* Newest first (like Leads): a just-added prospect used
+                  to land at the very bottom, off-screen on mobile.
+                  Search/status filtering keeps that order. */}
+              {visibleProspects.map((pr) => (
                 <tr key={pr.id}>
                   <td><strong>{pr.businessName}</strong> {pr.demo && <span className="tag">Demo</span>}{pr.city ? <div className="muted small">{pr.city}</div> : null}</td>
                   <td>{pr.email}{pr.whatsapp ? <div className="muted small">{pr.whatsapp}</div> : null}</td>
                   <td>{pr.industry}</td>
                   <td>
-                    {pr.testAgentId ? (
+                    {pr.testAgentId && p.state.agents.some((a) => a.id === pr.testAgentId) ? (
                       <span className="row-actions">
                         <a href={(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()} target="_blank" rel="noreferrer">Test link</a>
-                        <button className="btn small" onClick={async () => setMsg((await copyText((() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })())) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
-                        <a className="btn small" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}\n\nPress Call and talk to the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
+                        <button className="btn small" onClick={async () => setListMsg((await copyText((() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })())) ? `${pr.businessName} test link copied — paste it into your email.` : 'Copy failed.')}>Copy</button>
+                        {isValidEmail(pr.email) && !/[?&=#]/.test(pr.email) ? (
+                        <a className="btn small" onClick={() => setListMsg(`Email app opened for ${pr.businessName} — after you actually send it, set the status to "Demo Sent" yourself.`)} href={`mailto:${pr.email}?subject=${encodeURIComponent(`Your AI agent demo is ready — ${pr.businessName}`)}&body=${encodeURIComponent(`Hello,\n\nI built a demo AI agent for ${pr.businessName}. You can test it yourself here:\n${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}\n\nOpen the link and test the agent — it answers questions and takes bookings, just like a real receptionist.\n\nWant me to set this up for your business? Reply to this email and I will walk you through it.`)}`}>Email demo</a>
+                        ) : (
+                          <span className="muted small">Email looks invalid — demo cannot be emailed</span>
+                        )}
+                        {pr.whatsapp && waDigits(pr.whatsapp).length < 7 && (
+                          <span className="muted small">WhatsApp number needs the country code (e.g. +44 …) — demo cannot be sent on WhatsApp yet</span>
+                        )}
                         {pr.whatsapp && waDigits(pr.whatsapp).length >= 7 && (
-                          <a className="btn small" target="_blank" rel="noreferrer" onClick={() => p.onUpdateProspect(pr.id, { status: 'Demo Sent' })} href={`https://wa.me/${waDigits(pr.whatsapp)}?text=${encodeURIComponent(`Hello, I built a demo AI agent for ${pr.businessName}. Test it here: ${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}`)}`}>WhatsApp demo</a>
+                          <a className="btn small" target="_blank" rel="noreferrer" onClick={() => setListMsg(`WhatsApp opened for ${pr.businessName} — after you actually send it, set the status to "Demo Sent" yourself.`)} href={`https://wa.me/${waDigits(pr.whatsapp)}?text=${encodeURIComponent(`Hello, I built a demo AI agent for ${pr.businessName}. Test it here: ${(() => { const demoAgent = p.state.agents.find((x) => x.id === pr.testAgentId); return demoAgent?.demo ? demoTestLinkFor(demoAgent, p.state.clients.find((c) => c.id === demoAgent.clientId)) : testLinkFor(pr.testAgentId); })()}`)}`}>WhatsApp demo</a>
                         )}
                       </span>
+                    ) : pr.testAgentId ? (
+                      <span className="muted">Demo agent missing — create it again</span>
                     ) : (
                       <span className="muted">Not created yet</span>
                     )}
@@ -2557,32 +3389,29 @@ function ProspectsTab(p: Props) {
                   <td>
                     <select
                       value={pr.status}
-                      onChange={(e) => p.onUpdateProspect(pr.id, { status: e.target.value as ProspectStatus })}
+                      disabled={!!busyProspectId}
+                      onChange={async (e) => { if (busyProspectRef.current) return; busyProspectRef.current = true; const next = e.target.value as ProspectStatus; setBusyProspectId(pr.id); try { const ok = await p.onUpdateProspect(pr.id, { status: next }); setListMsg(ok === false ? `Status for ${pr.businessName} was NOT saved — it is back to "${pr.status}". See the error above and try again.` : `${pr.businessName} status saved as "${next}".`); } finally { busyProspectRef.current = false; setBusyProspectId(''); } }}
                       aria-label={`Status for ${pr.businessName}`}
                     >
                       {(['New', 'Demo Sent', 'Replied', 'Closed', 'Lost'] as ProspectStatus[]).map((s) => <option key={s}>{s}</option>)}
                     </select>
                   </td>
                   <td>
-                    {!pr.testAgentId ? (
-                      <button className="btn small primary" onClick={() => { p.onCreateProspectDemo(pr.id); setMsg(`Demo agent created for ${pr.businessName}. Send the test link by email or WhatsApp.`); }}>
-                        Create demo agent
-                      </button>
+                    {!pr.testAgentId || !p.state.agents.some((a) => a.id === pr.testAgentId) ? (
+                      <span className="row-actions">
+                        <button className="btn small primary" disabled={!!busyProspectId} onClick={async () => { if (busyProspectRef.current) return; busyProspectRef.current = true; setBusyProspectId(pr.id); try { if (pr.testAgentId) { const cleared = await p.onUpdateProspect(pr.id, { testAgentId: '' }); if (cleared === false) { setListMsg(`Demo agent for ${pr.businessName} could not be recreated — see the error above and try again.`); return; } } const ok = await p.onCreateProspectDemo(pr.id); const canEmail = isValidEmail(pr.email); const canWhatsApp = Boolean(pr.whatsapp && waDigits(pr.whatsapp).length >= 7); setListMsg(ok === false ? `Demo agent for ${pr.businessName} could not be saved — do not send a test link yet. See the error above and try again.` : `Demo agent created for ${pr.businessName}. ${canEmail && canWhatsApp ? 'Send the test link by email or WhatsApp.' : canEmail ? 'Send the test link by email (no usable WhatsApp number on this prospect).' : canWhatsApp ? 'Send the test link on WhatsApp (the email on this prospect looks invalid).' : 'Copy the test link from this row — this prospect has no usable email or WhatsApp number.'}`); } finally { busyProspectRef.current = false; setBusyProspectId(''); } }}>
+                          {busyProspectId === pr.id ? 'Creating…' : 'Create demo agent'}
+                        </button>
+                        <button className="btn small" disabled={!!busyProspectId} onClick={() => void convertProspect(pr)}>
+                          {busyProspectId === pr.id ? 'Converting…' : 'Convert to client'}
+                        </button>
+                      </span>
                     ) : (
                       <span className="row-actions">
                         <span className="muted small">Demo ready</span>
-                        <button className="btn small" onClick={() => {
-                          const existingClient = findReusableClient(p.state.clients, { businessName: pr.businessName, email: pr.email, phone: pr.whatsapp });
-                          if (existingClient) {
-                            p.onUpdateProspect(pr.id, { status: 'Closed' });
-                            setMsg(`${pr.businessName} is already a client (matched by email/phone).`);
-                            return;
-                          }
-                          const typeMap: Record<string, BusinessType> = { 'Healthcare & Medical': 'clinic', 'Food & Beverage': 'restaurant', 'Fitness & Wellness': 'gym', 'Salon & Beauty': 'salon' };
-                          p.onAddClient({ businessName: pr.businessName, type: typeMap[pr.industry] ?? 'other', phone: pr.whatsapp || '—', city: pr.city || '—', monthlyPrice: 0, contactEmail: pr.email, contactPhone: pr.whatsapp });
-                          p.onUpdateProspect(pr.id, { status: 'Closed' });
-                          setMsg(`${pr.businessName} converted to a client. Set their monthly price in Clients.`);
-                        }}>Convert to client</button>
+                        <button className="btn small" disabled={!!busyProspectId} onClick={() => void convertProspect(pr)}>
+                          {busyProspectId === pr.id ? 'Converting…' : 'Convert to client'}
+                        </button>
                       </span>
                     )}
                   </td>
@@ -2590,6 +3419,12 @@ function ProspectsTab(p: Props) {
               ))}
               {p.state.prospects.length === 0 && (
                 <tr><td colSpan={6} className="muted">No prospects yet. Add your first prospect above.</td></tr>
+              )}
+              {visibleProspects.length === 0 && p.state.prospects.length > 0 && (
+                <tr><td colSpan={6} className="muted">
+                  No prospects match this search or filter.{' '}
+                  <button className="btn small" type="button" onClick={() => { setProspectSearch(''); setProspectStatus('all'); }}>Clear search &amp; filters</button>
+                </td></tr>
               )}
             </tbody>
           </table>
@@ -2620,6 +3455,10 @@ function LandingTab(p: Props) {
   );
   const [logoUrl, setLogoUrl] = useState(brandDraft?.logoUrl ?? p.state.brand.logoUrl);
   const [msg, setMsg] = useState('');
+  // Errors used to render in the green "ok" style, so a failed save
+  // looked like a success at a glance.
+  const [msgFailed, setMsgFailed] = useState(false);
+  function showMsg(text: string, failed = false) { setMsg(text); setMsgFailed(failed); }
   // Autosave unsaved branding edits so reload/return restores them.
   useEffect(() => {
     if (name === p.state.brand.name && shade === p.state.brand.accent && logoUrl === p.state.brand.logoUrl) {
@@ -2630,17 +3469,24 @@ function LandingTab(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, shade, logoUrl, draftId]);
 
+  const [savingBrand, setSavingBrand] = useState(false);
   function onLogoFile(file: File | undefined) {
     if (!file) return;
+    if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
+      showMsg('Logo must be a PNG, JPG, GIF or WebP image — that file was not applied.', true);
+      return;
+    }
     if (file.size > 500 * 1024) {
-      setMsg('Logo must be under 500KB.');
+      showMsg('Logo must be under 500KB — that file was not applied.', true);
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       setLogoUrl(String(reader.result));
-      setMsg('Logo applied — click Save.');
+      showMsg('Logo applied — click Save Branding to keep it.');
     };
+    // A failed read used to do nothing at all — no logo, no message.
+    reader.onerror = () => showMsg('That logo file could not be read — it was not applied. Try another file.', true);
     reader.readAsDataURL(file);
   }
 
@@ -2654,8 +3500,8 @@ function LandingTab(p: Props) {
         <h2>Seller landing page</h2>
         <TutorialVideo id="landing-page" compact />
         <p className="muted">
-          Shows the platform fee <strong>{formatPkr(effectiveYearlyFee(p.state.settings))}/year</strong> with a live demo agent.
-          Custom domain: Setup pending (${p.state.settings.domainPriceUsd}/month).
+          Shows the platform fee <strong>{formatPkr(effectiveYearlyFee(p.state.settings))}/year{(p.demoMode || yearlyFeeIsFallback(p.state.settings)) ? ' (indicative)' : ''}</strong> with a live demo agent.
+          Custom domain: Setup pending (${effectiveDomainPriceUsd(p.state.settings)}/month).
         </p>
         <div className="cta-row">
           {landingUrl ? (
@@ -2663,9 +3509,12 @@ function LandingTab(p: Props) {
           ) : (
             <button className="btn primary" disabled>Open Landing Preview</button>
           )}
-          <button className="btn" disabled={!landingUrl} onClick={async () => setMsg((await copyText(landingUrl)) ? 'Landing link copied.' : 'Copy failed.')}>Copy Landing Link</button>
+          <button className="btn" disabled={!landingUrl} onClick={async () => { const copied = await copyText(landingUrl); showMsg(copied ? 'Landing link copied.' : 'Copy failed — select the link above and copy it manually.', !copied); }}>Copy Landing Link</button>
         </div>
         <p className="muted small">{landingUrl || 'Your landing link is loading…'}</p>
+        {(name !== p.state.brand.name || shade !== p.state.brand.accent || logoUrl !== p.state.brand.logoUrl) && (
+          <p className="muted small">You have unsaved branding edits below — the preview link still shows the saved branding until you press Save Branding.</p>
+        )}
       </div>
 
       <div className="card wide">
@@ -2681,7 +3530,9 @@ function LandingTab(p: Props) {
             </select>
           </label>
           <label>Seller logo (image file)
-            <input type="file" accept="image/*" onChange={(e) => onLogoFile(e.target.files?.[0])} />
+            {/* Reset the input value so picking the same file again
+                (e.g. after Remove Logo) still fires onChange. */}
+            <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(e) => { onLogoFile(e.target.files?.[0]); e.target.value = ''; }} />
           </label>
         </div>
         <div className="brand-preview" style={{ background: shade }}>
@@ -2691,15 +3542,16 @@ function LandingTab(p: Props) {
         <div className="cta-row">
           <button
             className="btn primary"
-            onClick={() => { p.onSetBrand(name.trim() || p.state.brand.name, shade, logoUrl); clearBrandDraft(draftId); setMsg('Branding saved.'); }}
+            disabled={savingBrand}
+            onClick={async () => { const brandIssue = brandNameIssue(name); if (brandIssue) { showMsg(brandIssue.replace('settings were not saved', 'branding was not saved'), true); return; } setSavingBrand(true); try { const ok = await p.onSetBrand(name.trim(), shade, logoUrl); if (ok === false) { showMsg('Branding could not be saved — your draft is kept. See the error above and save again.', true); return; } clearBrandDraft(draftId); showMsg('Branding saved.'); } finally { setSavingBrand(false); } }}
           >
-            Save Branding
+            {savingBrand ? 'Saving…' : 'Save Branding'}
           </button>
           {logoUrl && (
-            <button className="btn ghost" onClick={() => setLogoUrl('')}>Remove Logo (use default)</button>
+            <button className="btn ghost" onClick={() => { setLogoUrl(''); showMsg('Logo removed in the preview — click Save Branding to keep this change.'); }}>Remove Logo (use default)</button>
           )}
         </div>
-        {msg && <p className="ok">{msg}</p>}
+        {msg && <p className={msgFailed ? 'err' : 'ok'} role={msgFailed ? 'alert' : 'status'}>{msg}</p>}
       </div>
     </>
   );
@@ -2707,17 +3559,24 @@ function LandingTab(p: Props) {
 
 function CalendarTab(p: Props) {
   const [msg, setMsg] = useState('');
-  // Soonest real appointment first; bookings with no exact date/time
-  // (free text only) after them in received order.
-  const bookings = sortBookings(
+  const [filingId, setFilingId] = useState('');
+  const [bookingBusyId, setBookingBusyId] = useState('');
+  // Upcoming first (soonest first), then free-text bookings with no
+  // exact date/time, then past bookings (most recent first), then
+  // cancelled last — a cancelled future booking is not "Upcoming".
+  const bookingGroups = groupBookings(
     p.state.bookings,
     (b) => (b.agentId ? p.state.agents.find((a) => a.id === b.agentId)?.timezone : undefined),
   );
+  const bookings = [...bookingGroups.upcoming, ...bookingGroups.undated, ...bookingGroups.past, ...bookingGroups.cancelled];
   // Chat requests that never became a booking row (e.g. a public test-link
   // booking before the bookings table existed) — shown separately, honestly.
   const bookedLeadIds = new Set(bookings.map((b) => b.leadId).filter(Boolean));
   const unfiled = p.state.leads.filter((l) => {
     const d = l.collectedData ?? {};
+    // A lost/closed lead's old request is dead — offering "File as
+    // booking" for it would resurrect a booking nobody wants.
+    if (l.status === 'lost' || l.status === 'closed') return false;
     return Boolean(d.appointment || d.reservation) && !bookedLeadIds.has(l.id);
   });
   const calEmail = p.state.brand.googleCalendarEmail;
@@ -2733,8 +3592,17 @@ function CalendarTab(p: Props) {
       {bookings.length === 0 ? (
         <p className="muted">No bookings yet — they appear after a widget/test-call booking.</p>
       ) : (
-        <ul className="list">
-          {bookings.map((b) => {
+        <>
+          {([
+            ['Upcoming', bookingGroups.upcoming],
+            ['No exact date/time', bookingGroups.undated],
+            ['Past', bookingGroups.past],
+            ['Cancelled', bookingGroups.cancelled],
+          ] as const).filter(([, rows]) => rows.length > 0).map(([label, rows]) => (
+          <div key={label}>
+            <h3>{label}</h3>
+            <ul className="list">
+          {rows.map((b) => {
             const client = p.state.clients.find((c) => c.id === b.clientId);
             const agent = b.agentId ? p.state.agents.find((a) => a.id === b.agentId) : undefined;
             const exactWhen = formatBookingAppointment(b, agent?.timezone);
@@ -2749,12 +3617,20 @@ function CalendarTab(p: Props) {
                   <div className="muted small">Status: {b.status === 'booked' ? 'Booked' : b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'} · received {formatAtDisplay(b.at)}</div>
                 </div>
                 <div className="row-actions">
+                  {b.status === 'cancelled' ? (<>
+                    <span className="tag">Cancelled</span>
+                    <button className="btn small" disabled={!!bookingBusyId} onClick={async () => { if (bookingBusyId) return; setBookingBusyId(b.id); try { const ok = await p.onUpdateBookingStatus?.(b.id, 'booked'); setMsg(ok === false ? 'Booking could not be reopened — see the error above and try again.' : 'Booking reopened (Booked). Confirm it when the customer agrees.'); } finally { setBookingBusyId(''); } }}>Reopen</button>
+                    {/* Cancelling is exactly when the customer must be
+                        told — the WhatsApp button used to vanish with
+                        the cancelled state. */}
+                    {waDigits(b.phone).length >= 7 && (
+                      <a className="btn small" href={`https://wa.me/${waDigits(b.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
+                    )}
+                  </>) : (<>
                   {b.status !== 'confirmed' && (
-                    <button className="btn small primary" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'confirmed'); setMsg('Booking confirmed.'); }}>Confirm</button>
+                    <button className="btn small primary" disabled={!!bookingBusyId} onClick={async () => { if (bookingBusyId) return; setBookingBusyId(b.id); try { const ok = await p.onUpdateBookingStatus?.(b.id, 'confirmed'); setMsg(ok === false ? 'Booking could not be confirmed — see the error above and try again.' : 'Booking confirmed.'); } finally { setBookingBusyId(''); } }}>Confirm</button>
                   )}
-                  {b.status !== 'cancelled' && (
-                    <button className="btn small" onClick={() => { p.onUpdateBookingStatus?.(b.id, 'cancelled'); setMsg('Booking cancelled.'); }}>Cancel</button>
-                  )}
+                  <button className="btn small" disabled={!!bookingBusyId} onClick={async () => { if (bookingBusyId) return; setBookingBusyId(b.id); try { const ok = await p.onUpdateBookingStatus?.(b.id, 'cancelled'); setMsg(ok === false ? 'Booking could not be cancelled — see the error above and try again.' : 'Booking cancelled. Use Reopen on it to undo.'); } finally { setBookingBusyId(''); } }}>Cancel</button>
                   {(() => {
                     const cal = bookingCalendarInput(b, client?.businessName, agent?.timezone);
                     if (!cal) return null;
@@ -2775,13 +3651,17 @@ function CalendarTab(p: Props) {
                   {waDigits(b.phone).length >= 7 && (
                     <a className="btn small" href={`https://wa.me/${waDigits(b.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
                   )}
+                  </>)}
                 </div>
               </li>
             );
           })}
-        </ul>
+            </ul>
+          </div>
+          ))}
+        </>
       )}
-      {msg && <p className="ok">{msg}</p>}
+      {msg && <p className="ok feedback-banner" role="status">{msg}</p>}
       {unfiled.length > 0 && (
         <>
           <h3>Requests from chat — not yet filed as bookings</h3>
@@ -2798,7 +3678,10 @@ function CalendarTab(p: Props) {
                   </div>
                   <button
                     className="btn small"
-                    onClick={() => {
+                    disabled={!!filingId || !!bookingBusyId}
+                    onClick={async () => {
+                      if (filingId) return;
+                      setFilingId(l.id);
                       // Read the visitor's words against when the lead
                       // arrived (not today — "tomorrow" meant tomorrow
                       // then), in the agent's timezone.
@@ -2813,7 +3696,9 @@ function CalendarTab(p: Props) {
                           now: Number.isNaN(leadAt.getTime()) ? undefined : leadAt,
                         },
                       );
-                      p.onAddBooking?.({
+                      // Await the save: success is claimed only when
+                      // the booking row actually saved.
+                      const ok = await p.onAddBooking?.({
                         leadId: l.id,
                         clientId: l.clientId,
                         agentId: l.agentId ?? '',
@@ -2826,9 +3711,12 @@ function CalendarTab(p: Props) {
                         status: 'booked',
                         source: 'chat_widget',
                       });
-                      setMsg('Request filed as a booking.');
+                      setFilingId('');
+                      setMsg(ok === false
+                        ? 'Request could NOT be filed as a booking — it is still in this list. See the error above and try again.'
+                        : 'Request filed as a booking.');
                     }}
-                  >File as booking</button>
+                  >{filingId === l.id ? 'Filing…' : 'File as booking'}</button>
                 </li>
               );
             })}
@@ -2839,28 +3727,53 @@ function CalendarTab(p: Props) {
   );
 }
 
-function LeadsTab(p: Props) {
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | NonNullable<import('../lib/types').Lead['status']>>('all');
+function LeadsTab(p: Props & { draftId?: string }) {
+  const [msg, setMsg] = useState('');
+  // msg was always rendered as an error, so successes (status saved,
+  // CSV exported) either stayed silent or would have looked failed.
+  const [msgOk, setMsgOk] = useState(false);
+  const [savedUi] = useState(() => loadDashboardUiState(p.draftId ?? 'demo'));
+  const [query, setQuery] = useState(savedUi.leadsQuery);
+  const [statusFilter, setStatusFilter] = useState<'all' | NonNullable<import('../lib/types').Lead['status']>>(savedUi.leadsStatus);
+  useEffect(() => {
+    saveDashboardUiState(p.draftId ?? 'demo', { leadsQuery: query, leadsStatus: statusFilter });
+  }, [query, statusFilter, p.draftId]);
+  const [statusBusyId, setStatusBusyId] = useState('');
   const q = query.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
   const visible = [...p.state.leads].reverse().filter((l) => {
     if (statusFilter !== 'all' && (l.status ?? 'new') !== statusFilter) return false;
     if (!q) return true;
     const client = p.state.clients.find((c) => c.id === l.clientId);
-    return `${l.name} ${l.phone} ${l.note} ${client?.businessName ?? ''}`.toLowerCase().includes(q);
+    const collected = Object.values(l.collectedData ?? {}).join(' ');
+    if (`${l.name} ${l.phone} ${l.note} ${collected} ${client?.businessName ?? ''}`.toLowerCase().includes(q)) return true;
+    // Phone search ignores formatting and the PK trunk/country code,
+    // including partial prefixes as typed ("0300", "92300", "+92 300"
+    // all find "+92 300 1234567") — see phoneSearchMatches.
+    return phoneSearchMatches(l.phone, qDigits);
   });
   function exportCsv() {
-    const csv = contactsToCsv(visible.map((l) => ({
-      name: l.name,
-      phone: l.phone,
-      note: `${p.state.clients.find((c) => c.id === l.clientId)?.businessName ?? ''} · ${l.status ?? 'new'} · ${l.at} · ${l.note}`,
-    })));
+    const csv = contactsToCsv(visible.map((l) => {
+      // Collected booking/order details are the reason to export —
+      // they used to be left out of the file entirely.
+      const collected = Object.entries(l.collectedData ?? {})
+        .filter(([, v]) => v.trim())
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' · ');
+      return {
+        name: l.name,
+        phone: l.phone,
+        note: `${p.state.clients.find((c) => c.id === l.clientId)?.businessName ?? ''} · ${l.status ?? 'new'} · ${l.at} · ${l.note}${collected ? ` · ${collected}` : ''}`,
+      };
+    }));
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = 'aw-leads.csv';
     a.click();
     URL.revokeObjectURL(url);
+    setMsgOk(true);
+    setMsg(`Leads CSV downloaded — ${visible.length} lead${visible.length === 1 ? '' : 's'} (current search/filter).`);
   }
   return (
     <div className="card wide">
@@ -2884,13 +3797,19 @@ function LeadsTab(p: Props) {
       <div className="cta-row">
         <button type="button" className="btn small" onClick={exportCsv} disabled={visible.length === 0}>Export leads CSV ({visible.length})</button>
       </div>
+      {msg && <p className={msgOk ? 'ok feedback-banner' : 'err'} role={msgOk ? 'status' : 'alert'}>{msg}</p>}
       {visible.length === 0 ? (
-        <p className="muted">{p.state.leads.length === 0 ? "No leads yet. Open a client's widget demo and test a booking." : 'No leads match this search/filter.'}</p>
+        <p className="muted">{p.state.leads.length === 0
+          ? (p.state.clients.length === 0
+            ? 'No leads yet. Add a client and create their agent first — leads from its chatbot and test calls land here.'
+            : "No leads yet. Open a client's widget demo and test a booking — the lead lands here.")
+          : 'No leads match this search/filter. Clear the search or pick "All statuses".'}</p>
       ) : (
         <ul className="list">
           {visible.map((l) => {
             const client = p.state.clients.find((c) => c.id === l.clientId);
-            const entries = Object.entries(l.collectedData ?? {});
+            // Blank collected values rendered as empty "key:" tags.
+            const entries = Object.entries(l.collectedData ?? {}).filter(([, v]) => v.trim());
             return (
               <li key={l.id} className="client-row">
                 <div className="client-main">
@@ -2906,7 +3825,17 @@ function LeadsTab(p: Props) {
                 <div className="row-actions">
                   <select
                     value={l.status ?? 'new'}
-                    onChange={(e) => p.onUpdateLeadStatus?.(l.id, e.target.value as NonNullable<import('../lib/types').Lead['status']>)}
+                    disabled={!!statusBusyId}
+                    onChange={async (e) => {
+                      if (statusBusyId) return;
+                      const next = e.target.value as NonNullable<import('../lib/types').Lead['status']>;
+                      setStatusBusyId(l.id);
+                      try {
+                        const ok = await p.onUpdateLeadStatus?.(l.id, next);
+                        setMsgOk(ok !== false);
+                        setMsg(ok === false ? `Status for ${l.name} was NOT saved — it is back to "${l.status ?? 'new'}". See the error above and try again.` : `Status for ${l.name} saved as "${next[0].toUpperCase()}${next.slice(1)}".`);
+                      } finally { setStatusBusyId(''); }
+                    }}
                     aria-label={`Status for lead ${l.name}`}
                   >
                     <option value="new">New</option>
@@ -2915,9 +3844,13 @@ function LeadsTab(p: Props) {
                     <option value="closed">Closed</option>
                     <option value="lost">Lost</option>
                   </select>
-                  {waDigits(l.phone).length >= 7 && (
+                  {waDigits(l.phone).length >= 7 ? (
                     <a className="btn small" href={`https://wa.me/${waDigits(l.phone)}`} target="_blank" rel="noreferrer">Message on WhatsApp</a>
-                  )}
+                  ) : l.phone.trim() ? (
+                    // Silent missing button left the seller guessing;
+                    // prospects already explain this, leads did not.
+                    <span className="muted small">No WhatsApp link — this number needs its full country code</span>
+                  ) : null}
                 </div>
               </li>
             );
@@ -2928,25 +3861,64 @@ function LeadsTab(p: Props) {
   );
 }
 
-function PaymentsTab(p: Props) {
-  const [clientId, setClientId] = useState(p.state.clients[0]?.id ?? '');
-  const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState('499');
-  const [method, setMethod] = useState<PaymentRecord['method']>('Bank');
-  const [currency, setCurrency] = useState(sellerCurrency());
-  const [status, setStatus] = useState<PaymentRecord['status']>('Paid');
+const PAY_METHODS: PaymentRecord['method'][] = ['Card', 'Safepay', 'PayPal', 'Bank', 'Cash', 'JazzCash', 'Easypaisa', 'Other'];
+
+function PaymentsTab(p: Props & { draftId?: string }) {
+  const draftId = p.draftId ?? 'demo';
+  // Half-typed manual-record + payment-link forms survive tab switches /
+  // reload (2026-12-21). Only form choices are kept — never bank details.
+  const [savedPay] = useState<Record<string, unknown> | null>(() => loadTabDraft('payments-forms', draftId));
+  const payStr = (k: string, fallback: string) => (typeof savedPay?.[k] === 'string' && savedPay[k] ? (savedPay[k] as string) : fallback);
+  const payClient = (k: string) => {
+    const v = payStr(k, '');
+    return p.state.clients.some((c) => c.id === v) ? v : (p.state.clients[0]?.id ?? '');
+  };
+  const payMethod = (k: string): PaymentRecord['method'] =>
+    PAY_METHODS.includes(savedPay?.[k] as PaymentRecord['method']) ? (savedPay?.[k] as PaymentRecord['method']) : 'Bank';
+  // Manual records cannot be Card/PayPal/Safepay (Setup pending / wallet
+  // links only): a restored draft with one of those falls back to Bank
+  // instead of rendering a blank select.
+  const manualMethod = (k: string): PaymentRecord['method'] => {
+    const m = payMethod(k);
+    return m === 'Card' || m === 'PayPal' || m === 'Safepay' ? 'Bank' : m;
+  };
+  const [clientId, setClientId] = useState(() => payClient('clientId'));
+  const [label, setLabel] = useState(() => payStr('label', ''));
+  const [amount, setAmount] = useState(() => payStr('amount', '499'));
+  const [method, setMethod] = useState<PaymentRecord['method']>(() => manualMethod('method'));
+  const [currency, setCurrency] = useState(() => payStr('currency', sellerCurrency()));
+  const [status, setStatus] = useState<PaymentRecord['status']>(savedPay?.status === 'Pending' ? 'Pending' : 'Paid');
   const [msg, setMsg] = useState('');
   // Payment-link creator state (Batch 5).
-  const [linkClientId, setLinkClientId] = useState(p.state.clients[0]?.id ?? '');
-  const [linkLabel, setLinkLabel] = useState('');
-  const [linkAmount, setLinkAmount] = useState('499');
-  const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>('Bank');
-  const [linkCurrency, setLinkCurrency] = useState(sellerCurrency());
+  const [linkClientId, setLinkClientId] = useState(() => payClient('linkClientId'));
+  const [linkLabel, setLinkLabel] = useState(() => payStr('linkLabel', ''));
+  const [linkAmount, setLinkAmount] = useState(() => payStr('linkAmount', '499'));
+  const [linkMethod, setLinkMethod] = useState<PaymentLink['method']>(() => payMethod('linkMethod'));
+  const [linkCurrency, setLinkCurrency] = useState(() => payStr('linkCurrency', sellerCurrency()));
   const [linkMsg, setLinkMsg] = useState('');
+  useEffect(() => {
+    const firstClient = p.state.clients[0]?.id ?? '';
+    const empty = !label && !linkLabel && amount === '499' && linkAmount === '499'
+      && method === 'Bank' && linkMethod === 'Bank' && status === 'Paid'
+      && clientId === firstClient && linkClientId === firstClient;
+    saveTabDraft('payments-forms', draftId, {
+      clientId, label, amount, method, currency, status,
+      linkClientId, linkLabel, linkAmount, linkMethod, linkCurrency,
+    }, empty);
+  }, [clientId, label, amount, method, currency, status, linkClientId, linkLabel, linkAmount, linkMethod, linkCurrency, draftId, p.state.clients]);
   // Batch 9 (double-verify guard): link ids whose Verify was already
   // tapped — the button disables immediately, before state settles, so a
   // fast double-click cannot record the same payment twice.
   const [verifyingLinkIds, setVerifyingLinkIds] = useState<string[]>([]);
+  // Double-submit latches: labels only clear after the async save
+  // settles, so a fast double-click/Enter used to record the payment /
+  // create the link twice (two live links for one charge).
+  const [recordingPayment, setRecordingPayment] = useState(false);
+  const recordingPaymentRef = useRef(false);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const creatingLinkRef = useRef(false);
+  const [cancellingLinkIds, setCancellingLinkIds] = useState<string[]>([]);
+  const [verifyingRecordIds, setVerifyingRecordIds] = useState<string[]>([]);
 
   const totalPaid = p.state.payments.filter((x) => x.status === 'Paid').reduce((n, x) => n + x.amount, 0);
   // Retest 2026-12-07 (Batch 5): a payment link worked, but the pay page
@@ -2955,7 +3927,9 @@ function PaymentsTab(p: Props) {
   // correct behaviour (a client cannot confirm a payment to nowhere), but
   // the seller was never warned. Warn here, before they send the link.
   const b = p.state.brand;
-  const hasSellerPayDetails = Boolean(b.payJazzcash || b.payEasypaisa || b.payAccountNumber || b.payBankName);
+  // Gap-hunt 2026-12-21: warn for the SELECTED method's detail, not
+  // just any detail — a link the client cannot pay must never be sent.
+  const linkMethodIssue = paymentLinkMethodIssue(linkMethod, b);
 
   return (
     <>
@@ -2967,10 +3941,23 @@ function PaymentsTab(p: Props) {
         className="card wide"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!label.trim()) { setMsg('A payment label is required, e.g. "December monthly".'); return; }
-          p.onAddPayment({ clientId, label: label.trim(), amount: Math.max(0, Number(amount) || 0), method, status });
-          setLabel('');
-          setMsg('Payment record saved.');
+          if (recordingPaymentRef.current) return;
+          if (!label.trim()) { setMsg('A payment label is required, e.g. "Monthly plan".'); return; }
+          const manualIssue = manualPaymentIssue(clientId, amount);
+          if (manualIssue) { setMsg(manualIssue); return; }
+          recordingPaymentRef.current = true;
+          setRecordingPayment(true);
+          void (async () => {
+            try {
+              const ok = await p.onAddPayment({ clientId, label: label.trim(), amount: Number(amount), method, status });
+              if (ok === false) { setMsg('Payment record could not be saved — the label is still here. See the error above and try again.'); return; }
+              setLabel('');
+              setMsg('Payment record saved.');
+            } finally {
+              recordingPaymentRef.current = false;
+              setRecordingPayment(false);
+            }
+          })();
         }}
       >
         <h2>Payments — manual records</h2>
@@ -2981,12 +3968,12 @@ function PaymentsTab(p: Props) {
               {p.state.clients.map((c) => <option key={c.id} value={c.id}>{c.businessName}</option>)}
             </select>
           </label>
-          <label>Label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
+          <label>Label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Monthly plan" /></label>
           <label>Amount<input type="number" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
           <CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} />
           <label>Method
             <select value={method} onChange={(e) => setMethod(e.target.value as PaymentRecord['method'])}>
-              <option value="Card">Card (Stripe) — Setup pending</option><option value="PayPal">PayPal — Setup pending</option><option value="Bank">Bank transfer</option><option>Cash</option><option>JazzCash</option><option>Easypaisa</option><option>Other</option>
+              <option value="Card" disabled>Card (Stripe) — Setup pending, not available yet</option><option value="PayPal" disabled>PayPal — Setup pending, not available yet</option><option value="Bank">Bank transfer</option><option>Cash</option><option>JazzCash</option><option>Easypaisa</option><option>Other</option>
             </select>
           </label>
           <label>Status
@@ -2995,7 +3982,7 @@ function PaymentsTab(p: Props) {
             </select>
           </label>
         </div>
-        <button className="btn primary" type="submit">Record Payment</button>
+        <button className="btn primary" type="submit" disabled={recordingPayment}>{recordingPayment ? 'Recording…' : 'Record Payment'}</button>
         {msg && <p className="ok">{msg}</p>}
       </form>
 
@@ -3003,12 +3990,20 @@ function PaymentsTab(p: Props) {
         className="card wide"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!linkLabel.trim()) { setLinkMsg('A label is required, e.g. "December monthly".'); return; }
+          if (creatingLinkRef.current) return;
+          if (!linkLabel.trim()) { setLinkMsg('A label is required, e.g. "Monthly plan".'); return; }
           if (!linkClientId) { setLinkMsg('Add a client first.'); return; }
           const amountValue = Number(linkAmount);
           if (!Number.isFinite(amountValue) || amountValue < 1) {
             // Never silently turn a blank/0 amount into a $1 link.
             setLinkMsg('Enter an amount of at least $1 — the link was not created.');
+            return;
+          }
+          const methodIssue = paymentLinkMethodIssue(linkMethod, p.state.brand);
+          if (methodIssue) { setLinkMsg(methodIssue); return; }
+          if (linkMethod !== 'Safepay' && !Number.isInteger(amountValue)) {
+            // Manual links store whole units; never silently round cents.
+            setLinkMsg('Manual payment links use whole amounts (no cents) — enter a whole amount, e.g. 499. The link was not created.');
             return;
           }
           if (linkMethod === 'Safepay') {
@@ -3019,23 +4014,47 @@ function PaymentsTab(p: Props) {
             }
             const amountUsdMinor = Math.round(amountValue * 100);
             const amountPkrMinor = pkrChargeMinor(amountUsdMinor, rate);
+            creatingLinkRef.current = true;
+            setCreatingLink(true);
             const link = p.onCreatePaymentLink({
               clientId: linkClientId, label: linkLabel.trim(),
               amountPkr: Math.ceil(amountPkrMinor / 100), currency: 'USD', method: linkMethod,
               amountUsdMinor, fxRatePkrPerUsd: rate, amountPkrMinor,
             });
-            setLinkLabel('');
-            setLinkMsg(`Safepay USD payment link created (${formatUsdMinor(amountUsdMinor)} → client is charged ${formatPkrMinor(amountPkrMinor)} at Rs ${rate.toLocaleString('en-US')}/$1): ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
+            setLinkMsg('Creating Safepay payment link…');
+            void (async () => {
+              try {
+              const ok = link.saveDone ? await link.saveDone : true;
+              if (!ok) { setLinkMsg('Payment link could not be saved — do not send any link to the client. See the error above and create it again.'); return; }
+              setLinkLabel('');
+              setLinkMsg(`${link.demo ? 'Sample Safepay USD payment link created (demo only, no real charge; sample rate' : 'Safepay USD payment link created'} (${formatUsdMinor(amountUsdMinor)} → client is charged ${formatPkrMinor(amountPkrMinor)} at Rs ${rate.toLocaleString('en-US')}/$1${link.demo ? ')' : ''}): ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
+              } finally {
+                creatingLinkRef.current = false;
+                setCreatingLink(false);
+              }
+            })();
             return;
           }
+          creatingLinkRef.current = true;
+          setCreatingLink(true);
           const link = p.onCreatePaymentLink({ clientId: linkClientId, label: linkLabel.trim(), amountPkr: Math.round(amountValue), currency: linkCurrency, method: linkMethod });
-          setLinkLabel('');
-          setLinkMsg(`Payment link created: ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
+          setLinkMsg('Creating payment link…');
+          void (async () => {
+            try {
+              const ok = link.saveDone ? await link.saveDone : true;
+              if (!ok) { setLinkMsg('Payment link could not be saved — do not send any link to the client. See the error above and create it again.'); return; }
+              setLinkLabel('');
+              setLinkMsg(`${link.demo ? 'Sample payment link created (demo only, no real payment)' : 'Payment link created'}: ${link.demo ? demoPayLinkFor(link, p.state.clients.find((c) => c.id === link.clientId)?.businessName ?? 'Sample business') : paymentLinkFor(link.token)}`);
+            } finally {
+              creatingLinkRef.current = false;
+              setCreatingLink(false);
+            }
+          })();
         }}
       >
         <h2>Payment links — send a pay link to a client</h2>
         <TutorialVideo id="payments" compact />
-        <p className="muted">Manual links: client pays by bank transfer / JazzCash / Easypaisa (your Settings details), then taps “I Have Paid” and you verify. Safepay card links are priced in USD for US/UK clients — Safepay charges the PKR equivalent at the owner USD/PKR rate locked on the link, money settles to AW first and shows in your USD Wallet above. Safepay is Setup pending until the owner rate, production approval and keys are connected.</p>
+        <p className="muted">Manual links: client pays by bank transfer / JazzCash / Easypaisa (your Settings details), then taps “I Have Paid” and you verify. Safepay card links are priced in USD for US/UK clients — Safepay charges the PKR equivalent at the {p.demoMode ? 'sample USD/PKR rate in this demo (the owner sets the real rate)' : 'owner USD/PKR rate'} locked on the link, money settles to AW first and shows in your USD Wallet above. Safepay is Setup pending until the owner rate, production approval and keys are connected{p.demoMode ? '; demo links are samples and charge no real money' : ''}.</p>
         {linkMethod === 'Safepay' && saneUsdPkrRate(p.state.settings.usdPkrRate) === null && (
           <p className="err">
             Safepay USD links are Setup pending — the owner has not set the USD/PKR rate yet, so no Safepay link can be created.
@@ -3045,13 +4064,11 @@ function PaymentsTab(p: Props) {
           <p className="muted">
             Client sees <strong>{formatUsdMinor(Math.round(Number(linkAmount) * 100))}</strong> and is charged{' '}
             <strong>{formatPkrMinor(pkrChargeMinor(Math.round(Number(linkAmount) * 100), saneUsdPkrRate(p.state.settings.usdPkrRate) ?? 0))}</strong>
-            {' '}at the owner rate Rs {(saneUsdPkrRate(p.state.settings.usdPkrRate) ?? 0).toLocaleString('en-US')}/$1 (locked on the link).
+            {' '}at the {p.demoMode ? 'sample demo rate' : 'owner rate'} Rs {(saneUsdPkrRate(p.state.settings.usdPkrRate) ?? 0).toLocaleString('en-US')}/$1 (locked on the link{p.demoMode ? '; sample only, no real charge' : ''}).
           </p>
         )}
-        {linkMethod !== 'Safepay' && !hasSellerPayDetails && (
-          <p className="err">
-            Add your bank details in Settings first — clients cannot pay until then.
-          </p>
+        {linkMethod !== 'Safepay' && linkMethodIssue && (
+          <p className="err">{linkMethodIssue}</p>
         )}
         <div className="form-grid">
           <label>Client
@@ -3059,7 +4076,7 @@ function PaymentsTab(p: Props) {
               {p.state.clients.map((c) => <option key={c.id} value={c.id}>{c.businessName}</option>)}
             </select>
           </label>
-          <label>Label<input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="e.g. December monthly" /></label>
+          <label>Label<input value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="e.g. Monthly plan" /></label>
           <label>Amount (USD $)<input type="number" min="1" step="0.01" value={linkAmount} onChange={(e) => setLinkAmount(e.target.value)} /></label>
           {linkMethod !== 'Safepay' && <CurrencySelect value={linkCurrency} onChange={(c) => { setLinkCurrency(c); setSellerCurrency(c); }} />}
           <label>Method
@@ -3068,7 +4085,7 @@ function PaymentsTab(p: Props) {
             </select>
           </label>
         </div>
-        <button className="btn primary" type="submit">Create Payment Link</button>
+        <button className="btn primary" type="submit" disabled={creatingLink}>{creatingLink ? 'Creating…' : 'Create Payment Link'}</button>
         {linkMsg && <p className="ok">{linkMsg}</p>}
       </form>
 
@@ -3079,34 +4096,50 @@ function PaymentsTab(p: Props) {
           {[...p.state.paymentLinks].reverse().map((link) => {
             const client = p.state.clients.find((c) => c.id === link.clientId);
             const url = link.demo ? demoPayLinkFor(link, client?.businessName ?? 'Sample business') : paymentLinkFor(link.token);
+            // Safepay: USD price + PKR charged. A Safepay link with no
+            // USD snapshot shows only its PKR charge — never $PKR.
+            const amountLabel = link.method === 'Safepay'
+              ? (link.amountUsdMinor
+                ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})`
+                : `${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)} charged (USD price not recorded)`)
+              : formatMoney(link.amountPkr, link.currency ?? sellerCurrency());
             const alreadyVerified = p.state.payments.some((x) =>
               x.status === 'Paid' &&
               // Batch 9: match by link id when present; old records (no
               // linkId) fall back to label + client + amount, so two links
               // with the same label can no longer hide each other's button.
-              (x.linkId ? x.linkId === link.id : x.label === `${link.label} (payment link)` && x.clientId === link.clientId && x.amount === link.amountPkr),
+              // USD value via linkUsdAmount; the Safepay amountPkr arm
+              // only recognises a pre-fix record that stored the PKR
+              // charge, so it is never verified (and counted) twice.
+              (x.linkId ? x.linkId === link.id : x.label === `${link.label} (payment link)` && x.clientId === link.clientId && (x.amount === linkUsdAmount(link) || (link.method === 'Safepay' && x.amount === link.amountPkr))),
             );
             return (
               <li key={link.id} className="client-row">
                 <div className="client-main">
-                  <strong>{(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}</strong> — {link.label} <span className="tag">{link.status}</span> {link.demo && <span className="tag">Demo</span>}
+                  <strong>{amountLabel}</strong> — {link.label} <span className="tag">{paymentLinkStatusLabel(link.status)}</span> {link.demo && <span className="tag">Demo</span>}
                   <div className="muted">{client?.businessName ?? '—'} · {link.method} · {link.createdAt}{link.reference ? ` · Ref: ${link.reference}` : ''}</div>
                   <div className="pay-link-url"><a href={url} target="_blank" rel="noreferrer">{url}</a></div>
                 </div>
                 <div className="row-actions">
                   <a className="btn small" href={url} target="_blank" rel="noreferrer">Open</a>
                   <button className="btn small" onClick={async () => setLinkMsg((await copyText(url)) ? 'Payment link copied.' : 'Copy failed.')}>Copy Link</button>
-                  {client && (client.contactPhone || client.phone) && (
-                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                  {paymentLinkSendable(link.status) && client && waDigits(client.contactPhone || client.phone || '').length >= 7 && (
+                    <a className="btn small" href={`https://wa.me/${waDigits(client.contactPhone || client.phone)}?text=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${amountLabel}: ${url}`)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
                   )}
-                  {client?.contactEmail && (
-                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${(link.method === 'Safepay' && link.amountUsdMinor ? `${formatUsdMinor(link.amountUsdMinor)} (charged ${formatPkrMinor(link.amountPkrMinor ?? link.amountPkr * 100)})` : formatMoney(link.amountPkr, link.currency ?? sellerCurrency()))}: ${url}`)}`}>Send by Email</a>
+                  {paymentLinkSendable(link.status) && client && waDigits(client.contactPhone || client.phone || '').length < 7 && (
+                    <span className="muted small">Add a WhatsApp number in Clients to send this link on WhatsApp.</span>
+                  )}
+                  {paymentLinkSendable(link.status) && client?.contactEmail && (
+                    <a className="btn small" href={`mailto:${client.contactEmail}?subject=${encodeURIComponent(`Payment link — ${link.label}`)}&body=${encodeURIComponent(`Hello, here is your payment link for ${link.label} — ${amountLabel}: ${url}`)}`}>Send by Email</a>
+                  )}
+                  {!paymentLinkSendable(link.status) && (
+                    <span className="muted small">Not sendable — this link is {paymentLinkStatusLabel(link.status).toLowerCase()}.</span>
                   )}
                   {(link.status === 'claimed' || link.status === 'paid') && !alreadyVerified && (
-                    <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={() => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); p.onVerifyPaymentLink(link); setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
+                    <button className="btn small" disabled={verifyingLinkIds.includes(link.id)} onClick={async () => { setVerifyingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); const ok = await p.onVerifyPaymentLink(link); if (ok === false) { setVerifyingLinkIds((prev) => prev.filter((x) => x !== link.id)); setLinkMsg('Payment could not be verified — it is NOT recorded as Paid. See the error above and try again.'); return; } setLinkMsg('Payment verified — recorded as Paid.'); }}>Verify Payment</button>
                   )}
                   {link.status === 'active' && (
-                    <button className="btn small" onClick={() => p.onCancelPaymentLink(link.id)}>Cancel</button>
+                    <button className="btn small" disabled={cancellingLinkIds.includes(link.id)} onClick={async () => { if (!window.confirm(`Cancel this payment link (${link.label} — ${amountLabel})? The client will no longer be able to pay on it.`)) return; setCancellingLinkIds((prev) => (prev.includes(link.id) ? prev : [...prev, link.id])); const ok = await p.onCancelPaymentLink(link.id); if (ok === false) setCancellingLinkIds((prev) => prev.filter((x) => x !== link.id)); setLinkMsg(ok === false ? 'Payment link could not be cancelled — it may still be payable. See the error above and try again.' : 'Payment link cancelled.'); }}>{cancellingLinkIds.includes(link.id) ? 'Cancelling…' : 'Cancel'}</button>
                   )}
                 </div>
               </li>
@@ -3128,7 +4161,7 @@ function PaymentsTab(p: Props) {
                 </div>
                 {pay.status === 'Pending' && (
                   <div className="row-actions">
-                    <button className="btn small" onClick={() => p.onVerifyPayment(pay.id)}>Verify — mark Paid</button>
+                    <button className="btn small" disabled={verifyingRecordIds.includes(pay.id)} onClick={async () => { setVerifyingRecordIds((prev) => (prev.includes(pay.id) ? prev : [...prev, pay.id])); const ok = await p.onVerifyPayment(pay.id); if (ok === false) setVerifyingRecordIds((prev) => prev.filter((x) => x !== pay.id)); setMsg(ok === false ? 'Payment could not be marked Paid — see the error above and try again.' : 'Payment marked Paid.'); }}>{verifyingRecordIds.includes(pay.id) ? 'Verifying…' : 'Verify — mark Paid'}</button>
                   </div>
                 )}
               </li>
@@ -3141,7 +4174,7 @@ function PaymentsTab(p: Props) {
   );
 }
 
-function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
+function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[]; onOpenClients?: () => void }) {
   const [currency, setCurrency] = useState(sellerCurrency());
   const total = p.state.clients.filter(isActiveClient).reduce((n, c) => n + c.monthlyPrice, 0);
   return (
@@ -3149,19 +4182,31 @@ function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
       <h2>Client Billing — monthly total {formatMoney(total, currency)}</h2>
       <div className="form-grid"><CurrencySelect value={currency} onChange={(c) => { setCurrency(c); setSellerCurrency(c); }} label="Billing currency" /></div>
       <p className="muted">Active clients only — pending/suspended clients are listed but excluded from the total. Totals update as you change prices.</p>
+      {p.state.clients.length === 0 && (
+        <>
+          <p className="muted">No clients yet — billing appears here once you add a client and set their monthly price.</p>
+          {p.onOpenClients && <button className="btn small" type="button" onClick={p.onOpenClients}>Add your first client</button>}
+        </>
+      )}
       <ul className="list">
         {p.state.clients.map((c) => {
-          const agent = p.state.agents.find((a) => a.clientId === c.id);
+          const clientAgents = p.state.agents.filter((a) => a.clientId === c.id);
+          const agent = clientAgents[0];
           const lastPay = [...p.state.payments].reverse().find((x) => x.clientId === c.id);
-          const sub = (p.subscriptions ?? []).filter((s) => s.clientId === c.id && s.kind === 'client_agent').slice(-1)[0];
+          // Furthest period end wins (matching Owner/portal): the last
+          // row created is not always the subscription still in force.
+          const sub = (p.subscriptions ?? [])
+            .filter((s) => s.clientId === c.id && s.kind === 'client_agent')
+            .sort((a, b) => a.periodEnd.localeCompare(b.periodEnd))
+            .slice(-1)[0];
           return (
             <li key={c.id} className="client-row">
               <div className="client-main">
                 <strong>{c.businessName}</strong> {c.demo && <span className="tag">Demo</span>}
                 <div className="muted">
-                  Agent: {agent ? `${agent.name} (${statusBadge(agent)})` : 'not created yet'} · Last payment: {lastPay ? `${formatMoney(lastPay.amount, currency)} (${lastPay.status}, ${lastPay.at})` : 'none'}
+                  {clientAgents.length > 1 ? `Agents: ${clientAgents.length} (${clientAgents.map((a) => a.name).join(', ')})` : `Agent: ${agent ? `${agent.name} (${statusBadge(agent)})` : 'not created yet'}`} · Last payment record: {lastPay ? `${formatMoney(lastPay.amount, currency)} (${lastPay.status}, ${lastPay.at})` : 'none'}
                 </div>
-                {sub && <div className="muted">Subscription: {formatMoney(sub.amountPkr, currency)} · {sub.status} · {sub.periodStart} to {sub.periodEnd}</div>}
+                {sub && <div className="muted">Subscription: {formatMoney(sub.amountPkr, currency)} · {subscriptionStatusLabel(sub.status, sub.periodEnd)} · {sub.periodStart} to {sub.periodEnd}</div>}
               </div>
               <PriceEditor price={c.monthlyPrice} onSave={(v) => p.onSetPrice(c.id, v)} />
             </li>
@@ -3174,21 +4219,39 @@ function BillingTab(p: Props & { subscriptions?: SubscriptionRecord[] }) {
 
 function ReferralsTab(p: Props & { sellerId: string }) {
   const [copied, setCopied] = useState(false);
-  const [joined, setJoined] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyTimerRef = useRef(0);
+  // Waitlist join survives reload — otherwise every visit offers the
+  // button again and duplicate waitlist leads pile up.
+  const joinedKey = `aw-community-waitlist-v1:${p.sellerId || 'demo'}`;
+  const [joined, setJoined] = useState(() => {
+    try { return window.localStorage.getItem(joinedKey) === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { setJoined(window.localStorage.getItem(joinedKey) === '1'); } catch { /* private mode */ }
+  }, [joinedKey]);
+  const [joining, setJoining] = useState(false);
+  const joiningRef = useRef(false);
+  // Server saved but this browser could not remember it: never claim
+  // "joined" (a reload would re-offer the button), and latch the
+  // button for this session so a retry cannot duplicate the lead.
+  const [joinUnremembered, setJoinUnremembered] = useState(false);
+  const [joinMsg, setJoinMsg] = useState('');
   const link = p.sellerId ? checkoutLink(p.sellerId) : '';
   const referrals = p.state.referrals;
-  const totalCommission = referrals.reduce((n, r) => n + (r.commissionPkr || 0), 0);
+  const totalCommission = referralCommissionTotal(referrals);
+  const unpaidCommission = referrals.some((r) => r.status !== 'paid' && (r.commissionPkr || 0) > 0);
   return (
     <>
       <div className="card wide">
         <h2>Referrals — invite other sellers</h2>
         <p className="muted">
-          Share your link. Verified signups are recorded here. Commission is $0 (USD) until the owner sets a rate.
+          Share your link. Verified signups are recorded here. Commission is Rs 0 until the owner sets a rate.
         </p>
         {link ? (
           <div className="cta-row">
             <input value={link} readOnly aria-label="Your referral link" style={{ flex: 1 }} />
-            <button className="btn small" type="button" onClick={() => { void copyText(link); setCopied(true); }}>{copied ? 'Copied ✓' : 'Copy link'}</button>
+            <button className="btn small" type="button" onClick={async () => { const ok = await copyText(link).catch(() => false); window.clearTimeout(copyTimerRef.current); setCopied(ok); setCopyFailed(!ok); if (ok) copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000); }}>{copied ? 'Copied ✓' : copyFailed ? 'Copy failed — select the link' : 'Copy link'}</button>
           </div>
         ) : (
           <p className="muted small">Your referral link appears once your workspace has loaded.</p>
@@ -3198,18 +4261,18 @@ function ReferralsTab(p: Props & { sellerId: string }) {
       <div className="card wide">
         <h2>Your referrals ({referrals.length})</h2>
         {referrals.length === 0 ? (
-          <p className="muted">No referrals yet.</p>
+          <p className="muted">No referrals yet — share your referral link above; verified signups appear here.</p>
         ) : (
           <ul className="list">
             {referrals.map((r) => (
               <li key={r.id}>
-                <strong>{r.referredEmail}</strong> · {r.status === 'paid' ? 'Paid' : 'Signed up'} · Commission: {formatMoney(r.commissionPkr, sellerCurrency())} · {r.at}
+                <strong>{r.referredEmail}</strong> · {r.status === 'paid' ? 'Paid' : 'Signed up'} · Commission: {formatPkr(r.commissionPkr)} · {formatAtDisplay(r.at)}
               </li>
             ))}
           </ul>
         )}
         {referrals.length > 0 && (
-          <p className="muted">Total commission recorded: {formatMoney(totalCommission, sellerCurrency())}.</p>
+          <p className="muted">Total commission recorded: {formatPkr(totalCommission)}.{unpaidCommission ? ' Commission on signed-up referrals counts only after they pay.' : ''}</p>
         )}
       </div>
 
@@ -3220,12 +4283,42 @@ function ReferralsTab(p: Props & { sellerId: string }) {
         </p>
         {joined ? (
           <p className="ok">You are on the waitlist.</p>
-        ) : (
-          <button className="btn primary" type="button" onClick={() => { p.onJoinCommunity?.(); setJoined(true); }}>
-            Join the community waitlist
+        ) : p.onJoinCommunity ? (
+          <button className="btn primary" type="button" disabled={joining || joinUnremembered} onClick={async () => {
+            if (joiningRef.current || joinUnremembered) return;
+            joiningRef.current = true;
+            setJoining(true);
+            setJoinMsg('');
+            try {
+              const ok = await p.onJoinCommunity?.();
+              // Only an explicit true means the signup was saved. A
+              // void/undefined outcome (fire-and-forget caller) must
+              // never be reported as joined.
+              if (ok !== true) {
+                setJoinMsg('Waitlist signup could not be confirmed as saved — please try again.');
+                return;
+              }
+              try {
+                window.localStorage.setItem(joinedKey, '1');
+              } catch {
+                setJoinUnremembered(true);
+                setJoinMsg('Your waitlist signup was saved, but this browser could not remember it (private mode or storage blocked). Please do not join again from this browser.');
+                return;
+              }
+              setJoined(true);
+            } catch {
+              setJoinMsg('Waitlist signup could not be saved — please try again.');
+            } finally {
+              joiningRef.current = false;
+              setJoining(false);
+            }
+          }}>
+            {joining ? 'Joining…' : 'Join the community waitlist'}
           </button>
+        ) : (
+          <p className="muted small">Waitlist signup is unavailable in this preview — nothing was joined.</p>
         )}
-        {!p.onJoinCommunity && <p className="muted small">Waitlist signup is unavailable in this preview.</p>}
+        {joinMsg && <p className="err" role="alert">{joinMsg}</p>}
       </div>
     </>
   );
@@ -3261,7 +4354,7 @@ function VideosTab() {
         'Open the agent in the Studio → Connect tab.',
         'Copy the embed snippet and paste it before </body> on the client\u2019s website.',
         'The chat widget appears on the site and answers from the business knowledge.',
-        'Full embedded chat widget is Setup pending — for now the embed snippet (Connect tab) opens the working demo in a chat panel, and the test link is the working demo.',
+        'The snippet carries your saved colour, size, icon and position — after changing appearance in Bot Builder, Save and paste the snippet again.',
       ],
     },
     {
@@ -3314,23 +4407,87 @@ function VideosTab() {
   );
 }
 
-function SupportTab(p: Props) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const byClient = p.state.clients
-    .map((c) => ({ client: c, msgs: p.state.support.filter((s) => s.clientId === c.id) }))
-    .filter((x) => x.msgs.length > 0);
+function SupportTab(p: Props & { draftId?: string }) {
+  const draftId = p.draftId ?? 'demo';
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => {
+    const saved = loadTabDraft<Record<string, unknown>>('support-replies', draftId);
+    if (!saved) return {};
+    return Object.fromEntries(Object.entries(saved).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]));
+  });
+  useEffect(() => {
+    const kept = Object.fromEntries(Object.entries(drafts).filter(([, v]) => v));
+    saveTabDraft('support-replies', draftId, kept, Object.keys(kept).length === 0);
+  }, [drafts, draftId]);
+  const [replyMsg, setReplyMsg] = useState<Record<string, string>>({});
+  const [replyingId, setReplyingId] = useState('');
+  const byClient = sortByLatestMessage(
+    p.state.clients
+      .map((c) => ({ client: c, msgs: p.state.support.filter((s) => s.clientId === c.id) }))
+      .filter((x) => x.msgs.length > 0),
+    (x) => Math.max(...x.msgs.map((m) => parseNotificationAt(m.at))),
+  );
+  // Messages whose client was removed still count in notifications —
+  // show them (read-only) instead of an empty inbox that denies them.
+  const orphanMsgs = p.state.support.filter(
+    (s) => !p.state.clients.some((c) => c.id === s.clientId),
+  );
+  // Inbox search (2026-12-23): threads had no search, so finding one
+  // client's message meant scrolling every conversation. Persisted
+  // per seller (list-ui draft) across tab switch / reload / return.
+  const [supportSearch, setSupportSearch] = useState(() => loadListUiState(draftId).supportSearch);
+  useEffect(() => {
+    saveListUiState(draftId, { supportSearch });
+  }, [supportSearch, draftId]);
+  const visibleThreads = byClient.filter(({ client, msgs }) =>
+    listSearchMatches([client.businessName, ...msgs.map((m) => m.text)], [client.contactPhone, client.phone], supportSearch));
+  const orphanVisible = orphanMsgs.length > 0
+    && listSearchMatches(['Former client (removed)', ...orphanMsgs.map((m) => m.text)], [], supportSearch);
+  const totalThreads = byClient.length + (orphanMsgs.length > 0 ? 1 : 0);
+  const shownThreads = visibleThreads.length + (orphanVisible ? 1 : 0);
 
   return (
     <div className="card wide support-card">
       <h2>Support inbox</h2>
       <div className="cta-row">
-        {p.state.settings.supportEmail?.trim() ? (
-          <a className="btn small primary" href={`mailto:${p.state.settings.supportEmail.trim()}?subject=${encodeURIComponent('Seller support — AW White Label Hub')}`}>Contact platform support (email)</a>
+        {strictEmailUsable(p.state.settings.supportEmail ?? '') ? (
+          <a className="btn small primary" href={`mailto:${(p.state.settings.supportEmail ?? '').trim()}?subject=${encodeURIComponent('Seller support — AW White Label Hub')}`}>Contact platform support (email)</a>
         ) : null}
         <a className="btn small" href={`https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent('Hello, I need seller support with AW White Label Hub.')}`} target="_blank" rel="noreferrer">Contact platform support (WhatsApp)</a>
       </div>
-      {byClient.length === 0 && <p className="muted">No support messages yet.</p>}
-      {byClient.map(({ client, msgs }) => (
+      {totalThreads > 0 && (
+        <>
+          <input
+            value={supportSearch}
+            onChange={(e) => setSupportSearch(e.target.value)}
+            placeholder="Search support threads by client or message..."
+            aria-label="Search support threads"
+            style={{ marginTop: 12 }}
+          />
+          {supportSearch.trim() && <p className="muted small">Showing {shownThreads} of {totalThreads} thread{totalThreads === 1 ? '' : 's'}</p>}
+        </>
+      )}
+      {byClient.length === 0 && orphanMsgs.length === 0 && <p className="muted">No support messages yet — when a client messages you from their portal, the thread appears here and you can reply in place.</p>}
+      {totalThreads > 0 && shownThreads === 0 && (
+        <p className="muted">
+          No support threads match this search.{' '}
+          <button className="btn small" type="button" onClick={() => setSupportSearch('')}>Clear search</button>
+        </p>
+      )}
+      {orphanVisible && (
+        <div className="support-thread">
+          <h3>Former client (removed)</h3>
+          <div className="transcript">
+            {orphanMsgs.map((s) => (
+              <div key={s.id} className={`bubble ${s.from === 'client' ? 'user' : 'agent'}`}>
+                <strong>{s.from === 'client' ? 'Client' : 'You (Seller)'}:</strong> {s.text}
+                <div className="muted small">{formatAtDisplay(s.at)}</div>
+              </div>
+            ))}
+          </div>
+          <p className="muted small">This client is no longer in your list, so replies cannot be sent here.</p>
+        </div>
+      )}
+      {visibleThreads.map(({ client, msgs }) => (
         <div key={client.id} className="support-thread">
           <h3>{client.businessName}</h3>
           <div className="transcript">
@@ -3343,22 +4500,41 @@ function SupportTab(p: Props) {
           </div>
           <form
             className="widget-input inline"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const text = (drafts[client.id] ?? '').trim();
-              if (!text) return;
-              p.onSupportReply(client.id, text);
-              setDrafts((d) => ({ ...d, [client.id]: '' }));
+              if (!text || replyingId) return;
+              setReplyingId(client.id);
+              setReplyMsg((m) => ({ ...m, [client.id]: '' }));
+              try {
+                const ok = await p.onSupportReply(client.id, text);
+                if (ok === false) {
+                  // Keep the typed reply — the client did not receive it.
+                  setReplyMsg((m) => ({ ...m, [client.id]: 'Reply was NOT sent — your text is still here. See the error above and send again.' }));
+                  return;
+                }
+                setReplyMsg((m) => ({ ...m, [client.id]: '' }));
+                // Clear only the text that was sent — anything typed
+                // while it was sending stays.
+                setDrafts((d) => ((d[client.id] ?? '').trim() === text ? { ...d, [client.id]: '' } : d));
+              } catch {
+                setReplyMsg((m) => ({ ...m, [client.id]: 'Reply was NOT sent — your text is still here. Please send again.' }));
+              } finally {
+                setReplyingId('');
+              }
             }}
           >
             <input
               value={drafts[client.id] ?? ''}
+              disabled={replyingId === client.id}
+              maxLength={2000}
               onChange={(e) => setDrafts((d) => ({ ...d, [client.id]: e.target.value }))}
               placeholder="Write a reply to the client…"
               aria-label={`Reply to ${client.businessName}`}
             />
-            <button type="submit">Send Reply</button>
+            <button type="submit" disabled={!!replyingId || !(drafts[client.id] ?? '').trim()}>{replyingId === client.id ? 'Sending…' : 'Send Reply'}</button>
           </form>
+          {replyMsg[client.id] && <p className="err">{replyMsg[client.id]}</p>}
         </div>
       ))}
     </div>

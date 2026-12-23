@@ -120,9 +120,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 .tab.active { color: #fff; background: #111; }
 
 .list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
-.list li { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.list li { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-wrap: anywhere; }
 .client-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
-.client-main { flex: 1 1 260px; }
+.client-main { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .tag {
   background: #f0f0f0; color: #333; border: 1px solid var(--line-dark); font-size: 11.5px; font-weight: 600;
@@ -140,6 +140,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 .transcript { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; max-height: 420px; overflow-y: auto; }
 .bubble {
   max-width: 82%; padding: 10px 14px; border-radius: 14px; line-height: 1.45; font-size: 15px;
+  overflow-wrap: anywhere;
 }
 .bubble.agent { background: #fff; border: 1px solid var(--line-dark); align-self: flex-start; border-bottom-left-radius: 4px; }
 .bubble.user { background: #111; color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
@@ -150,6 +151,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
   background: #111; color: #fff; border: none; padding: 13px 20px; border-radius: 999px;
   font-weight: 700; font-size: 15px; cursor: pointer; box-shadow: 0 8px 22px rgba(0,0,0,.18);
 }
+.widget-fab-avatar { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
 .widget-box {
   position: fixed; right: 14px; bottom: 14px; z-index: 50;
   width: min(380px, calc(100vw - 28px)); height: min(540px, calc(100vh - 40px));
@@ -158,11 +160,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 }
 .widget-head { background: #111; color: #fff; padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; }
 .widget-sub { font-size: 12.5px; opacity: .75; }
-.widget-close { background: rgba(255,255,255,.15); color: #fff; border: none; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 15px; }
+.widget-close { background: rgba(255,255,255,.15); color: #fff; border: none; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 15px; flex: none; }
 .widget-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #fafafa; }
 .widget-input { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: #fff; }
 .widget-input.inline { border: none; padding: 8px 0; }
-.widget-input input { flex: 1; }
+.widget-input input { flex: 1; min-width: 0; }
 .widget-input button { background: #111; color: #fff; border: none; padding: 0 18px; border-radius: 8px; font-weight: 600; cursor: pointer; }
 
 .demo-page { padding-bottom: 90px; }
@@ -235,7 +237,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 
 .table-wrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; }
-.table th, .table td { border-bottom: 1px solid var(--line); padding: 9px 8px; text-align: left; vertical-align: top; }
+.table th, .table td { border-bottom: 1px solid var(--line); padding: 9px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .table th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .table select { width: auto; padding: 6px 8px; font-size: 13.5px; }
 
@@ -246,7 +248,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 .collected { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .file-btn { cursor: pointer; }
 
-.widget-head-main { display: flex; align-items: center; gap: 10px; }
+.widget-head-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.widget-head-main > div { min-width: 0; }
+.widget-head-main strong, .widget-head-main .widget-sub {
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.widget-avatar { flex: none; }
 .widget-avatar { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: #fff; border: 1px solid rgba(255,255,255,.4); }
 .widget-avatar.fallback {
   display: inline-flex; align-items: center; justify-content: center;
@@ -604,6 +611,12 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
   .cine-panel { top: 12px; right: 12px; left: 12px; bottom: 12px; width: auto; }
 }
 
+@media (max-width: 720px) {
+  /* Topbar wraps instead of squeezing brand + nav + actions into one
+     clipped row on phones; nav takes its own full-width row. */
+  .cine-topbar { flex-wrap: wrap; }
+  .cine-nav { order: 3; width: 100%; flex-wrap: wrap; }
+}
 @media (max-width: 560px) {
   .cine-top-actions { gap: 12px; }
   .cine-brand-name { display: none; }
@@ -873,9 +886,9 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 .dialer-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .dialer-key {
   padding: 14px 0; font-size: 20px; font-weight: 650; border: 1px solid var(--line-dark);
-  border-radius: 10px; background: #fff; cursor: pointer;
+  border-radius: 10px; background: var(--card); color: var(--ink); cursor: pointer;
 }
-.dialer-key:hover { background: #f0f0f0; }
+.dialer-key:hover { background: var(--bg); }
 .dialer-call { flex: 1; }
 
 /* Dashboard polish: roomier cards and stronger agent cards (monochrome). */
@@ -977,8 +990,27 @@ body:has(.landing-cine) #root { max-width: none; padding: 0; margin: 0; }
 .chat-preview-frame { display: block; width: 100%; height: 520px; border: 0; background: #fff; }
 .chat-preview-wrap .widget-fab.widget-preview-mode { position: absolute; right: 18px; bottom: 18px; left: auto; z-index: 20; }
 .chat-preview-wrap .widget-fab.widget-preview-mode.pos-left { left: 18px; right: auto; }
-.chat-preview-wrap .widget-box.widget-preview-mode { position: absolute; right: 14px; bottom: 14px; left: auto; z-index: 20; height: min(480px, calc(100% - 56px)); }
+.chat-preview-wrap .widget-box.widget-preview-mode { position: absolute; right: 14px; bottom: 14px; left: auto; z-index: 20; height: min(480px, calc(100% - 56px)); width: min(380px, calc(100% - 28px)); max-width: calc(100% - 28px); }
 .chat-preview-wrap .widget-box.widget-preview-mode.pos-left { left: 14px; right: auto; }
+/* Preview width is container-relative, never viewport-relative: at a
+   360px phone the preview frame is ~286px wide, so a 100vw-based
+   widget width clipped off the frame's left edge. Size variants keep
+   their caps inside the frame; custom width is capped by max-width
+   (and the inline preview maxWidth in ChatWidget). */
+.chat-preview-wrap .widget-box.widget-preview-mode.size-compact { width: min(320px, calc(100% - 28px)); }
+.chat-preview-wrap .widget-box.widget-preview-mode.size-large { width: min(460px, calc(100% - 28px)); }
+.chat-preview-wrap .widget-box.widget-preview-mode.size-custom { max-width: calc(100% - 28px); }
+/* Client-site iframe embed: chat fills the loader panel exactly
+   (panel size comes from the seller's Bot Builder size via the
+   snippet), no floating box over a page heading, no double border. */
+.embed-fill { position: fixed; inset: 0; }
+.widget-box.widget-fill {
+  position: absolute; inset: 0; right: auto; bottom: auto;
+  width: 100%; height: 100%; max-width: none;
+  border: none; border-radius: 0; box-shadow: none;
+}
+.widget-box.widget-fill.pos-left { left: 0; right: auto; }
+.widget-fab.widget-fill { position: absolute; }
 .preview-site-toggle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; }
 .preview-site { padding: 0 0 18px; background: #fff; }
 .preview-site-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
@@ -1671,12 +1703,12 @@ input:focus, select:focus, textarea:focus {
 
 /* Lists + tables */
 .list { gap: 12px; }
-.list li { border: 1px solid var(--line); border-radius: 16px; padding: 17px 19px; background: #fff; transition: border-color .14s ease, box-shadow .14s ease; }
+.list li { border: 1px solid var(--line); border-radius: 16px; padding: 17px 19px; background: #fff; transition: border-color .14s ease, box-shadow .14s ease; overflow-wrap: anywhere; }
 .list li:hover { border-color: var(--line-dark); box-shadow: var(--shadow-card); }
 .client-main strong { font-size: 16px; }
 .table-wrap { border: 1px solid var(--line); border-radius: 16px; overflow-x: auto; background: #fff; }
 .table th { background: #f7f9fc; padding: 13px 14px; font-size: 11.5px; letter-spacing: .09em; border-bottom: 1px solid var(--line); }
-.table td { padding: 14px; border-bottom: 1px solid #eef1f6; }
+.table td { padding: 14px; border-bottom: 1px solid #eef1f6; overflow-wrap: anywhere; }
 .table tr:last-child td { border-bottom: none; }
 .table tbody tr:hover td { background: #fbfcfe; }
 
@@ -2122,9 +2154,13 @@ input:focus, select:focus, textarea:focus {
   background: rgba(255,255,255,.35);
 }
 .side-brand-dot.on { background: #34d399; }
-.side-brand-meta { flex-direction: row; align-items: center; gap: 7px; }
-.side-brand-meta strong {
-  white-space: nowrap; overflow: visible; text-overflow: clip;
+.side-brand-meta { min-width: 0; }
+.side-brand-meta strong { min-width: 0; }
+@media (min-width: 721px) {
+  .side-brand-meta { flex-direction: row; align-items: center; gap: 7px; }
+  .side-brand-meta strong {
+    white-space: nowrap; overflow: visible; text-overflow: clip;
+  }
 }
 
 /* Public demo dashboard banner */
@@ -2265,4 +2301,190 @@ input:focus, select:focus, textarea:focus {
 @media (max-width: 430px) {
   .wallet-stats { grid-template-columns: 1fr; }
   .wallet-stat { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+}
+
+/* Bot Builder live mini-preview (2026-12-21 gap-hunt): the modal used to
+   cover the chatbot preview, so greeting/theme/size/icon edits were
+   invisible until Save + close. Form and preview now sit side by side;
+   on narrow screens the preview stacks under the form. */
+.modal-card.bot-builder-modal { width: min(980px, 100%); }
+.bot-builder-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+.bot-builder-form { min-width: 0; }
+.bot-builder-preview { position: sticky; top: 0; min-width: 0; }
+.bot-preview-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.bot-preview-site { position: relative; border: 1px solid var(--line-dark); border-radius: 14px; background: #f8fafc; padding: 16px 14px 58px; min-height: 340px; overflow: hidden; }
+.bot-preview-site-name { font-weight: 750; font-size: 16px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.bot-preview-site-lines { display: flex; flex-direction: column; gap: 7px; max-width: 62%; }
+.bot-preview-site-lines span { height: 9px; border-radius: 999px; background: #e2e8f0; }
+.bot-preview-site-lines span:nth-child(2) { width: 78%; }
+.bot-preview-site-lines span:nth-child(3) { width: 55%; }
+.bot-preview-chat { position: absolute; bottom: 52px; max-width: calc(100% - 20px); background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 40px rgba(15,23,42,.18); overflow: hidden; }
+.bot-preview-chat.pos-right { right: 10px; }
+.bot-preview-chat.pos-left { left: 10px; }
+.bot-preview-chat-head { display: flex; align-items: center; gap: 9px; padding: 10px 12px; color: #fff; }
+.bot-preview-avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: none; }
+.bot-preview-avatar-fallback { display: inline-flex; align-items: center; justify-content: center; background: rgba(255,255,255,.22); font-weight: 800; }
+.bot-preview-chat-title { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.bot-preview-chat-title strong, .bot-preview-chat-title small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bot-preview-chat-title small { opacity: .85; }
+.bot-preview-bubble { margin: 12px; padding: 9px 11px; border-radius: 12px; background: #f1f5f9; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.bot-preview-note { margin: -4px 12px 10px; font-size: 12px; color: #64748b; }
+.bot-preview-input { margin: 0 12px 12px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; color: #94a3b8; font-size: 13px; }
+.bot-preview-launcher { position: absolute; bottom: 12px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 700; box-shadow: 0 10px 24px rgba(15,23,42,.22); }
+.bot-preview-launcher.pos-right { right: 10px; }
+.bot-preview-launcher.pos-left { left: 10px; }
+.bot-preview-launcher-img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
+.bot-preview-meta { margin-top: 10px; }
+@media (max-width: 860px) {
+  .bot-builder-layout { grid-template-columns: minmax(0, 1fr); }
+  .bot-builder-preview { position: static; }
+}
+
+/* Save-failure banner stays visible while scrolling a long tab, so a
+   failed write is never hidden above the button that triggered it. */
+.save-error-banner { position: sticky; top: 12px; z-index: 40; border: 1px solid #b91c1c; }
+/* Action feedback (owner / phone wallet / earnings wallet): sticks to the
+   top of the viewport while scrolling a long list, so a result triggered
+   by a button far below is never hidden offscreen. */
+.feedback-banner { position: sticky; top: 12px; z-index: 40; padding: 10px 14px; border-radius: 12px; background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.10); }
+.feedback-banner.err { border: 1px solid #b91c1c; }
+.feedback-banner.ok { border: 1px solid #15803d; color: #14532d; }
+
+/* ---- Gap-hunt 2026-12-21s: modal/dialer containment + mobile touch ----
+   Dialer card is ~580px tall; on a short viewport (landscape phone,
+   small preview pane) the centred overlay clipped its top and bottom
+   with no way to scroll. The card now caps at the dynamic viewport
+   height and scrolls inside itself. */
+.dialer-overlay { padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); }
+.dialer-card { max-height: calc(100dvh - 32px); overflow-y: auto; }
+.modal-overlay { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+@media (max-height: 600px) {
+  .modal-overlay { padding-top: 12px; }
+}
+/* Full-height surfaces track the dynamic viewport (mobile browser
+   chrome showing/hiding) and keep clear of the home indicator. */
+.widget-box { height: min(540px, calc(100dvh - 40px)); bottom: calc(14px + env(safe-area-inset-bottom)); right: calc(14px + env(safe-area-inset-right)); }
+.widget-box.size-compact { height: min(440px, calc(100dvh - 40px)); }
+.widget-box.size-large { height: min(640px, calc(100dvh - 40px)); }
+.widget-fab { bottom: calc(18px + env(safe-area-inset-bottom)); right: calc(18px + env(safe-area-inset-right)); }
+.widget-box.pos-left { left: calc(14px + env(safe-area-inset-left)); }
+.widget-fab.pos-left { left: calc(18px + env(safe-area-inset-left)); }
+.checkout-page { min-height: calc(100dvh - 40px); }
+
+@media (max-width: 720px) {
+  /* iOS Safari zooms the page when a focused field is under 16px.
+     Base fields already are 16px; table selects and the AI Home
+     input bar were smaller. Mobile only — desktop sizes unchanged. */
+  input, select, textarea,
+  .table select,
+  .ai-input-bar input,
+  .ai-home-main .ai-input-bar input { font-size: 16px; }
+  /* Touch targets: at least 44px tall on phones. Scoped to <=720px so
+     the desktop sidebar exact-fit budget (min-width:721px) is untouched. */
+  .btn, .btn.small, .tab, .chip, .mode-tab, .check-item { min-height: 44px; }
+  .btn, .btn.small { display: inline-flex; align-items: center; justify-content: center; }
+  .side-item { min-height: 44px; }
+  .widget-close { width: 44px; height: 44px; }
+  .widget-fab { min-height: 44px; }
+  .ai-mic { min-width: 44px; min-height: 44px; justify-content: center; }
+  .table select { min-height: 44px; }
+}
+
+/* ---- Gap-hunt 2026-12-22l: chat widget visitor experience ----
+   Multi-line agent replies collapsed (no pre-wrap on widget bubbles);
+   head/input could shrink and clip on short/landscape viewports;
+   launcher could overflow a 320px screen; no visible keyboard focus
+   on widget controls; input font-size locked at 16px so iOS Safari
+   never zooms on focus, whatever a future override does. */
+.widget-body .bubble { white-space: pre-wrap; }
+.widget-head, .widget-input { flex: none; }
+.widget-body { min-height: 0; overscroll-behavior: contain; }
+.widget-fab { max-width: calc(100vw - 36px); }
+.chat-preview-wrap .widget-fab.widget-preview-mode { max-width: calc(100% - 36px); }
+.widget-input input { font-size: 16px; }
+.widget-fab:focus-visible, .widget-input button:focus-visible {
+  outline: 2px solid #111; outline-offset: 2px;
+}
+.widget-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.widget-sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  padding: 0; overflow: hidden; clip: rect(0 0 0 0);
+  white-space: nowrap; border: 0;
+}
+@media (max-height: 420px) {
+  /* Landscape phone / short embed panel: compact header so the
+     message list and input keep usable room. */
+  .widget-head { padding: 8px 12px; }
+  .widget-avatar { width: 30px; height: 30px; }
+  .widget-input { padding: 8px; }
+}
+
+/* ---- Gap-hunt 2026-12-22t: AI Home + global accessibility basics ----
+   No global keyboard-focus style existed for buttons/links (only a few
+   named classes), so most controls relied on the UA outline, which is
+   near-invisible on the dark AI Home surfaces. Reduced-motion covered
+   orbs/landing but not the AI Home mic pulse or typing dots. The 11px
+   CHATS label (white .42 on near-black, ~4.0:1) and the input
+   placeholder (white .42) sat under WCAG AA 4.5:1 for small text. */
+button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid #4f46e5; outline-offset: 2px;
+}
+.ai-home-side button:focus-visible, .ai-home-main button:focus-visible,
+.ai-home-side a:focus-visible, .ai-home-main a:focus-visible {
+  outline-color: #a5b4fc;
+}
+.ai-home-today { color: rgba(255,255,255,.58); }
+.ai-home-main .ai-input-bar input::placeholder { color: rgba(255,255,255,.55); }
+@media (prefers-reduced-motion: reduce) {
+  .ai-mic.listening, .ai-typing span { animation: none !important; }
+}
+
+/* Reference-simple pass (2026-12-24): light sidebar, slim studio
+   header, one-row tabs, empty first screen, chatbot builder with the
+   real site full-width. Overrides only — no function removed. */
+.side-nav, .ai-home-side { background: #f7f7f8; }
+.side-item { font-size: 13.5px; padding: 7px 10px; border-radius: 8px; }
+.side-section { font-size: 10.5px; margin: 14px 4px 4px; }
+.side-account-menu { position: relative; }
+.side-account-menu > summary { list-style: none; cursor: pointer; }
+.side-account-menu > summary::-webkit-details-marker { display: none; }
+.side-account-pop { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 2px 10px; }
+.ai-account-menu { margin-top: auto; position: relative; }
+.ai-account-menu > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px; border-radius: 8px; }
+.ai-account-menu > summary::-webkit-details-marker { display: none; }
+.ai-account-menu > summary:hover { background: #f0f0f0; }
+.ai-account-pop { display: flex; flex-direction: column; gap: 6px; padding: 8px 6px 2px; }
+.ai-home-main { display: flex; flex-direction: column; }
+.ai-home-top { justify-content: flex-end; }
+.studio-topbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 0 10px; }
+.studio-back { font-size: 16px; line-height: 1; }
+.studio-top-left { display: flex; align-items: center; gap: 10px; margin-right: auto; min-width: 0; }
+.studio-name-row { display: flex; align-items: center; gap: 8px; }
+.studio-agent-name { font-size: 17px; }
+.studio-top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.studio-more-menu { position: relative; }
+.studio-more-menu > summary { list-style: none; cursor: pointer; }
+.studio-more-menu > summary::-webkit-details-marker { display: none; }
+.studio-more-pop { position: absolute; right: 0; top: calc(100% + 6px); background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px; z-index: 30; box-shadow: 0 8px 24px rgba(0,0,0,.08); }
+.tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 8px; }
+.tab { font-size: 13px; padding: 6px 10px; white-space: nowrap; flex: 0 0 auto; }
+.studio-layout-chatbot { grid-template-columns: minmax(0, 1fr); }
+.chatbot-builder { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; margin: 16px 0; }
+.chatbot-left { display: flex; flex-direction: column; gap: 12px; }
+.chatbot-left h2 { margin: 0; font-size: 17px; }
+.chatbot-pick { display: flex; flex-direction: column; gap: 6px; }
+.chatbot-left .theme-grid { grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); margin: 0; }
+.chatbot-left .mode-toggle { margin: 0; }
+.chatbot-site { margin: 0; min-height: 640px; }
+.chatbot-site-frame { height: 640px; }
+.chatbot-site-empty { display: flex; align-items: center; justify-content: center; min-height: 640px; margin: 0; padding: 24px; text-align: center; }
+.chatbot-preview-note { position: absolute; left: 14px; bottom: 14px; z-index: 21; background: #fff; padding: 6px 10px; border-radius: 8px; }
+.connect-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 14px 0; }
+.advanced-phone-billing { margin: 18px 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.advanced-phone-billing > summary { cursor: pointer; font-size: 13.5px; color: var(--muted); }
+.integration-card { margin-top: 12px; }
+@media (max-width: 900px) {
+  .chatbot-builder { grid-template-columns: minmax(0, 1fr); }
+  .chatbot-site, .chatbot-site-empty { min-height: 480px; }
+  .chatbot-site-frame { height: 480px; }
 }
