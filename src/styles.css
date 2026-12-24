@@ -2512,3 +2512,14 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
   .chatbot-site, .chatbot-site-empty { min-height: 480px; }
   .chatbot-site-frame { height: 480px; }
 }
+
+/* Mobile top-bar contrast fix (2026-12-24 screen check): hamburger
+   buttons and Advanced pill kept dark-era white colours on the new
+   light top bar, so they were faint/invisible on mobile. */
+.side-hamburger, .ai-hamburger {
+  background: #fff; color: var(--ink); border: 1px solid var(--line-dark);
+}
+.side-hamburger:hover, .ai-hamburger:hover { background: #ececef; color: var(--ink); }
+.ai-advanced-btn { background: #111; color: #fff; border-color: #111; }
+.ai-advanced-btn:hover { background: #262626; color: #fff; }
+.ai-home-side { border-bottom-color: var(--line); }
